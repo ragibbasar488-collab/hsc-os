@@ -1,0 +1,10 @@
+{
+  "name": "RAGVERSE 27",
+  "description": "Private social network for HSC Batch 27 Rag Day — feed, real-time messaging, official announcements, live polls, and shared Rag Day memories.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

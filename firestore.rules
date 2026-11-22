@@ -1,0 +1,764 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 1: Global Default-Deny Catch-All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Shared Auth & Identity Helpers
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isPermanentAdminEmail() {
+      return isSignedIn() && request.auth.token.email == 'ragibbasar488@gmail.com';
+    }
+
+    function isAdmin() {
+      return isPermanentAdminEmail() || (
+        isSignedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        exists(/databases/$(database)/documents/profiles/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.status == 'approved'
+      );
+    }
+
+    function isApprovedMember() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/profiles/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.status == 'approved';
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function hasValidInvite(code) {
+      return code is string &&
+        code.size() >= 3 &&
+        code.size() <= 64 &&
+        isValidId(code) &&
+        exists(/databases/$(database)/documents/invite_codes/$(code)) &&
+        get(/databases/$(database)/documents/invite_codes/$(code)).data.active == true &&
+        get(/databases/$(database)/documents/invite_codes/$(code)).data.uses_count <
+          get(/databases/$(database)/documents/invite_codes/$(code)).data.max_uses;
+    }
+
+    function isValidSection(sec) {
+      return sec in ['', 'Science - ALPHA', 'Science - BETA', 'Science - GAMA', 'Commerce', 'Arts'];
+    }
+
+    function isValidTshirt(sz) {
+      return sz in ['', 'S', 'M', 'L', 'XL', 'XXL'];
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Validation Functions
+    // -------------------------------------------------------------------------
+    function isValidProfileCreate(uid, data) {
+      return data.keys().hasAll([
+          'uid', 'full_name', 'nickname', 'section', 'bio', 'avatar_url',
+          'tshirt_size', 'role', 'status', 'is_permanent_admin',
+          'profile_completed', 'invite_code_used', 'last_seen_at', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'full_name', 'nickname', 'section', 'bio', 'avatar_url',
+          'tshirt_size', 'role', 'status', 'is_permanent_admin',
+          'profile_completed', 'invite_code_used', 'last_seen_at', 'created_at'
+        ]) &&
+        data.uid == uid &&
+        data.full_name is string && data.full_name.size() >= 1 && data.full_name.size() <= 120 &&
+        data.nickname is string && data.nickname.size() <= 60 &&
+        data.section is string && isValidSection(data.section) &&
+        data.bio is string && data.bio.size() <= 300 &&
+        data.avatar_url is string && data.avatar_url.size() <= 1024 &&
+        data.tshirt_size is string && isValidTshirt(data.tshirt_size) &&
+        data.profile_completed is int && data.profile_completed in [0, 1] &&
+        data.invite_code_used is string && data.invite_code_used.size() <= 64 &&
+        data.last_seen_at is string && data.last_seen_at.size() <= 64 &&
+        data.created_at is string && data.created_at.size() >= 10 && data.created_at.size() <= 64 &&
+        (
+          (
+            isPermanentAdminEmail() &&
+            data.role == 'admin' &&
+            data.status == 'approved' &&
+            data.is_permanent_admin == true
+          ) ||
+          (
+            data.role == 'student' &&
+            data.is_permanent_admin == false &&
+            (
+              data.status == 'pending' ||
+              (data.status == 'approved' && hasValidInvite(data.invite_code_used))
+            )
+          )
+        );
+    }
+
+    function isValidProfileSelfEdit(data) {
+      return data.diff(existing()).affectedKeys().hasOnly([
+          'full_name', 'nickname', 'section', 'bio', 'avatar_url',
+          'tshirt_size', 'profile_completed', 'last_seen_at'
+        ]) &&
+        data.full_name is string && data.full_name.size() >= 1 && data.full_name.size() <= 120 &&
+        data.nickname is string && data.nickname.size() <= 60 &&
+        data.section is string && isValidSection(data.section) &&
+        data.bio is string && data.bio.size() <= 300 &&
+        data.avatar_url is string && data.avatar_url.size() <= 1024 &&
+        data.tshirt_size is string && isValidTshirt(data.tshirt_size) &&
+        data.profile_completed is int && data.profile_completed in [0, 1] &&
+        data.last_seen_at is string && data.last_seen_at.size() <= 64;
+    }
+
+    function isValidProfileAdminEdit(data) {
+      return existing().is_permanent_admin == false &&
+        data.diff(existing()).affectedKeys().hasOnly(['role', 'status']) &&
+        data.role in ['student', 'admin'] &&
+        data.status in ['pending', 'approved', 'suspended', 'banned', 'rejected'];
+    }
+
+    function isValidUserPrivate(uid, data) {
+      return data.keys().hasAll(['uid', 'email', 'status_reason', 'created_at']) &&
+        data.keys().hasOnly(['uid', 'email', 'status_reason', 'created_at']) &&
+        data.uid == uid &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.status_reason is string && data.status_reason.size() <= 300 &&
+        data.created_at is string && data.created_at.size() >= 10 && data.created_at.size() <= 64;
+    }
+
+    function isValidInviteCode(data) {
+      return data.keys().hasAll(['code', 'label', 'max_uses', 'uses_count', 'active', 'creator_name', 'created_at']) &&
+        data.keys().hasOnly(['code', 'label', 'max_uses', 'uses_count', 'active', 'creator_name', 'created_at']) &&
+        data.code is string && data.code.size() >= 3 && data.code.size() <= 64 &&
+        data.label is string && data.label.size() <= 120 &&
+        data.max_uses is int && data.max_uses >= 1 && data.max_uses <= 5000 &&
+        data.uses_count is int && data.uses_count >= 0 && data.uses_count <= data.max_uses &&
+        data.active is bool &&
+        data.creator_name is string && data.creator_name.size() <= 120 &&
+        data.created_at is string && data.created_at.size() <= 64;
+    }
+
+    function isValidMedia(mediaId, data) {
+      return data.keys().hasAll(['id', 'owner_uid', 'mime_type', 'data_url', 'size', 'created_at']) &&
+        data.keys().hasOnly(['id', 'owner_uid', 'mime_type', 'data_url', 'size', 'created_at']) &&
+        data.id == mediaId &&
+        data.owner_uid == request.auth.uid &&
+        data.mime_type is string && data.mime_type.size() >= 3 && data.mime_type.size() <= 80 &&
+        data.data_url is string && data.data_url.size() >= 10 && data.data_url.size() <= 920000 &&
+        data.size is int && data.size > 0 && data.size <= 920000 &&
+        data.created_at is string && data.created_at.size() <= 64;
+    }
+
+    function isValidPostCreate(data) {
+      return data.keys().hasAll([
+          'user_id', 'content', 'image_url', 'voice_url', 'voice_duration',
+          'shares_count', 'likes_count', 'comments_count',
+          'author_name', 'author_nickname', 'author_section', 'author_avatar', 'author_role', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'user_id', 'content', 'image_url', 'voice_url', 'voice_duration',
+          'shares_count', 'likes_count', 'comments_count',
+          'author_name', 'author_nickname', 'author_section', 'author_avatar', 'author_role', 'created_at'
+        ]) &&
+        data.user_id == request.auth.uid &&
+        data.content is string && data.content.size() <= 4000 &&
+        data.image_url is string && data.image_url.size() <= 1024 &&
+        data.voice_url is string && data.voice_url.size() <= 1024 &&
+        (data.content.size() > 0 || data.image_url.size() > 0 || data.voice_url.size() > 0) &&
+        data.voice_duration is number && data.voice_duration >= 0 && data.voice_duration <= 600 &&
+        data.shares_count == 0 && data.likes_count == 0 && data.comments_count == 0 &&
+        data.author_name is string && data.author_name.size() >= 1 && data.author_name.size() <= 120 &&
+        data.author_nickname is string && data.author_nickname.size() <= 60 &&
+        data.author_section is string && data.author_section.size() <= 60 &&
+        data.author_avatar is string && data.author_avatar.size() <= 1024 &&
+        data.author_role in ['student', 'admin'] &&
+        data.created_at is string && data.created_at.size() <= 64;
+    }
+
+    function isValidPostCounterUpdate(data) {
+      return (
+        data.diff(existing()).affectedKeys().hasOnly(['likes_count']) &&
+        data.likes_count is int && data.likes_count >= 0 &&
+        (data.likes_count == existing().likes_count + 1 || data.likes_count == existing().likes_count - 1)
+      ) || (
+        data.diff(existing()).affectedKeys().hasOnly(['comments_count']) &&
+        data.comments_count is int && data.comments_count >= 0 &&
+        (data.comments_count == existing().comments_count + 1 || data.comments_count == existing().comments_count - 1)
+      ) || (
+        data.diff(existing()).affectedKeys().hasOnly(['shares_count']) &&
+        data.shares_count is int && data.shares_count == existing().shares_count + 1
+      );
+    }
+
+    function isValidCommentCreate(postId, data) {
+      return data.keys().hasAll([
+          'post_id', 'user_id', 'content', 'author_name', 'author_nickname',
+          'author_section', 'author_avatar', 'author_role', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'post_id', 'user_id', 'content', 'author_name', 'author_nickname',
+          'author_section', 'author_avatar', 'author_role', 'created_at'
+        ]) &&
+        data.post_id == postId &&
+        data.user_id == request.auth.uid &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 1500 &&
+        data.author_name is string && data.author_name.size() >= 1 && data.author_name.size() <= 120 &&
+        data.author_nickname is string && data.author_nickname.size() <= 60 &&
+        data.author_section is string && data.author_section.size() <= 60 &&
+        data.author_avatar is string && data.author_avatar.size() <= 1024 &&
+        data.author_role in ['student', 'admin'] &&
+        data.created_at is string && data.created_at.size() <= 64;
+    }
+
+    function isValidBatchMessageCreate(data) {
+      return data.keys().hasAll([
+          'sender_id', 'room', 'content', 'image_url', 'voice_url', 'voice_duration',
+          'sender_name', 'sender_nickname', 'sender_section', 'sender_avatar', 'sender_role', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'sender_id', 'room', 'content', 'image_url', 'voice_url', 'voice_duration',
+          'sender_name', 'sender_nickname', 'sender_section', 'sender_avatar', 'sender_role', 'created_at'
+        ]) &&
+        data.sender_id == request.auth.uid &&
+        data.room == 'batch' &&
+        data.content is string && data.content.size() <= 3000 &&
+        data.image_url is string && data.image_url.size() <= 1024 &&
+        data.voice_url is string && data.voice_url.size() <= 1024 &&
+        (data.content.size() > 0 || data.image_url.size() > 0 || data.voice_url.size() > 0) &&
+        data.voice_duration is number && data.voice_duration >= 0 && data.voice_duration <= 600 &&
+        data.sender_name is string && data.sender_name.size() >= 1 && data.sender_name.size() <= 120 &&
+        data.sender_nickname is string && data.sender_nickname.size() <= 60 &&
+        data.sender_section is string && data.sender_section.size() <= 60 &&
+        data.sender_avatar is string && data.sender_avatar.size() <= 1024 &&
+        data.sender_role in ['student', 'admin'] &&
+        data.created_at is string && data.created_at.size() <= 64;
+    }
+
+    function isValidDmThreadCreate(data) {
+      return data.keys().hasAll([
+          'participants', 'last_message_text', 'last_message_image', 'last_message_voice',
+          'last_sender_id', 'last_message_at', 'unread_by', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'participants', 'last_message_text', 'last_message_image', 'last_message_voice',
+          'last_sender_id', 'last_message_at', 'unread_by', 'created_at'
+        ]) &&
+        data.participants is list &&
+        data.participants.size() == 2 &&
+        request.auth.uid in data.participants &&
+        data.last_message_text is string && data.last_message_text.size() <= 500 &&
+        data.last_message_image is string && data.last_message_image.size() <= 1024 &&
+        data.last_message_voice is string && data.last_message_voice.size() <= 1024 &&
+        data.last_sender_id is string && data.last_sender_id.size() <= 128 &&
+        data.last_message_at is string && data.last_message_at.size() <= 64 &&
+        data.unread_by is map &&
+        data.created_at is string && data.created_at.size() <= 64;
+    }
+
+    function isValidDmThreadUpdate(data) {
+      return data.diff(existing()).affectedKeys().hasOnly([
+          'last_message_text', 'last_message_image', 'last_message_voice',
+          'last_sender_id', 'last_message_at', 'unread_by'
+        ]) &&
+        data.last_message_text is string && data.last_message_text.size() <= 500 &&
+        data.last_message_image is string && data.last_message_image.size() <= 1024 &&
+        data.last_message_voice is string && data.last_message_voice.size() <= 1024 &&
+        data.last_sender_id is string && data.last_sender_id.size() <= 128 &&
+        data.last_message_at is string && data.last_message_at.size() <= 64 &&
+        data.unread_by is map;
+    }
+
+    function isValidDmMessageCreate(data) {
+      return data.keys().hasAll([
+          'sender_id', 'recipient_id', 'room', 'content', 'image_url', 'voice_url', 'voice_duration',
+          'read_at', 'sender_name', 'sender_nickname', 'sender_section', 'sender_avatar', 'sender_role', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'sender_id', 'recipient_id', 'room', 'content', 'image_url', 'voice_url', 'voice_duration',
+          'read_at', 'sender_name', 'sender_nickname', 'sender_section', 'sender_avatar', 'sender_role', 'created_at'
+        ]) &&
+        data.sender_id == request.auth.uid &&
+        data.recipient_id is string && data.recipient_id != request.auth.uid &&
+        data.room == 'dm' &&
+        data.content is string && data.content.size() <= 3000 &&
+        data.image_url is string && data.image_url.size() <= 1024 &&
+        data.voice_url is string && data.voice_url.size() <= 1024 &&
+        (data.content.size() > 0 || data.image_url.size() > 0 || data.voice_url.size() > 0) &&
+        data.voice_duration is number && data.voice_duration >= 0 && data.voice_duration <= 600 &&
+        data.read_at is string && data.read_at.size() <= 64 &&
+        data.sender_name is string && data.sender_name.size() >= 1 && data.sender_name.size() <= 120 &&
+        data.sender_nickname is string && data.sender_nickname.size() <= 60 &&
+        data.sender_section is string && data.sender_section.size() <= 60 &&
+        data.sender_avatar is string && data.sender_avatar.size() <= 1024 &&
+        data.sender_role in ['student', 'admin'] &&
+        data.created_at is string && data.created_at.size() <= 64;
+    }
+
+    function isValidNotice(data) {
+      return data.keys().hasAll([
+          'author_id', 'title', 'content', 'category', 'pinned', 'image_url',
+          'author_name', 'author_avatar', 'created_at', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'author_id', 'title', 'content', 'category', 'pinned', 'image_url',
+          'author_name', 'author_avatar', 'created_at', 'updated_at'
+        ]) &&
+        data.author_id is string &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 5000 &&
+        data.category in ['T-Shirt Collection', 'Event Schedule', 'Rag Day Instructions', 'General Notice'] &&
+        data.pinned is bool &&
+        data.image_url is string && data.image_url.size() <= 1024 &&
+        data.author_name is string && data.author_name.size() <= 120 &&
+        data.author_avatar is string && data.author_avatar.size() <= 1024 &&
+        data.created_at is string && data.created_at.size() <= 64 &&
+        data.updated_at is string && data.updated_at.size() <= 64;
+    }
+
+    function isValidPollCreate(data) {
+      return data.keys().hasAll([
+          'created_by', 'creator_name', 'question', 'description',
+          'deadline_at', 'is_closed', 'options', 'total_votes', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'created_by', 'creator_name', 'question', 'description',
+          'deadline_at', 'is_closed', 'options', 'total_votes', 'created_at'
+        ]) &&
+        data.created_by == request.auth.uid &&
+        data.creator_name is string && data.creator_name.size() <= 120 &&
+        data.question is string && data.question.size() >= 3 && data.question.size() <= 300 &&
+        data.description is string && data.description.size() <= 600 &&
+        data.deadline_at is string && data.deadline_at.size() <= 64 &&
+        data.is_closed is bool &&
+        data.options is list && data.options.size() >= 2 && data.options.size() <= 8 &&
+        data.total_votes == 0 &&
+        data.created_at is string && data.created_at.size() <= 64;
+    }
+
+    function isValidMemoryCreate(data) {
+      return data.keys().hasAll([
+          'album_id', 'album_title', 'user_id', 'caption', 'image_url',
+          'author_name', 'author_nickname', 'author_section', 'author_avatar', 'likes_count', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'album_id', 'album_title', 'user_id', 'caption', 'image_url',
+          'author_name', 'author_nickname', 'author_section', 'author_avatar', 'likes_count', 'created_at'
+        ]) &&
+        data.album_id is string && data.album_id.size() >= 1 && data.album_id.size() <= 128 &&
+        data.album_title is string && data.album_title.size() <= 120 &&
+        data.user_id == request.auth.uid &&
+        data.caption is string && data.caption.size() <= 500 &&
+        data.image_url is string && data.image_url.size() >= 1 && data.image_url.size() <= 1024 &&
+        data.author_name is string && data.author_name.size() <= 120 &&
+        data.author_nickname is string && data.author_nickname.size() <= 60 &&
+        data.author_section is string && data.author_section.size() <= 60 &&
+        data.author_avatar is string && data.author_avatar.size() <= 1024 &&
+        data.likes_count == 0 &&
+        data.created_at is string && data.created_at.size() <= 64;
+    }
+
+    function isValidFarewellCreate(data) {
+      return data.keys().hasAll([
+          'author_id', 'recipient_name', 'message',
+          'author_name', 'author_nickname', 'author_section', 'author_avatar', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'author_id', 'recipient_name', 'message',
+          'author_name', 'author_nickname', 'author_section', 'author_avatar', 'created_at'
+        ]) &&
+        data.author_id == request.auth.uid &&
+        data.recipient_name is string && data.recipient_name.size() >= 1 && data.recipient_name.size() <= 80 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 400 &&
+        data.author_name is string && data.author_name.size() <= 120 &&
+        data.author_nickname is string && data.author_nickname.size() <= 60 &&
+        data.author_section is string && data.author_section.size() <= 60 &&
+        data.author_avatar is string && data.author_avatar.size() <= 1024 &&
+        data.created_at is string && data.created_at.size() <= 64;
+    }
+
+    function isValidReportCreate(data) {
+      return data.keys().hasAll([
+          'reporter_id', 'reporter_name', 'target_type', 'target_id', 'target_parent_id',
+          'target_preview', 'reason', 'details', 'status', 'reviewer_name', 'reviewed_at', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'reporter_id', 'reporter_name', 'target_type', 'target_id', 'target_parent_id',
+          'target_preview', 'reason', 'details', 'status', 'reviewer_name', 'reviewed_at', 'created_at'
+        ]) &&
+        data.reporter_id == request.auth.uid &&
+        data.reporter_name is string && data.reporter_name.size() <= 120 &&
+        data.target_type in ['post', 'comment', 'message', 'memory', 'farewell'] &&
+        data.target_id is string && data.target_id.size() >= 1 && data.target_id.size() <= 128 &&
+        data.target_parent_id is string && data.target_parent_id.size() <= 128 &&
+        data.target_preview is string && data.target_preview.size() <= 400 &&
+        data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 200 &&
+        data.details is string && data.details.size() <= 600 &&
+        data.status == 'open' &&
+        data.reviewer_name is string && data.reviewer_name == '' &&
+        data.reviewed_at is string && data.reviewed_at == '' &&
+        data.created_at is string && data.created_at.size() <= 64;
+    }
+
+    function isValidGameScore(scoreId, data) {
+      return data.keys().hasAll([
+          'game_id', 'user_id', 'player_name', 'player_section',
+          'player_avatar', 'score', 'metric_label', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'game_id', 'user_id', 'player_name', 'player_section',
+          'player_avatar', 'score', 'metric_label', 'updated_at'
+        ]) &&
+        data.game_id in ['snake', '2048', 'memory', 'reaction'] &&
+        data.user_id == request.auth.uid &&
+        scoreId == data.game_id + '__' + request.auth.uid &&
+        data.player_name is string && data.player_name.size() >= 1 && data.player_name.size() <= 120 &&
+        data.player_section is string && data.player_section.size() <= 60 &&
+        data.player_avatar is string && data.player_avatar.size() <= 1024 &&
+        data.score is int && data.score >= 0 && data.score <= 1000000 &&
+        data.metric_label is string && data.metric_label.size() >= 1 && data.metric_label.size() <= 80 &&
+        data.updated_at is string && data.updated_at.size() <= 64;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules
+    // -------------------------------------------------------------------------
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    match /profiles/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (
+        isOwner(uid) ||
+        isAdmin() ||
+        (isApprovedMember() && existing().status == 'approved')
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        (isApprovedMember() && existing().status == 'approved')
+      );
+      allow create: if isOwner(uid) && isValidId(uid) && isValidProfileCreate(uid, incoming());
+      allow update: if isSignedIn() && isValidId(uid) && (
+        (
+          isOwner(uid) &&
+          isPermanentAdminEmail() &&
+          incoming().role == 'admin' &&
+          incoming().status == 'approved' &&
+          incoming().is_permanent_admin == true &&
+          incoming().uid == existing().uid &&
+          incoming().created_at == existing().created_at
+        ) ||
+        (
+          isOwner(uid) &&
+          existing().status == 'approved' &&
+          isValidProfileSelfEdit(incoming())
+        ) ||
+        (
+          isOwner(uid) &&
+          existing().status == 'pending' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'invite_code_used']) &&
+          incoming().status == 'approved' &&
+          hasValidInvite(incoming().invite_code_used)
+        ) ||
+        (
+          isAdmin() &&
+          isValidProfileAdminEdit(incoming())
+        )
+      );
+      allow delete: if isAdmin() && isValidId(uid) && !isOwner(uid) && existing().is_permanent_admin == false;
+    }
+
+    match /user_private/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isOwner(uid) && isValidId(uid) && isValidUserPrivate(uid, incoming());
+      allow update: if isSignedIn() && isValidId(uid) && isValidUserPrivate(uid, incoming()) && (
+        (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly(['email'])) ||
+        (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status_reason']))
+      );
+      allow delete: if isAdmin() && isValidId(uid) && !isOwner(uid);
+    }
+
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (isOwner(uid) || isApprovedMember() || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isValidId(uid) && (
+        isAdmin() ||
+        (isPermanentAdminEmail() && isOwner(uid))
+      ) &&
+      incoming().keys().hasAll(['uid', 'email', 'granted_by', 'created_at']) &&
+      incoming().keys().hasOnly(['uid', 'email', 'granted_by', 'created_at']) &&
+      incoming().uid == uid;
+      allow delete: if isAdmin() && isValidId(uid) && existing().email != 'ragibbasar488@gmail.com' && !isOwner(uid);
+    }
+
+    match /invite_codes/{codeId} {
+      allow get: if isSignedIn() && isValidId(codeId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(codeId) && isValidInviteCode(incoming());
+      allow update: if isSignedIn() && isValidId(codeId) && isValidInviteCode(incoming()) && (
+        isAdmin() ||
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['uses_count']) &&
+          existing().active == true &&
+          existing().uses_count < existing().max_uses &&
+          incoming().uses_count == existing().uses_count + 1
+        )
+      );
+      allow delete: if isAdmin() && isValidId(codeId);
+    }
+
+    match /media/{mediaId} {
+      allow get: if isApprovedMember() && isValidId(mediaId);
+      allow list: if isAdmin();
+      allow create: if isApprovedMember() && isValidId(mediaId) && isValidMedia(mediaId, incoming());
+      allow update: if false;
+      allow delete: if isApprovedMember() && isValidId(mediaId) && (existing().owner_uid == request.auth.uid || isAdmin());
+    }
+
+    match /posts/{postId} {
+      allow get: if isApprovedMember() && isValidId(postId);
+      allow list: if isApprovedMember();
+      allow create: if isApprovedMember() && isValidId(postId) && isValidPostCreate(incoming());
+      allow update: if isApprovedMember() && isValidId(postId) && isValidPostCounterUpdate(incoming());
+      allow delete: if isApprovedMember() && isValidId(postId) && (existing().user_id == request.auth.uid || isAdmin());
+
+      match /likes/{uid} {
+        allow get: if isApprovedMember() && isValidId(postId) && isValidId(uid);
+        allow list: if isApprovedMember() && isValidId(postId);
+        allow create: if isApprovedMember() && isValidId(postId) && isOwner(uid) &&
+          incoming().keys().hasAll(['uid', 'created_at']) &&
+          incoming().keys().hasOnly(['uid', 'created_at']) &&
+          incoming().uid == uid;
+        allow update: if false;
+        allow delete: if isApprovedMember() && isValidId(postId) && (isOwner(uid) || isAdmin());
+      }
+
+      match /comments/{commentId} {
+        allow get: if isApprovedMember() && isValidId(postId) && isValidId(commentId);
+        allow list: if isApprovedMember() && isValidId(postId);
+        allow create: if isApprovedMember() && isValidId(postId) && isValidId(commentId) &&
+          isValidCommentCreate(postId, incoming());
+        allow update: if false;
+        allow delete: if isApprovedMember() && isValidId(postId) && isValidId(commentId) &&
+          (existing().user_id == request.auth.uid || isAdmin());
+      }
+    }
+
+    match /batch_messages/{msgId} {
+      allow get: if isApprovedMember() && isValidId(msgId);
+      allow list: if isApprovedMember();
+      allow create: if isApprovedMember() && isValidId(msgId) && isValidBatchMessageCreate(incoming());
+      allow update: if false;
+      allow delete: if isApprovedMember() && isValidId(msgId) && (existing().sender_id == request.auth.uid || isAdmin());
+    }
+
+    match /dm_threads/{threadId} {
+      function isParticipant() {
+        return isApprovedMember() && (
+          request.auth.uid in existing().participants || isAdmin()
+        );
+      }
+
+      allow get: if isApprovedMember() && isValidId(threadId) && (
+        (resource == null && request.auth.uid in threadId.split('__')) ||
+        (resource != null && (request.auth.uid in existing().participants || isAdmin()))
+      );
+      allow list: if isApprovedMember() && (request.auth.uid in existing().participants || isAdmin());
+      allow create: if isApprovedMember() && isValidId(threadId) && isValidDmThreadCreate(incoming());
+      allow update: if isValidId(threadId) && isParticipant() && isValidDmThreadUpdate(incoming());
+      allow delete: if isAdmin() && isValidId(threadId);
+
+      match /messages/{msgId} {
+        function isThreadMember() {
+          return isApprovedMember() && (
+            request.auth.uid in get(/databases/$(database)/documents/dm_threads/$(threadId)).data.participants ||
+            isAdmin()
+          );
+        }
+
+        allow get: if isValidId(threadId) && isValidId(msgId) && isThreadMember();
+        allow list: if isValidId(threadId) && isThreadMember();
+        allow create: if isValidId(threadId) && isValidId(msgId) && isThreadMember() && isValidDmMessageCreate(incoming());
+        allow update: if isValidId(threadId) && isValidId(msgId) && isThreadMember() &&
+          existing().sender_id != request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['read_at']) &&
+          incoming().read_at is string && incoming().read_at.size() <= 64;
+        allow delete: if isValidId(threadId) && isValidId(msgId) && isThreadMember() &&
+          (existing().sender_id == request.auth.uid || isAdmin());
+      }
+    }
+
+    match /notices/{noticeId} {
+      allow get: if isApprovedMember() && isValidId(noticeId);
+      allow list: if isApprovedMember();
+      allow create: if isAdmin() && isValidId(noticeId) && isValidNotice(incoming());
+      allow update: if isAdmin() && isValidId(noticeId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['pinned', 'title', 'content', 'category', 'image_url', 'updated_at']);
+      allow delete: if isAdmin() && isValidId(noticeId);
+    }
+
+    match /polls/{pollId} {
+      allow get: if isApprovedMember() && isValidId(pollId);
+      allow list: if isApprovedMember();
+      allow create: if isAdmin() && isValidId(pollId) && isValidPollCreate(incoming());
+      allow update: if isValidId(pollId) && (
+        (
+          isAdmin() &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['is_closed', 'deadline_at', 'question', 'description'])
+        ) ||
+        (
+          isApprovedMember() &&
+          existing().is_closed == false &&
+          !exists(/databases/$(database)/documents/polls/$(pollId)/votes/$(request.auth.uid)) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['options', 'total_votes']) &&
+          incoming().total_votes == existing().total_votes + 1 &&
+          incoming().options is list &&
+          incoming().options.size() == existing().options.size()
+        )
+      );
+      allow delete: if isAdmin() && isValidId(pollId);
+
+      match /votes/{uid} {
+        allow get: if isApprovedMember() && isValidId(pollId) && isValidId(uid) && (isOwner(uid) || isAdmin());
+        allow list: if isAdmin() && isValidId(pollId);
+        allow create: if isApprovedMember() && isValidId(pollId) && isOwner(uid) &&
+          !exists(/databases/$(database)/documents/polls/$(pollId)/votes/$(uid)) &&
+          incoming().keys().hasAll(['uid', 'option_id', 'created_at']) &&
+          incoming().keys().hasOnly(['uid', 'option_id', 'created_at']) &&
+          incoming().uid == uid &&
+          incoming().option_id is string && incoming().option_id.size() >= 1 && incoming().option_id.size() <= 64;
+        allow update: if false;
+        allow delete: if isAdmin() && isValidId(pollId) && isValidId(uid);
+      }
+    }
+
+    match /memory_albums/{albumId} {
+      allow get: if isApprovedMember() && isValidId(albumId);
+      allow list: if isApprovedMember();
+      allow create: if isAdmin() && isValidId(albumId) &&
+        incoming().keys().hasAll(['title', 'description', 'cover_url', 'photos_count', 'created_at']) &&
+        incoming().keys().hasOnly(['title', 'description', 'cover_url', 'photos_count', 'created_at']) &&
+        incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 120 &&
+        incoming().photos_count == 0;
+      allow update: if isApprovedMember() && isValidId(albumId) && (
+        isAdmin() ||
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['photos_count', 'cover_url']) &&
+          incoming().photos_count is int && incoming().photos_count >= 0 &&
+          (incoming().photos_count == existing().photos_count + 1 || incoming().photos_count == existing().photos_count - 1)
+        )
+      );
+      allow delete: if isAdmin() && isValidId(albumId);
+    }
+
+    match /memories/{memoryId} {
+      allow get: if isApprovedMember() && isValidId(memoryId);
+      allow list: if isApprovedMember();
+      allow create: if isApprovedMember() && isValidId(memoryId) && isValidMemoryCreate(incoming());
+      allow update: if isApprovedMember() && isValidId(memoryId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['likes_count']) &&
+        incoming().likes_count is int && incoming().likes_count >= 0 &&
+        (incoming().likes_count == existing().likes_count + 1 || incoming().likes_count == existing().likes_count - 1);
+      allow delete: if isApprovedMember() && isValidId(memoryId) && (existing().user_id == request.auth.uid || isAdmin());
+
+      match /likes/{uid} {
+        allow get: if isApprovedMember() && isValidId(memoryId) && isValidId(uid);
+        allow list: if isApprovedMember() && isValidId(memoryId);
+        allow create: if isApprovedMember() && isValidId(memoryId) && isOwner(uid) &&
+          incoming().keys().hasAll(['uid', 'created_at']) &&
+          incoming().keys().hasOnly(['uid', 'created_at']) &&
+          incoming().uid == uid;
+        allow update: if false;
+        allow delete: if isApprovedMember() && isValidId(memoryId) && (isOwner(uid) || isAdmin());
+      }
+    }
+
+    match /schedule_items/{itemId} {
+      allow get: if isApprovedMember() && isValidId(itemId);
+      allow list: if isApprovedMember();
+      allow create, update: if isAdmin() && isValidId(itemId) &&
+        incoming().keys().hasAll(['time_label', 'title', 'location', 'description', 'sort_order', 'created_at']) &&
+        incoming().keys().hasOnly(['time_label', 'title', 'location', 'description', 'sort_order', 'created_at']) &&
+        incoming().time_label is string && incoming().time_label.size() >= 1 && incoming().time_label.size() <= 40 &&
+        incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 160 &&
+        incoming().location is string && incoming().location.size() <= 160 &&
+        incoming().description is string && incoming().description.size() <= 500 &&
+        incoming().sort_order is int;
+      allow delete: if isAdmin() && isValidId(itemId);
+    }
+
+    match /farewell_notes/{noteId} {
+      allow get: if isApprovedMember() && isValidId(noteId);
+      allow list: if isApprovedMember();
+      allow create: if isApprovedMember() && isValidId(noteId) && isValidFarewellCreate(incoming());
+      allow update: if false;
+      allow delete: if isApprovedMember() && isValidId(noteId) && (existing().author_id == request.auth.uid || isAdmin());
+    }
+
+    match /event_settings/{settingId} {
+      allow get: if isApprovedMember() && isValidId(settingId);
+      allow list: if isApprovedMember();
+      allow create, update: if isAdmin() && isValidId(settingId) &&
+        incoming().keys().hasAll(['title', 'eventDate', 'updated_at']) &&
+        incoming().keys().hasOnly(['title', 'eventDate', 'updated_at']) &&
+        incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 120 &&
+        incoming().eventDate is string && incoming().eventDate.size() >= 10 && incoming().eventDate.size() <= 64;
+      allow delete: if false;
+    }
+
+    match /reports/{reportId} {
+      allow get: if isValidId(reportId) && (isAdmin() || (isApprovedMember() && existing().reporter_id == request.auth.uid));
+      allow list: if isAdmin() || (isApprovedMember() && existing().reporter_id == request.auth.uid);
+      allow create: if isApprovedMember() && isValidId(reportId) && isValidReportCreate(incoming());
+      allow update: if isAdmin() && isValidId(reportId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewer_name', 'reviewed_at']) &&
+        incoming().status in ['open', 'resolved_removed', 'dismissed'];
+      allow delete: if isAdmin() && isValidId(reportId);
+    }
+
+    match /audit_logs/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(logId) &&
+        incoming().keys().hasAll(['actor_id', 'actor_name', 'actor_email', 'action', 'target_type', 'target_id', 'metadata', 'created_at']) &&
+        incoming().keys().hasOnly(['actor_id', 'actor_name', 'actor_email', 'action', 'target_type', 'target_id', 'metadata', 'created_at']) &&
+        incoming().actor_id == request.auth.uid &&
+        incoming().action is string && incoming().action.size() >= 1 && incoming().action.size() <= 100 &&
+        incoming().target_type is string && incoming().target_type.size() >= 1 && incoming().target_type.size() <= 60;
+      allow update, delete: if false;
+    }
+
+    match /game_scores/{scoreId} {
+      allow get: if isApprovedMember() && isValidId(scoreId);
+      allow list: if isApprovedMember();
+      allow create: if isApprovedMember() && isValidId(scoreId) && isValidGameScore(scoreId, incoming());
+      allow update: if isApprovedMember() && isValidId(scoreId) && isValidGameScore(scoreId, incoming()) &&
+        existing().user_id == request.auth.uid &&
+        incoming().game_id == existing().game_id &&
+        incoming().user_id == existing().user_id &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'player_name', 'player_section', 'player_avatar', 'score', 'metric_label', 'updated_at'
+        ]) &&
+        incoming().score >= existing().score;
+      allow delete: if isApprovedMember() && isValidId(scoreId) && (existing().user_id == request.auth.uid || isAdmin());
+    }
+  }
+}
