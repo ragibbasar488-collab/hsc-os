@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { getInitials } from '../lib/api';
 import { useResolvedMedia } from './CloudMedia';
 
@@ -18,7 +18,13 @@ const SIZE_CLASSES: Record<NonNullable<AvatarProps['size']>, string> = {
   xl: 'w-20 h-20 text-xl',
 };
 
-export function Avatar({ name, src, size = 'md', online, onClick }: AvatarProps) {
+export const Avatar = memo(function Avatar({
+  name,
+  src,
+  size = 'md',
+  online,
+  onClick,
+}: AvatarProps) {
   const [imgError, setImgError] = useState(false);
   const resolvedSrc = useResolvedMedia(src);
   const showImage = Boolean(resolvedSrc) && !imgError;
@@ -35,6 +41,8 @@ export function Avatar({ name, src, size = 'md', online, onClick }: AvatarProps)
         <img
           src={resolvedSrc}
           alt={name}
+          loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
           onError={() => setImgError(true)}
           className="h-full w-full object-cover"
@@ -64,4 +72,4 @@ export function Avatar({ name, src, size = 'md', online, onClick }: AvatarProps)
   }
 
   return content;
-}
+});

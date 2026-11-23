@@ -1,7 +1,7 @@
-import { Camera, Flag, FolderPlus, Heart, ImagePlus, Search, Trash2, X } from 'lucide-react';
+import { Camera, Check, Download, Flag, FolderPlus, Heart, ImagePlus, Search, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { formatRelativeTime } from '../lib/api';
-import { uploadCloudMedia } from '../lib/media';
+import { downloadCloudMedia, uploadCloudMedia } from '../lib/media';
 import {
   createAlbum,
   createMemory,
@@ -43,6 +43,8 @@ export function MemoriesView({ currentUser, onViewProfile }: MemoriesViewProps) 
 
   // Lightbox + Report
   const [lightboxItem, setLightboxItem] = useState<MemoryItem | null>(null);
+  const [downloadingPhoto, setDownloadingPhoto] = useState(false);
+  const [downloadedPhoto, setDownloadedPhoto] = useState(false);
   const [reportMemory, setReportMemory] = useState<{ id: string; preview: string } | null>(null);
 
   useEffect(() => {
@@ -50,8 +52,8 @@ export function MemoriesView({ currentUser, onViewProfile }: MemoriesViewProps) 
     const unsubAlbums = subscribeToAlbums(
       (list) => {
         setAlbums(list);
-        if (list.length > 0 && !uploadAlbumId) {
-          setUploadAlbumId(list[0].id);
+        if (list.length > 0) {
+          setUploadAlbumId((prev) => prev || list[0].id);
         }
       },
       (err) => setError(err.message)
@@ -71,7 +73,7 @@ export function MemoriesView({ currentUser, onViewProfile }: MemoriesViewProps) 
       unsubAlbums();
       unsubMem();
     };
-  }, [currentUser.id, uploadAlbumId]);
+  }, [currentUser.id]);
 
   const memories = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -481,7 +483,40 @@ export function MemoriesView({ currentUser, onViewProfile }: MemoriesViewProps) 
 
             <div className="p-4 flex flex-wrap items-center justify-between gap-3 border-t border-zinc-800">
               <p className="text-sm text-zinc-200">{lightboxItem.caption || 'HSC Batch 27 Rag Day Memory'}</p>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={downloadingPhoto}
+                  onClick={async () => {
+                    if (!lightboxItem) return;
+                    setDownloadingPhoto(true);
+                    try {
+                      await downloadCloudMedia(
+                        lightboxItem.image_url,
+                        `ragverse27-${lightboxItem.album_title}-${lightboxItem.id.slice(-6)}`
+                      );
+                      setDownloadedPhoto(true);
+                      window.setTimeout(() => setDownloadedPhoto(false), 2200);
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : 'Failed to save memory photo.');
+                    } finally {
+                      setDownloadingPhoto(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-50"
+                >
+                  {downloadedPhoto ? (
+                    <>
+                      <Check className="h-3.5 w-3.5" />
+                      <span>Saved</span>
+                    </>
+                  ) : (
+                    <>
+                      <Download className="h-3.5 w-3.5" />
+                      <span>{downloadingPhoto ? 'Saving...' : 'Download'}</span>
+                    </>
+                  )}
+                </button>
                 <button
                   type="button"
                   onClick={() => handleLikeMemory(lightboxItem.id)}

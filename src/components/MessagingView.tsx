@@ -19,6 +19,7 @@ import type { ChatMessage, ConversationPeer, User } from '../types';
 import { AudioPlayer } from './AudioPlayer';
 import { Avatar } from './Avatar';
 import { CloudImg } from './CloudMedia';
+import { PhotoPreviewModal } from './PhotoPreviewModal';
 import { ReportModal } from './ReportModal';
 import { VoiceRecorder } from './VoiceRecorder';
 
@@ -58,9 +59,19 @@ export function MessagingView({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
 
+  const [previewPhoto, setPreviewPhoto] = useState<{
+    src: string;
+    senderName: string;
+    senderAvatar: string;
+    createdAt: string;
+    caption: string;
+    id: string;
+  } | null>(null);
   const [reportTarget, setReportTarget] = useState<{ id: string; preview: string } | null>(null);
   const [reportNote, setReportNote] = useState('');
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const threadsByPeerRef = useRef(threadsByPeer);
+  threadsByPeerRef.current = threadsByPeer;
 
   // Sync initialPeerId when navigated from Profile/Directory
   useEffect(() => {
@@ -121,7 +132,7 @@ export function MessagingView({
             const unreadIncomingIds = msgs
               .filter((m) => m.sender_id === activePeerId && !m.read_at)
               .map((m) => m.id);
-            if (unreadIncomingIds.length > 0 || (threadsByPeer[activePeerId]?.unread_count || 0) > 0) {
+            if (unreadIncomingIds.length > 0 || (threadsByPeerRef.current[activePeerId]?.unread_count || 0) > 0) {
               markDmThreadRead(threadId, currentUser.id, unreadIncomingIds);
             }
           },
@@ -142,7 +153,7 @@ export function MessagingView({
       active = false;
       unsub?.();
     };
-  }, [activeRoom, activePeerId, currentUser.id, threadsByPeer]);
+  }, [activeRoom, activePeerId, currentUser.id]);
 
   const messages = activeRoom === 'batch' ? batchMessages : dmMessages;
 
@@ -466,11 +477,27 @@ export function MessagingView({
                       }`}
                     >
                       {msg.image_url && (
-                        <CloudImg
-                          src={msg.image_url}
-                          alt="Chat attachment"
-                          className="rounded-xl max-h-60 object-cover mb-2"
-                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPreviewPhoto({
+                              src: msg.image_url,
+                              senderName: msg.sender_name,
+                              senderAvatar: msg.sender_avatar,
+                              createdAt: msg.created_at,
+                              caption: msg.content,
+                              id: msg.id,
+                            })
+                          }
+                          aria-label="Preview chat photo full screen"
+                          className="block rounded-xl overflow-hidden mb-2 cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+                        >
+                          <CloudImg
+                            src={msg.image_url}
+                            alt="Chat attachment"
+                            className="rounded-xl max-h-60 object-cover"
+                          />
+                        </button>
                       )}
                       {msg.voice_url && (
                         <div className="mb-1.5 min-w-[220px]">
@@ -619,6 +646,19 @@ export function MessagingView({
           </div>
         </form>
       </section>
+
+      {previewPhoto && (
+        <PhotoPreviewModal
+          src={previewPhoto.src}
+          alt={`Chat photo from ${previewPhoto.senderName}`}
+          caption={previewPhoto.caption}
+          authorName={previewPhoto.senderName}
+          authorAvatar={previewPhoto.senderAvatar}
+          metaLabel={formatRelativeTime(previewPhoto.createdAt)}
+          filenameBase={`ragverse27-chat-${previewPhoto.senderName}-${previewPhoto.id.slice(-6)}`}
+          onClose={() => setPreviewPhoto(null)}
+        />
+      )}
 
       {reportTarget !== null && (
         <ReportModal

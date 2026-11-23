@@ -140,3 +140,57 @@ export async function resolveCloudMediaUrl(src?: string): Promise<string> {
   inFlight.set(src, promise);
   return promise;
 }
+
+function mimeToExt(mime: string): string {
+  const m = mime.toLowerCase();
+  if (m.includes('png')) return 'png';
+  if (m.includes('webp')) return 'webp';
+  if (m.includes('gif')) return 'gif';
+  return 'jpg';
+}
+
+export async function downloadCloudMedia(src: string, filenameBase = 'ragverse27-photo'): Promise<void> {
+  const resolved = await resolveCloudMediaUrl(src);
+  if (!resolved) {
+    throw new Error('Image is still loading or unavailable.');
+  }
+
+  let blob: Blob;
+  if (resolved.startsWith('data:')) {
+    const commaIdx = resolved.indexOf(',');
+    const header = resolved.slice(0, commaIdx);
+    const body = resolved.slice(commaIdx + 1);
+    const mimeMatch = header.match(/data:([^;]+)/i);
+    const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+    const binary = atob(body);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    blob = new Blob([bytes], { type: mime });
+  } else {
+    const res = await fetch(resolved);
+    if (!res.ok) throw new Error('Failed to fetch image for download.');
+    blob = await res.blob();
+  }
+
+  const ext = mimeToExt(blob.type || 'image/jpeg');
+  const safeBase =
+    filenameBase
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48) || 'ragverse27-photo';
+  const filename = `${safeBase}.${ext}`;
+
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = filename;
+  link.rel = 'noopener';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+}
+

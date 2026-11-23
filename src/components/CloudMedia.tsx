@@ -1,4 +1,4 @@
-import { useEffect, useState, type ImgHTMLAttributes } from 'react';
+import { memo, useEffect, useState, type ImgHTMLAttributes } from 'react';
 import { resolveCloudMediaUrl } from '../lib/media';
 
 export function useResolvedMedia(src?: string): string {
@@ -32,7 +32,13 @@ interface CloudImgProps extends ImgHTMLAttributes<HTMLImageElement> {
   src: string;
 }
 
-export function CloudImg({ src, alt = '', ...rest }: CloudImgProps) {
+export const CloudImg = memo(function CloudImg({
+  src,
+  alt = '',
+  loading = 'lazy',
+  decoding = 'async',
+  ...rest
+}: CloudImgProps) {
   const resolved = useResolvedMedia(src);
   if (!resolved) {
     return (
@@ -42,5 +48,14 @@ export function CloudImg({ src, alt = '', ...rest }: CloudImgProps) {
       />
     );
   }
-  return <img src={resolved} alt={alt} referrerPolicy="no-referrer" {...rest} />;
-}
+  return (
+    <img
+      src={resolved}
+      alt={alt}
+      loading={loading}
+      decoding={decoding}
+      referrerPolicy="no-referrer"
+      {...rest}
+    />
+  );
+});

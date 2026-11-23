@@ -1,6 +1,7 @@
-import { Check, Flag, Heart, MessageCircle, Send, Share2, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { Check, Download, Flag, Heart, Maximize2, MessageCircle, Send, Share2, Trash2 } from 'lucide-react';
+import { memo, useState } from 'react';
 import { formatRelativeTime } from '../lib/api';
+import { downloadCloudMedia } from '../lib/media';
 import {
   addPostComment,
   deletePost,
@@ -13,6 +14,7 @@ import type { Post, PostComment, User } from '../types';
 import { AudioPlayer } from './AudioPlayer';
 import { Avatar } from './Avatar';
 import { CloudImg } from './CloudMedia';
+import { PhotoPreviewModal } from './PhotoPreviewModal';
 import { ReportModal } from './ReportModal';
 
 interface PostCardProps {
@@ -26,7 +28,7 @@ interface PostCardProps {
   onCommentsCountUpdated: (postId: string, count: number) => void;
 }
 
-export function PostCard({
+export const PostCard = memo(function PostCard({
   post,
   currentUser,
   onlineUserIds,
@@ -42,6 +44,9 @@ export function PostCard({
   const [commentText, setCommentText] = useState('');
   const [sendingComment, setSendingComment] = useState(false);
   const [copiedShare, setCopiedShare] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [downloadingPhoto, setDownloadingPhoto] = useState(false);
+  const [downloadedPhoto, setDownloadedPhoto] = useState(false);
   const [reportTarget, setReportTarget] = useState<{
     type: 'post' | 'comment';
     id: string;
@@ -53,6 +58,22 @@ export function PostCard({
 
   const canDeletePost = post.user_id === currentUser.id || currentUser.role === 'admin';
   const isOnline = onlineUserIds.includes(post.user_id);
+
+  const handleQuickDownload = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!post.image_url || downloadingPhoto) return;
+    setDownloadingPhoto(true);
+    setActionError('');
+    try {
+      await downloadCloudMedia(post.image_url, `ragverse27-${post.author_name}-${post.id.slice(-6)}`);
+      setDownloadedPhoto(true);
+      window.setTimeout(() => setDownloadedPhoto(false), 2200);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to save photo.');
+    } finally {
+      setDownloadingPhoto(false);
+    }
+  };
 
   const toggleComments = async () => {
     const next = !commentsOpen;
@@ -223,12 +244,50 @@ export function PostCard({
           )}
 
           {post.image_url && (
-            <div className="mt-3 overflow-hidden rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900">
-              <CloudImg
-                src={post.image_url}
-                alt={`Post media by ${post.author_name}`}
-                className="max-h-[460px] w-full object-cover"
-              />
+            <div className="group relative mt-3 overflow-hidden rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900">
+              <button
+                type="button"
+                onClick={() => setPreviewOpen(true)}
+                aria-label="View post photo full screen"
+                className="block w-full cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+              >
+                <CloudImg
+                  src={post.image_url}
+                  alt={`Post media by ${post.author_name}`}
+                  className="max-h-[460px] w-full object-cover transition-transform duration-300 group-hover:scale-[1.01]"
+                />
+              </button>
+              <div className="absolute bottom-2.5 right-2.5 flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleQuickDownload}
+                  disabled={downloadingPhoto}
+                  title="Download photo to device"
+                  aria-label="Download photo to device"
+                  className="inline-flex h-8 items-center gap-1 rounded-lg bg-black/70 px-2.5 text-[11px] font-medium text-white backdrop-blur-sm hover:bg-black/90 transition-colors"
+                >
+                  {downloadedPhoto ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-400" />
+                      <span>Saved</span>
+                    </>
+                  ) : (
+                    <>
+                      <Download className="h-3.5 w-3.5" />
+                      <span>{downloadingPhoto ? 'Saving...' : 'Save'}</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewOpen(true)}
+                  title="Full screen preview"
+                  aria-label="Full screen preview"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg bg-black/70 text-white backdrop-blur-sm hover:bg-black/90 transition-colors"
+                >
+                  <Maximize2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           )}
 
@@ -375,6 +434,19 @@ export function PostCard({
         </div>
       </div>
 
+      {previewOpen && post.image_url && (
+        <PhotoPreviewModal
+          src={post.image_url}
+          alt={`Post photo by ${post.author_name}`}
+          caption={post.content}
+          authorName={post.author_name}
+          authorAvatar={post.author_avatar}
+          metaLabel={`${post.author_section || 'Batch 27'} · ${formatRelativeTime(post.created_at)}`}
+          filenameBase={`ragverse27-${post.author_name}-${post.id.slice(-6)}`}
+          onClose={() => setPreviewOpen(false)}
+        />
+      )}
+
       {reportTarget && (
         <ReportModal
           currentUser={currentUser}
@@ -391,4 +463,4 @@ export function PostCard({
       )}
     </article>
   );
-}
+});

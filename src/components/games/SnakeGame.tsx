@@ -30,8 +30,12 @@ export function SnakeGame({ muted, personalBest, onFinishScore }: SnakeGameProps
   const [gameState, setGameState] = useState<GameState>('TITLE_MENU');
   const [score, setScore] = useState(0);
   const [splashesCollected, setSplashesCollected] = useState(0);
+  const [joyOffset, setJoyOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const joyOriginRef = useRef<{ x: number; y: number } | null>(null);
+
   const snakeRef = useRef<Point[]>([
     { x: 8, y: 9 },
     { x: 7, y: 9 },
@@ -55,11 +59,9 @@ export function SnakeGame({ muted, personalBest, onFinishScore }: SnakeGameProps
     const size = canvas.width;
     const cell = size / GRID;
 
-    // Deep slate arena background
     ctx.fillStyle = '#09090b';
     ctx.fillRect(0, 0, size, size);
 
-    // Subtle grid hairlines
     ctx.strokeStyle = 'rgba(255,255,255,0.05)';
     ctx.lineWidth = 1;
     for (let i = 1; i < GRID; i++) {
@@ -74,7 +76,6 @@ export function SnakeGame({ muted, personalBest, onFinishScore }: SnakeGameProps
       ctx.stroke();
     }
 
-    // Color splash orb
     const food = foodRef.current;
     const fx = food.x * cell + cell / 2;
     const fy = food.y * cell + cell / 2;
@@ -87,7 +88,6 @@ export function SnakeGame({ muted, personalBest, onFinishScore }: SnakeGameProps
     ctx.arc(fx - cell * 0.1, fy - cell * 0.1, cell * 0.1, 0, Math.PI * 2);
     ctx.fill();
 
-    // Snake segments
     const snake = snakeRef.current;
     snake.forEach((seg, idx) => {
       const pad = idx === 0 ? 1.5 : 2.5;
@@ -194,10 +194,10 @@ export function SnakeGame({ muted, personalBest, onFinishScore }: SnakeGameProps
   }, [gameState, splashesCollected, drawBoard, steer, onFinishScore]);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       {/* Unobtrusive Top HUD */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 px-4 py-3">
-        <div className="flex items-center gap-4 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 px-3.5 py-2.5">
+        <div className="flex items-center gap-3 text-xs">
           <div>
             <span className="text-zinc-500 dark:text-zinc-400">Score </span>
             <span className="font-mono font-bold tabular-nums text-zinc-950 dark:text-zinc-50">{score}</span>
@@ -211,17 +211,17 @@ export function SnakeGame({ muted, personalBest, onFinishScore }: SnakeGameProps
           </div>
           <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-700">·</span>
           <div>
-            <span className="text-zinc-500 dark:text-zinc-400">Your Best </span>
+            <span className="text-zinc-500 dark:text-zinc-400">Best </span>
             <span className="font-mono font-bold tabular-nums">{Math.max(personalBest, score)}</span>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           {gameState === 'PLAYING' && (
             <button
               type="button"
               onClick={() => setGameState('PAUSED')}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-1.5 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 dark:border-zinc-800 px-2.5 py-1.5 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0"
             >
               <Pause className="h-3.5 w-3.5" />
               Pause
@@ -231,7 +231,7 @@ export function SnakeGame({ muted, personalBest, onFinishScore }: SnakeGameProps
             <button
               type="button"
               onClick={() => setGameState('PLAYING')}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-violet-500 whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 rounded-xl bg-violet-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-violet-500 whitespace-nowrap shrink-0"
             >
               <Play className="h-3.5 w-3.5" />
               Resume
@@ -240,7 +240,7 @@ export function SnakeGame({ muted, personalBest, onFinishScore }: SnakeGameProps
           <button
             type="button"
             onClick={startNewGame}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-1.5 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 dark:border-zinc-800 px-2.5 py-1.5 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             Restart
@@ -248,13 +248,29 @@ export function SnakeGame({ muted, personalBest, onFinishScore }: SnakeGameProps
         </div>
       </div>
 
-      {/* Canvas Arena */}
-      <div className="relative mx-auto w-full max-w-[420px] aspect-square rounded-2xl overflow-hidden border border-zinc-200 dark:border-zinc-800 bg-zinc-950">
+      {/* Canvas Arena (supports swipe on mobile & Chrome desktop-site mode) */}
+      <div
+        onTouchStart={(e) => {
+          const t = e.touches[0];
+          touchStartRef.current = { x: t.clientX, y: t.clientY };
+        }}
+        onTouchEnd={(e) => {
+          if (!touchStartRef.current) return;
+          const t = e.changedTouches[0];
+          const dx = t.clientX - touchStartRef.current.x;
+          const dy = t.clientY - touchStartRef.current.y;
+          touchStartRef.current = null;
+          if (Math.abs(dx) < 18 && Math.abs(dy) < 18) return;
+          if (Math.abs(dx) > Math.abs(dy)) steer(dx > 0 ? 1 : -1, 0);
+          else steer(0, dy > 0 ? 1 : -1);
+        }}
+        className="relative mx-auto w-full max-w-[300px] sm:max-w-[340px] aspect-square rounded-2xl overflow-hidden border border-zinc-200 dark:border-zinc-800 bg-zinc-950 touch-none select-none"
+      >
         <canvas ref={canvasRef} width={360} height={360} className="w-full h-full block" />
 
         {gameState !== 'PLAYING' && (
-          <div className="absolute inset-0 bg-zinc-950/85 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center text-white space-y-4">
-            <h3 className="font-display text-2xl font-bold tracking-tight">
+          <div className="absolute inset-0 bg-zinc-950/85 backdrop-blur-sm flex flex-col items-center justify-center p-5 text-center text-white space-y-3.5">
+            <h3 className="font-display text-xl sm:text-2xl font-bold tracking-tight">
               {gameState === 'TITLE_MENU'
                 ? 'Color Splash Snake'
                 : gameState === 'PAUSED'
@@ -264,7 +280,7 @@ export function SnakeGame({ muted, personalBest, onFinishScore }: SnakeGameProps
             <p className="text-xs text-zinc-300 max-w-xs leading-relaxed">
               {gameState === 'GAME_OVER'
                 ? `Final Score: ${score} points across ${splashesCollected} color splashes.`
-                : 'Collect Rag Day color splashes without hitting walls or your tail. Use Arrow keys, WASD, or touch controls.'}
+                : 'Use the Arrow Pad, Joystick, Swipes, or Keyboard arrows to collect Rag Day color splashes.'}
             </p>
             <button
               type="button"
@@ -278,41 +294,97 @@ export function SnakeGame({ muted, personalBest, onFinishScore }: SnakeGameProps
         )}
       </div>
 
-      {/* Touch & Mouse D-Pad Controls */}
-      <div className="flex flex-col items-center gap-1.5 pt-1">
-        <button
-          type="button"
-          aria-label="Move Up"
-          onClick={() => steer(0, -1)}
-          className="h-11 w-14 flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 active:bg-violet-600 active:text-white"
+      {/* Unified Arrow Pad + Thumb Joystick (identical in Mobile & Chrome Desktop Site mode) */}
+      <div className="flex flex-wrap items-center justify-center gap-6 pt-1 select-none">
+        {/* Arrow D-Pad */}
+        <div className="flex flex-col items-center gap-1.5 touch-manipulation">
+          <button
+            type="button"
+            aria-label="Move Up"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              steer(0, -1);
+            }}
+            className="h-11 w-14 flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 active:bg-violet-600 active:text-white touch-manipulation"
+          >
+            <ArrowUp className="h-5 w-5" />
+          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              aria-label="Move Left"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                steer(-1, 0);
+              }}
+              className="h-11 w-14 flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 active:bg-violet-600 active:text-white touch-manipulation"
+            >
+              <ArrowLeft className="h-5 w-5" />
+            </button>
+            <button
+              type="button"
+              aria-label="Move Down"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                steer(0, 1);
+              }}
+              className="h-11 w-14 flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 active:bg-violet-600 active:text-white touch-manipulation"
+            >
+              <ArrowDown className="h-5 w-5" />
+            </button>
+            <button
+              type="button"
+              aria-label="Move Right"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                steer(1, 0);
+              }}
+              className="h-11 w-14 flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 active:bg-violet-600 active:text-white touch-manipulation"
+            >
+              <ArrowRight className="h-5 w-5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Virtual Thumb Joystick */}
+        <div
+          aria-label="Virtual steering joystick"
+          onPointerDown={(e) => {
+            e.preventDefault();
+            e.currentTarget.setPointerCapture(e.pointerId);
+            const rect = e.currentTarget.getBoundingClientRect();
+            joyOriginRef.current = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+          }}
+          onPointerMove={(e) => {
+            if (!joyOriginRef.current) return;
+            const dx = e.clientX - joyOriginRef.current.x;
+            const dy = e.clientY - joyOriginRef.current.y;
+            const dist = Math.hypot(dx, dy);
+            const maxR = 26;
+            const clampScale = dist > maxR ? maxR / dist : 1;
+            setJoyOffset({ x: dx * clampScale, y: dy * clampScale });
+            if (dist >= 12) {
+              if (Math.abs(dx) > Math.abs(dy)) steer(dx > 0 ? 1 : -1, 0);
+              else steer(0, dy > 0 ? 1 : -1);
+            }
+          }}
+          onPointerUp={() => {
+            joyOriginRef.current = null;
+            setJoyOffset({ x: 0, y: 0 });
+          }}
+          onPointerCancel={() => {
+            joyOriginRef.current = null;
+            setJoyOffset({ x: 0, y: 0 });
+          }}
+          className="relative h-24 w-24 rounded-full border border-zinc-300 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-900/90 flex items-center justify-center touch-none cursor-grab active:cursor-grabbing"
         >
-          <ArrowUp className="h-4 w-4" />
-        </button>
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            aria-label="Move Left"
-            onClick={() => steer(-1, 0)}
-            className="h-11 w-14 flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 active:bg-violet-600 active:text-white"
-          >
-            <ArrowLeft className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            aria-label="Move Down"
-            onClick={() => steer(0, 1)}
-            className="h-11 w-14 flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 active:bg-violet-600 active:text-white"
-          >
-            <ArrowDown className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            aria-label="Move Right"
-            onClick={() => steer(1, 0)}
-            className="h-11 w-14 flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 active:bg-violet-600 active:text-white"
-          >
-            <ArrowRight className="h-4 w-4" />
-          </button>
+          <span className="text-[9px] font-mono uppercase tracking-wider text-zinc-400 pointer-events-none absolute bottom-1.5">
+            Stick
+          </span>
+          <div
+            style={{ transform: `translate(${joyOffset.x}px, ${joyOffset.y}px)` }}
+            className="h-10 w-10 rounded-full bg-violet-600 shadow-md border-2 border-white/80 pointer-events-none transition-transform duration-75"
+          />
         </div>
       </div>
     </div>

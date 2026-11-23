@@ -39,6 +39,7 @@ export function ProfileView({
   const [avatarUrl, setAvatarUrl] = useState('');
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [editError, setEditError] = useState('');
 
   const isOwn = profileUserId === currentUser.id;
 
@@ -66,10 +67,11 @@ export function ProfileView({
     if (!src) return;
     setFullName(src.full_name);
     setNickname(src.nickname);
-    setSection(src.section || BATCH_SECTIONS[0]);
-    setTshirtSize(src.tshirt_size || 'L');
+    setSection(BATCH_SECTIONS.includes(src.section) ? src.section : '');
+    setTshirtSize(TSHIRT_SIZES.includes(src.tshirt_size) ? src.tshirt_size : '');
     setBio(src.bio);
     setAvatarUrl(src.avatar_url);
+    setEditError('');
     setEditing(true);
   };
 
@@ -81,7 +83,7 @@ export function ProfileView({
       const res = await uploadCloudMedia(file, 'image');
       setAvatarUrl(res.url);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Avatar upload failed.');
+      setEditError(err instanceof Error ? err.message : 'Avatar upload failed.');
     } finally {
       setUploadingAvatar(false);
     }
@@ -89,8 +91,16 @@ export function ProfileView({
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!BATCH_SECTIONS.includes(section)) {
+      setEditError('Please select your Batch 27 Section.');
+      return;
+    }
+    if (!TSHIRT_SIZES.includes(tshirtSize)) {
+      setEditError('Please select your Rag Day T-Shirt Size.');
+      return;
+    }
     setSaving(true);
-    setError('');
+    setEditError('');
     try {
       const updated = await saveProfileData(currentUser.id, {
         fullName,
@@ -104,7 +114,7 @@ export function ProfileView({
       setStudent((prev) => (prev ? { ...prev, ...updated } : updated));
       setEditing(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to update profile.');
+      setEditError(err instanceof Error ? err.message : 'Failed to update profile.');
     } finally {
       setSaving(false);
     }
@@ -287,24 +297,32 @@ export function ProfileView({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-zinc-500 mb-1">Section</label>
+                  <label className="block text-xs font-medium text-zinc-500 mb-1">
+                    Section <span className="text-red-500">*</span>
+                  </label>
                   <select
+                    required
                     value={section}
                     onChange={(e) => setSection(e.target.value)}
                     className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-3 py-2 text-sm focus:border-violet-500 focus:outline-none"
                   >
+                    <option value="" disabled>Select Section</option>
                     {BATCH_SECTIONS.map((s) => (
                       <option key={s} value={s}>{s}</option>
                     ))}
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-zinc-500 mb-1">T-Shirt Size</label>
+                  <label className="block text-xs font-medium text-zinc-500 mb-1">
+                    T-Shirt Size <span className="text-red-500">*</span>
+                  </label>
                   <select
+                    required
                     value={tshirtSize}
                     onChange={(e) => setTshirtSize(e.target.value)}
                     className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-3 py-2 text-sm focus:border-violet-500 focus:outline-none"
                   >
+                    <option value="" disabled>Select Size</option>
                     {TSHIRT_SIZES.map((sz) => (
                       <option key={sz} value={sz}>{sz}</option>
                     ))}
@@ -322,6 +340,8 @@ export function ProfileView({
                   className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-3.5 py-2 text-sm focus:border-violet-500 focus:outline-none"
                 />
               </div>
+
+              {editError && <p className="text-xs text-red-600 dark:text-red-400">{editError}</p>}
 
               <div className="flex justify-end gap-2 pt-2">
                 <button

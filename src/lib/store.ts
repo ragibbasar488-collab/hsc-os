@@ -17,8 +17,9 @@ import {
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { BATCH_SECTIONS, isUserOnline, PERMANENT_ADMIN_EMAIL } from './api';
+import { BATCH_SECTIONS, isUserOnline, PERMANENT_ADMIN_EMAIL, TSHIRT_SIZES } from './api';
 import { db, handleFirestoreError, OperationType } from './firebase';
+import { sendRemotePushAlert } from './pushClient';
 import type {
   AdminStats,
   AuditLogItem,
@@ -57,6 +58,10 @@ function nowIso(): string {
 function clampString(value: string, maxLen: number): string {
   return (value || '').trim().slice(0, maxLen);
 }
+
+const postLikeCache = new Map<string, boolean>();
+const memoryLikeCache = new Map<string, boolean>();
+const pollVoteCache = new Map<string, string | null>();
 
 function mapProfileToUser(
   uid: string,
@@ -424,14 +429,19 @@ export async function saveProfileData(
     avatarUrl: string;
   }
 ): Promise<User> {
-  const cleanSection = BATCH_SECTIONS.includes(payload.section) ? payload.section : BATCH_SECTIONS[0];
+  if (!BATCH_SECTIONS.includes(payload.section)) {
+    throw new Error('Please select your official Batch 27 section.');
+  }
+  if (!TSHIRT_SIZES.includes(payload.tshirtSize)) {
+    throw new Error('Please select your Rag Day T-shirt size.');
+  }
   try {
     await updateDoc(doc(db, 'profiles', uid), {
       full_name: clampString(payload.fullName || 'Batch 27 Student', 120),
       nickname: clampString(payload.nickname, 60),
-      section: cleanSection,
+      section: payload.section,
       bio: clampString(payload.bio, 300),
-      tshirt_size: clampString(payload.tshirtSize, 10),
+      tshirt_size: payload.tshirtSize,
       avatar_url: clampString(payload.avatarUrl, 1024),
       profile_completed: 1,
       last_seen_at: nowIso(),
@@ -514,12 +524,16 @@ export function subscribeToFeedPosts(
         const posts = await Promise.all(
           snap.docs.map(async (d) => {
             const data = d.data();
-            let liked = false;
-            try {
-              const likeSnap = await getDoc(doc(db, 'posts', d.id, 'likes', currentUid));
-              liked = likeSnap.exists();
-            } catch {
-              liked = false;
+            const cacheKey = `${currentUid}__${d.id}`;
+            let liked = postLikeCache.get(cacheKey);
+            if (liked === undefined) {
+              try {
+                const likeSnap = await getDoc(doc(db, 'posts', d.id, 'likes', currentUid));
+                liked = likeSnap.exists();
+              } catch {
+                liked = false;
+              }
+              postLikeCache.set(cacheKey, liked);
             }
             return {
               id: d.id,
@@ -577,6 +591,14 @@ export async function createPost(
   };
   try {
     await setDoc(doc(db, 'posts', id), docData);
+    const snippet = clampString(payload.content, 160);
+    void sendRemotePushAlert({
+      kind: 'post',
+      title: `${author.full_name} posted in Batch 27`,
+      body: snippet || (payload.imageUrl ? 'Shared a new photo in the feed' : 'Shared a new voice note'),
+      tag: `post_${id}`,
+      tab: 'feed',
+    });
     return { id, ...docData, liked_by_me: false };
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `posts/${id}`);
@@ -590,7 +612,7 @@ export async function togglePostLike(
   const postRef = doc(db, 'posts', postId);
   const likeRef = doc(db, 'posts', postId, 'likes', uid);
   try {
-    return await runTransaction(db, async (tx) => {
+    const result = await runTransaction(db, async (tx) => {
       const [postSnap, likeSnap] = await Promise.all([tx.get(postRef), tx.get(likeRef)]);
       if (!postSnap.exists()) throw new Error('Post no longer exists.');
       const currentCount = Number(postSnap.data().likes_count || 0);
@@ -606,6 +628,8 @@ export async function togglePostLike(
         return { liked: true, likes_count: next };
       }
     });
+    postLikeCache.set(`${uid}__${postId}`, result.liked);
+    return result;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `posts/${postId}/likes/${uid}`);
   }
@@ -775,6 +799,14 @@ export async function sendBatchMessage(
       sender_avatar: clampString(sender.avatar_url, 1024),
       sender_role: sender.role,
       created_at: nowIso(),
+    });
+    const snippet = clampString(payload.content, 160);
+    void sendRemotePushAlert({
+      kind: 'batch',
+      title: `${sender.full_name} · Batch Group Chat`,
+      body: snippet || (payload.voiceUrl ? 'Sent a voice message' : 'Sent a photo'),
+      tag: `bmsg_${id}`,
+      tab: 'messages',
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `batch_messages/${id}`);
@@ -951,6 +983,16 @@ export async function sendDmMessage(
         unread_by: unread,
       });
     });
+    const snippet = clampString(payload.content, 160);
+    void sendRemotePushAlert({
+      kind: 'dm',
+      recipientUid: recipientId,
+      title: `New message from ${sender.full_name}`,
+      body: snippet || (payload.voiceUrl ? 'Sent you a voice message' : 'Sent you a photo'),
+      tag: `dm_${sender.id}_${ts}`,
+      tab: 'messages',
+      peerId: sender.id,
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `dm_threads/${threadId}/messages/${msgId}`);
   }
@@ -1055,6 +1097,14 @@ export async function createNotice(
       updated_at: ts,
     });
     await writeAuditLog(author, 'notice_published', 'notice', id, payload.title);
+    const snippet = clampString(payload.content, 160);
+    void sendRemotePushAlert({
+      kind: 'notice',
+      title: `Notice: ${clampString(payload.title, 100)}`,
+      body: snippet || payload.category,
+      tag: `notice_${id}`,
+      tab: 'notices',
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `notices/${id}`);
   }
@@ -1092,14 +1142,19 @@ export function subscribeToPolls(
         const polls = await Promise.all(
           snap.docs.map(async (d) => {
             const data = d.data();
-            let myOptionId: string | null = null;
-            try {
-              const voteSnap = await getDoc(doc(db, 'polls', d.id, 'votes', currentUid));
-              if (voteSnap.exists()) {
-                myOptionId = String(voteSnap.data().option_id || '');
-              }
-            } catch {
+            const cacheKey = `${currentUid}__${d.id}`;
+            let myOptionId = pollVoteCache.get(cacheKey);
+            if (myOptionId === undefined) {
               myOptionId = null;
+              try {
+                const voteSnap = await getDoc(doc(db, 'polls', d.id, 'votes', currentUid));
+                if (voteSnap.exists()) {
+                  myOptionId = String(voteSnap.data().option_id || '');
+                }
+              } catch {
+                myOptionId = null;
+              }
+              pollVoteCache.set(cacheKey, myOptionId);
             }
             const deadline = String(data.deadline_at || '');
             const isClosed = Boolean(data.is_closed);
@@ -1203,6 +1258,7 @@ export async function voteInPoll(pollId: string, uid: string, optionId: string):
         total_votes: Number(data.total_votes || 0) + 1,
       });
     });
+    pollVoteCache.set(`${uid}__${pollId}`, optionId);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `polls/${pollId}/votes/${uid}`);
   }
@@ -1284,12 +1340,16 @@ export function subscribeToMemories(
         const items = await Promise.all(
           snap.docs.map(async (d) => {
             const data = d.data();
-            let liked = false;
-            try {
-              const likeSnap = await getDoc(doc(db, 'memories', d.id, 'likes', currentUid));
-              liked = likeSnap.exists();
-            } catch {
-              liked = false;
+            const cacheKey = `${currentUid}__${d.id}`;
+            let liked = memoryLikeCache.get(cacheKey);
+            if (liked === undefined) {
+              try {
+                const likeSnap = await getDoc(doc(db, 'memories', d.id, 'likes', currentUid));
+                liked = likeSnap.exists();
+              } catch {
+                liked = false;
+              }
+              memoryLikeCache.set(cacheKey, liked);
             }
             return {
               id: d.id,
@@ -1362,7 +1422,7 @@ export async function toggleMemoryLike(
   const memRef = doc(db, 'memories', memoryId);
   const likeRef = doc(db, 'memories', memoryId, 'likes', uid);
   try {
-    return await runTransaction(db, async (tx) => {
+    const result = await runTransaction(db, async (tx) => {
       const [mSnap, lSnap] = await Promise.all([tx.get(memRef), tx.get(likeRef)]);
       if (!mSnap.exists()) throw new Error('Memory not found.');
       const cur = Number(mSnap.data().likes_count || 0);
@@ -1378,6 +1438,8 @@ export async function toggleMemoryLike(
         return { liked: true, likes_count: next };
       }
     });
+    memoryLikeCache.set(`${uid}__${memoryId}`, result.liked);
+    return result;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `memories/${memoryId}/likes/${uid}`);
   }
@@ -2064,3 +2126,79 @@ export async function submitGameScore(
     handleFirestoreError(err, OperationType.WRITE, `game_scores/${scoreId}`);
   }
 }
+
+// ---------------------------------------------------------------------------
+// Real-Time Activity Notification Signals (Posts & Batch Messages)
+// ---------------------------------------------------------------------------
+export function subscribeToNewPostsSignal(
+  currentUid: string,
+  onNewPost: (post: { id: string; authorName: string; content: string; hasImage: boolean; hasVoice: boolean }) => void
+): Unsubscribe {
+  let initialized = false;
+  const seenIds = new Set<string>();
+  const q = query(collection(db, 'posts'), orderBy('created_at', 'desc'), limit(5));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      if (!initialized) {
+        snap.docs.forEach((d) => seenIds.add(d.id));
+        initialized = true;
+        return;
+      }
+      for (const change of snap.docChanges()) {
+        if (change.type !== 'added') continue;
+        const id = change.doc.id;
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+        const data = change.doc.data();
+        if (String(data.user_id || '') === currentUid) continue;
+        onNewPost({
+          id,
+          authorName: String(data.author_name || 'Batch 27 Student'),
+          content: String(data.content || ''),
+          hasImage: Boolean(data.image_url),
+          hasVoice: Boolean(data.voice_url),
+        });
+      }
+    },
+    () => {}
+  );
+}
+
+export function subscribeToNewBatchMessagesSignal(
+  currentUid: string,
+  onNewMessage: (msg: { id: string; senderName: string; content: string; hasImage: boolean; hasVoice: boolean }) => void
+): Unsubscribe {
+  let initialized = false;
+  const seenIds = new Set<string>();
+  const q = query(collection(db, 'batch_messages'), orderBy('created_at', 'desc'), limit(5));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      if (!initialized) {
+        snap.docs.forEach((d) => seenIds.add(d.id));
+        initialized = true;
+        return;
+      }
+      for (const change of snap.docChanges()) {
+        if (change.type !== 'added') continue;
+        const id = change.doc.id;
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+        const data = change.doc.data();
+        if (String(data.sender_id || '') === currentUid) continue;
+        onNewMessage({
+          id,
+          senderName: String(data.sender_name || 'Batch 27 Student'),
+          content: String(data.content || ''),
+          hasImage: Boolean(data.image_url),
+          hasVoice: Boolean(data.voice_url),
+        });
+      }
+    },
+    () => {}
+  );
+}
+

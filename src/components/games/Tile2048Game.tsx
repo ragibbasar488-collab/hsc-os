@@ -104,8 +104,11 @@ export function Tile2048Game({ muted, personalBest, onFinishScore }: Tile2048Gam
   const [gameState, setGameState] = useState<GameState>('TITLE_MENU');
   const [board, setBoard] = useState<number[][]>(() => spawnTile(spawnTile(emptyBoard())));
   const [score, setScore] = useState(0);
+  const [joyOffset, setJoyOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
 
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const joyOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const joyTriggeredRef = useRef(false);
   const scoreRef = useRef(0);
   const boardRef = useRef(board);
   boardRef.current = board;
@@ -186,9 +189,9 @@ export function Tile2048Game({ muted, personalBest, onFinishScore }: Tile2048Gam
   const maxTile = highestTile(board);
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 px-4 py-3">
-        <div className="flex items-center gap-4 text-xs">
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 px-3.5 py-2.5">
+        <div className="flex items-center gap-3 text-xs">
           <div>
             <span className="text-zinc-500 dark:text-zinc-400">Score </span>
             <span className="font-mono font-bold tabular-nums">{score}</span>
@@ -200,7 +203,7 @@ export function Tile2048Game({ muted, personalBest, onFinishScore }: Tile2048Gam
           </div>
           <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-700">·</span>
           <div>
-            <span className="text-zinc-500 dark:text-zinc-400">Your Best </span>
+            <span className="text-zinc-500 dark:text-zinc-400">Best </span>
             <span className="font-mono font-bold tabular-nums">{Math.max(personalBest, score)}</span>
           </div>
         </div>
@@ -213,7 +216,7 @@ export function Tile2048Game({ muted, personalBest, onFinishScore }: Tile2048Gam
             }
             startNewGame();
           }}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-1.5 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 dark:border-zinc-800 px-2.5 py-1.5 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0"
         >
           <RotateCcw className="h-3.5 w-3.5" />
           New Board
@@ -232,16 +235,16 @@ export function Tile2048Game({ muted, personalBest, onFinishScore }: Tile2048Gam
           const dx = t.clientX - touchStartRef.current.x;
           const dy = t.clientY - touchStartRef.current.y;
           touchStartRef.current = null;
-          if (Math.abs(dx) < 24 && Math.abs(dy) < 24) return;
+          if (Math.abs(dx) < 20 && Math.abs(dy) < 20) return;
           if (Math.abs(dx) > Math.abs(dy)) move(dx > 0 ? 'RIGHT' : 'LEFT');
           else move(dy > 0 ? 'DOWN' : 'UP');
         }}
-        className="relative mx-auto w-full max-w-[390px] aspect-square rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-950 p-3 grid grid-cols-4 gap-2.5 touch-none select-none"
+        className="relative mx-auto w-full max-w-[300px] sm:max-w-[340px] aspect-square rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-950 p-2.5 sm:p-3 grid grid-cols-4 gap-2 touch-none select-none"
       >
         {board.flat().map((val, idx) => (
           <div
             key={idx}
-            className={`rounded-xl flex items-center justify-center font-mono font-bold tabular-nums text-lg sm:text-xl transition-transform duration-150 ${tileStyle(
+            className={`rounded-xl flex items-center justify-center font-mono font-bold tabular-nums text-base sm:text-lg transition-transform duration-150 ${tileStyle(
               val
             )}`}
           >
@@ -250,14 +253,14 @@ export function Tile2048Game({ muted, personalBest, onFinishScore }: Tile2048Gam
         ))}
 
         {gameState !== 'PLAYING' && (
-          <div className="absolute inset-0 rounded-2xl bg-zinc-950/85 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center text-white space-y-4">
-            <h3 className="font-display text-2xl font-bold tracking-tight">
+          <div className="absolute inset-0 rounded-2xl bg-zinc-950/85 backdrop-blur-sm flex flex-col items-center justify-center p-5 text-center text-white space-y-3.5">
+            <h3 className="font-display text-xl sm:text-2xl font-bold tracking-tight">
               {gameState === 'TITLE_MENU' ? '2048 Batch Edition' : 'No Moves Remaining'}
             </h3>
             <p className="text-xs text-zinc-300 max-w-xs leading-relaxed">
               {gameState === 'GAME_OVER'
                 ? `Final Score: ${score} points · Highest Tile: ${maxTile}`
-                : 'Slide and merge matching tiles using Arrow keys, WASD, or swipes to reach 2048.'}
+                : 'Slide and merge matching tiles using the Arrow Pad, Joystick, Swipes, or Keyboard arrows.'}
             </p>
             <button
               type="button"
@@ -271,41 +274,99 @@ export function Tile2048Game({ muted, personalBest, onFinishScore }: Tile2048Gam
         )}
       </div>
 
-      {/* Tap Direction Buttons */}
-      <div className="flex flex-col items-center gap-1.5 pt-1">
-        <button
-          type="button"
-          aria-label="Slide Up"
-          onClick={() => move('UP')}
-          className="h-11 w-14 flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 active:bg-violet-600 active:text-white"
+      {/* Unified Arrow Pad + Thumb Joystick (consistent across Mobile & Chrome Desktop Site mode) */}
+      <div className="flex flex-wrap items-center justify-center gap-6 pt-1 select-none">
+        <div className="flex flex-col items-center gap-1.5 touch-manipulation">
+          <button
+            type="button"
+            aria-label="Slide Up"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              move('UP');
+            }}
+            className="h-11 w-14 flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 active:bg-violet-600 active:text-white touch-manipulation"
+          >
+            <ArrowUp className="h-5 w-5" />
+          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              aria-label="Slide Left"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                move('LEFT');
+              }}
+              className="h-11 w-14 flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 active:bg-violet-600 active:text-white touch-manipulation"
+            >
+              <ArrowLeft className="h-5 w-5" />
+            </button>
+            <button
+              type="button"
+              aria-label="Slide Down"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                move('DOWN');
+              }}
+              className="h-11 w-14 flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 active:bg-violet-600 active:text-white touch-manipulation"
+            >
+              <ArrowDown className="h-5 w-5" />
+            </button>
+            <button
+              type="button"
+              aria-label="Slide Right"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                move('RIGHT');
+              }}
+              className="h-11 w-14 flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 active:bg-violet-600 active:text-white touch-manipulation"
+            >
+              <ArrowRight className="h-5 w-5" />
+            </button>
+          </div>
+        </div>
+
+        <div
+          aria-label="Virtual slide joystick"
+          onPointerDown={(e) => {
+            e.preventDefault();
+            e.currentTarget.setPointerCapture(e.pointerId);
+            const rect = e.currentTarget.getBoundingClientRect();
+            joyOriginRef.current = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+            joyTriggeredRef.current = false;
+          }}
+          onPointerMove={(e) => {
+            if (!joyOriginRef.current) return;
+            const dx = e.clientX - joyOriginRef.current.x;
+            const dy = e.clientY - joyOriginRef.current.y;
+            const dist = Math.hypot(dx, dy);
+            const maxR = 26;
+            const clampScale = dist > maxR ? maxR / dist : 1;
+            setJoyOffset({ x: dx * clampScale, y: dy * clampScale });
+            if (!joyTriggeredRef.current && dist >= 16) {
+              joyTriggeredRef.current = true;
+              if (Math.abs(dx) > Math.abs(dy)) move(dx > 0 ? 'RIGHT' : 'LEFT');
+              else move(dy > 0 ? 'DOWN' : 'UP');
+            }
+          }}
+          onPointerUp={() => {
+            joyOriginRef.current = null;
+            joyTriggeredRef.current = false;
+            setJoyOffset({ x: 0, y: 0 });
+          }}
+          onPointerCancel={() => {
+            joyOriginRef.current = null;
+            joyTriggeredRef.current = false;
+            setJoyOffset({ x: 0, y: 0 });
+          }}
+          className="relative h-24 w-24 rounded-full border border-zinc-300 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-900/90 flex items-center justify-center touch-none cursor-grab active:cursor-grabbing"
         >
-          <ArrowUp className="h-4 w-4" />
-        </button>
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            aria-label="Slide Left"
-            onClick={() => move('LEFT')}
-            className="h-11 w-14 flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 active:bg-violet-600 active:text-white"
-          >
-            <ArrowLeft className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            aria-label="Slide Down"
-            onClick={() => move('DOWN')}
-            className="h-11 w-14 flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 active:bg-violet-600 active:text-white"
-          >
-            <ArrowDown className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            aria-label="Slide Right"
-            onClick={() => move('RIGHT')}
-            className="h-11 w-14 flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 active:bg-violet-600 active:text-white"
-          >
-            <ArrowRight className="h-4 w-4" />
-          </button>
+          <span className="text-[9px] font-mono uppercase tracking-wider text-zinc-400 pointer-events-none absolute bottom-1.5">
+            Stick
+          </span>
+          <div
+            style={{ transform: `translate(${joyOffset.x}px, ${joyOffset.y}px)` }}
+            className="h-10 w-10 rounded-full bg-violet-600 shadow-md border-2 border-white/80 pointer-events-none transition-transform duration-75"
+          />
         </div>
       </div>
     </div>

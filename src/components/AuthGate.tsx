@@ -12,7 +12,7 @@ import {
   Sun,
   Upload,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { BATCH_SECTIONS, TSHIRT_SIZES } from '../lib/api';
 import { firebaseAuth, getStoredRememberMe, googleProvider, setAuthPersistence } from '../lib/firebase';
 import { uploadCloudMedia } from '../lib/media';
@@ -42,12 +42,16 @@ export function AuthGate({
   const [inviteCode, setInviteCode] = useState('');
   const [pendingInviteCode, setPendingInviteCode] = useState('');
 
-  // Profile setup state
+  // Profile setup state (never silently defaults section or T-shirt size)
   const [setupName, setSetupName] = useState(currentUser?.full_name || '');
   const [setupNickname, setSetupNickname] = useState(currentUser?.nickname || '');
-  const [setupSection, setSetupSection] = useState(currentUser?.section || BATCH_SECTIONS[0]);
+  const [setupSection, setSetupSection] = useState(
+    currentUser?.section && BATCH_SECTIONS.includes(currentUser.section) ? currentUser.section : ''
+  );
   const [setupBio, setSetupBio] = useState(currentUser?.bio || '');
-  const [setupTshirt, setSetupTshirt] = useState(currentUser?.tshirt_size || 'L');
+  const [setupTshirt, setSetupTshirt] = useState(
+    currentUser?.tshirt_size && TSHIRT_SIZES.includes(currentUser.tshirt_size) ? currentUser.tshirt_size : ''
+  );
   const [setupAvatar, setSetupAvatar] = useState(currentUser?.avatar_url || '');
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
 
@@ -56,6 +60,22 @@ export function AuthGate({
   const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState('');
   const [infoNotice, setInfoNotice] = useState('');
+
+  useEffect(() => {
+    if (!currentUser) return;
+    setSetupName((prev) => prev || currentUser.full_name || '');
+    setSetupNickname((prev) => prev || currentUser.nickname || '');
+    setSetupSection(
+      currentUser.section && BATCH_SECTIONS.includes(currentUser.section) ? currentUser.section : ''
+    );
+    setSetupBio((prev) => prev || currentUser.bio || '');
+    setSetupTshirt(
+      currentUser.tshirt_size && TSHIRT_SIZES.includes(currentUser.tshirt_size)
+        ? currentUser.tshirt_size
+        : ''
+    );
+    setSetupAvatar((prev) => prev || currentUser.avatar_url || '');
+  }, [currentUser?.id, currentUser?.section, currentUser?.tshirt_size]);
 
   // Suspended / Banned / Rejected screen
   if (
@@ -209,8 +229,16 @@ export function AuthGate({
     );
   }
 
-  // Mandatory Profile Setup after registration
-  if (currentUser && currentUser.status === 'approved' && currentUser.profile_completed === 0) {
+  // Mandatory Profile Setup after registration (or if section / T-shirt size missing)
+  const needsProfileCompletion = Boolean(
+    currentUser &&
+      currentUser.status === 'approved' &&
+      (currentUser.profile_completed === 0 ||
+        !BATCH_SECTIONS.includes(currentUser.section) ||
+        !TSHIRT_SIZES.includes(currentUser.tshirt_size))
+  );
+
+  if (currentUser && needsProfileCompletion) {
     const handleAvatarChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
       if (!file) return;
@@ -228,6 +256,14 @@ export function AuthGate({
 
     const handleCompleteProfile = async (e: React.FormEvent) => {
       e.preventDefault();
+      if (!BATCH_SECTIONS.includes(setupSection)) {
+        setError('Please select your Batch 27 Group / Section to continue.');
+        return;
+      }
+      if (!TSHIRT_SIZES.includes(setupTshirt)) {
+        setError('Please select your Rag Day T-Shirt Size to continue.');
+        return;
+      }
       setLoading(true);
       setError('');
       try {
@@ -309,12 +345,18 @@ export function AuthGate({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">Group / Section</label>
+                <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                  Group / Section <span className="text-red-500">*</span>
+                </label>
                 <select
+                  required
                   value={setupSection}
                   onChange={(e) => setSetupSection(e.target.value)}
                   className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3.5 py-2.5 text-sm focus:border-violet-500 focus:outline-none"
                 >
+                  <option value="" disabled>
+                    Select your Section
+                  </option>
                   {BATCH_SECTIONS.map((sec) => (
                     <option key={sec} value={sec}>
                       {sec}
@@ -324,13 +366,17 @@ export function AuthGate({
               </div>
               <div>
                 <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
-                  Rag Day T-Shirt Size
+                  Rag Day T-Shirt Size <span className="text-red-500">*</span>
                 </label>
                 <select
+                  required
                   value={setupTshirt}
                   onChange={(e) => setSetupTshirt(e.target.value)}
                   className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3.5 py-2.5 text-sm focus:border-violet-500 focus:outline-none"
                 >
+                  <option value="" disabled>
+                    Select T-Shirt Size
+                  </option>
                   {TSHIRT_SIZES.map((sz) => (
                     <option key={sz} value={sz}>
                       {sz}
