@@ -352,6 +352,21 @@
         "updated_at": { "type": "string" }
       },
       "required": ["game_id", "user_id", "player_name", "score", "metric_label", "updated_at"]
+    },
+    "PushDevice": {
+      "title": "Web Push Device Subscription",
+      "description": "Browser Web Push endpoint and encryption keys persisted across server restarts",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "endpoint": { "type": "string" },
+        "p256dh": { "type": "string" },
+        "auth": { "type": "string" },
+        "vapid_key": { "type": "string" },
+        "user_agent": { "type": "string" },
+        "updated_at": { "type": "string" }
+      },
+      "required": ["uid", "endpoint", "p256dh", "auth", "vapid_key", "updated_at"]
     }
   },
   "firestore": {
@@ -377,6 +392,7 @@
     "/event_settings/{settingId}": { "schema": "EventSetting", "description": "Rag Day event countdown settings" },
     "/reports/{reportId}": { "schema": "Report", "description": "Student content reports" },
     "/audit_logs/{logId}": { "schema": "AuditLog", "description": "Admin audit trail" },
-    "/game_scores/{scoreId}": { "schema": "GameScore", "description": "Gaming Zone Batch 27 leaderboards" }
+    "/game_scores/{scoreId}": { "schema": "GameScore", "description": "Gaming Zone Batch 27 leaderboards" },
+    "/push_devices/{deviceId}": { "schema": "PushDevice", "description": "Persisted Web Push subscriptions for background OS notifications" }
   }
 }

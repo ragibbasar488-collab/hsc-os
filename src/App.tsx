@@ -34,9 +34,11 @@ import { usePWAInstall } from './hooks/usePWAInstall';
 import { BATCH_SECTIONS, TSHIRT_SIZES } from './lib/api';
 import { firebaseAuth, persistenceReady, testConnection } from './lib/firebase';
 import {
+  detectInAppBrowser,
   enableDevicePushNotifications,
   isRunningInIframe,
   registerPushServiceWorker,
+  sendTestPushToSelf,
   syncExistingPushSubscription,
 } from './lib/pushClient';
 import {
@@ -145,11 +147,13 @@ export default function App() {
     typeof window !== 'undefined' && 'Notification' in window ? Notification.permission : 'unsupported'
   );
   const [enablingPush, setEnablingPush] = useState(false);
+  const [testingPush, setTestingPush] = useState(false);
   const [pushNotice, setPushNotice] = useState<string | null>(null);
   const [bannerDismissed, setBannerDismissed] = useState<boolean>(() =>
     typeof window !== 'undefined' && window.sessionStorage.getItem('rv27_push_banner_dismissed') === '1'
   );
   const { canInstall, isInstalled, isIOS, promptInstall } = usePWAInstall();
+  const inAppBrowser = useMemo(() => detectInAppBrowser(), []);
 
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
@@ -450,14 +454,22 @@ export default function App() {
     try {
       const result = await enableDevicePushNotifications();
       setNotifPermission(result.permission);
+      setPushNotice(result.message);
       if (result.ok) {
         setAlertsSound(true);
-        setPushNotice(result.message);
-      } else {
-        setPushNotice(result.message);
       }
     } finally {
       setEnablingPush(false);
+    }
+  };
+
+  const handleTestPush = async () => {
+    setTestingPush(true);
+    try {
+      const res = await sendTestPushToSelf();
+      setPushNotice(res.message);
+    } finally {
+      setTestingPush(false);
     }
   };
 
@@ -648,23 +660,36 @@ export default function App() {
         {/* User Footer */}
         {currentUser && (
           <div className="pt-3 border-t border-zinc-200 dark:border-zinc-800 space-y-2">
-            <button
-              type="button"
-              onClick={handleToggleNotifications}
-              className="w-full flex items-center justify-between gap-2 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-2 text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-900 transition-colors"
-            >
-              <span className="flex items-center gap-2">
-                {alertsSound ? (
-                  <BellRing className="h-3.5 w-3.5 text-violet-500" />
-                ) : (
-                  <Bell className="h-3.5 w-3.5 text-zinc-400" />
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleToggleNotifications}
+                className="flex-1 flex items-center justify-between gap-2 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-2 text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-900 transition-colors"
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  {alertsSound ? (
+                    <BellRing className="h-3.5 w-3.5 shrink-0 text-violet-500" />
+                  ) : (
+                    <Bell className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                  )}
+                  <span className="truncate">{alertsLabel}</span>
+                </span>
+                {notifPermission === 'granted' && (
+                  <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" aria-hidden="true" />
                 )}
-                <span>{alertsLabel}</span>
-              </span>
+              </button>
               {notifPermission === 'granted' && (
-                <span className="h-2 w-2 rounded-full bg-emerald-500" aria-hidden="true" />
+                <button
+                  type="button"
+                  disabled={testingPush}
+                  onClick={handleTestPush}
+                  title="Send a real background test push to this device"
+                  className="shrink-0 rounded-xl border border-zinc-200 dark:border-zinc-800 px-2.5 py-2 text-[11px] font-semibold text-violet-600 dark:text-violet-400 hover:bg-zinc-100 dark:hover:bg-zinc-900 disabled:opacity-60"
+                >
+                  {testingPush ? '...' : 'Test'}
+                </button>
               )}
-            </button>
+            </div>
 
             <button
               type="button"
@@ -803,7 +828,9 @@ export default function App() {
                 <div className="min-w-0 text-xs">
                   <p className="font-semibold text-zinc-900 dark:text-zinc-100">
                     {pushNotice ||
-                      'Turn on Device Notification Bar alerts to get pop-ups even when the app is closed.'}
+                      (inAppBrowser
+                        ? `Opened inside ${inAppBrowser}. Tap menu (⋮) -> Open in Chrome or Safari to get phone notification bar alerts.`
+                        : 'Turn on Device Notification Bar alerts to get pop-ups even when the app is closed.')}
                   </p>
                   {isIOS && !isInstalled && (
                     <p className="text-[11px] text-zinc-600 dark:text-zinc-400 mt-0.5">
@@ -819,7 +846,7 @@ export default function App() {
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
-                {notifPermission !== 'granted' && (
+                {notifPermission !== 'granted' ? (
                   <button
                     type="button"
                     disabled={enablingPush}
@@ -827,6 +854,15 @@ export default function App() {
                     className="rounded-xl bg-violet-600 hover:bg-violet-700 disabled:opacity-60 px-3 py-1.5 text-xs font-semibold text-white transition-colors"
                   >
                     {enablingPush ? 'Enabling...' : 'Enable Alerts'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={testingPush}
+                    onClick={handleTestPush}
+                    className="rounded-xl bg-violet-600 hover:bg-violet-700 disabled:opacity-60 px-3 py-1.5 text-xs font-semibold text-white transition-colors"
+                  >
+                    {testingPush ? 'Testing...' : 'Test Push'}
                   </button>
                 )}
                 {canInstall && (

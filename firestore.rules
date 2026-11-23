@@ -436,6 +436,18 @@ service cloud.firestore {
         data.updated_at is string && data.updated_at.size() <= 64;
     }
 
+    function isValidPushDevice(data) {
+      return data.keys().hasAll(['uid', 'endpoint', 'p256dh', 'auth', 'vapid_key', 'user_agent', 'updated_at']) &&
+        data.keys().hasOnly(['uid', 'endpoint', 'p256dh', 'auth', 'vapid_key', 'user_agent', 'updated_at']) &&
+        data.uid == request.auth.uid &&
+        data.endpoint is string && data.endpoint.size() >= 10 && data.endpoint.size() <= 2048 &&
+        data.p256dh is string && data.p256dh.size() >= 10 && data.p256dh.size() <= 512 &&
+        data.auth is string && data.auth.size() >= 4 && data.auth.size() <= 256 &&
+        data.vapid_key is string && data.vapid_key.size() <= 256 &&
+        data.user_agent is string && data.user_agent.size() <= 200 &&
+        data.updated_at is string && data.updated_at.size() <= 64;
+    }
+
     // -------------------------------------------------------------------------
     // Collection Rules
     // -------------------------------------------------------------------------
@@ -759,6 +771,17 @@ service cloud.firestore {
         ]) &&
         incoming().score >= existing().score;
       allow delete: if isApprovedMember() && isValidId(scoreId) && (existing().user_id == request.auth.uid || isAdmin());
+    }
+
+    match /push_devices/{deviceId} {
+      allow get: if isApprovedMember() && isValidId(deviceId);
+      allow list: if isApprovedMember();
+      allow create: if isApprovedMember() && isValidId(deviceId) && isValidPushDevice(incoming());
+      allow update: if isApprovedMember() && isValidId(deviceId) &&
+        existing().uid == request.auth.uid &&
+        isValidPushDevice(incoming()) &&
+        incoming().uid == existing().uid;
+      allow delete: if isApprovedMember() && isValidId(deviceId) && (existing().uid == request.auth.uid || isAdmin());
     }
   }
 }
