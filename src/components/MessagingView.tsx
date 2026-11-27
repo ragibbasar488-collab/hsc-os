@@ -1,7 +1,35 @@
-import { ArrowLeft, Check, CheckCheck, Flag, ImagePlus, Search, Send, Trash2, Users, X } from 'lucide-react';
+import {
+  ArrowLeft,
+  Check,
+  CheckCheck,
+  Download,
+  ExternalLink,
+  FileText,
+  Flag,
+  ImagePlus,
+  Paperclip,
+  RotateCcw,
+  Search,
+  Send,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { formatClockTime, formatRelativeTime } from '../lib/api';
-import { uploadCloudMedia } from '../lib/media';
+import {
+  formatClockTime,
+  formatFileSize,
+  formatRelativeTime,
+  sanitizeFilename,
+  validateSafeExternalUrl,
+} from '../lib/api';
+import {
+  downloadCloudMedia,
+  getFileTypeBadge,
+  isInlinePreviewableFile,
+  uploadCloudMedia,
+  uploadStudentFile,
+} from '../lib/media';
 import {
   deleteBatchMessage,
   deleteDmMessage,
@@ -15,10 +43,11 @@ import {
   subscribeToDmMessages,
   subscribeToDmThreads,
 } from '../lib/store';
-import type { ChatMessage, ConversationPeer, User } from '../types';
+import type { ChatAttachment, ChatMessage, ConversationPeer, User } from '../types';
 import { AudioPlayer } from './AudioPlayer';
 import { Avatar } from './Avatar';
 import { CloudImg } from './CloudMedia';
+import { LinkifiedText } from './LinkifiedText';
 import { PhotoPreviewModal } from './PhotoPreviewModal';
 import { ReportModal } from './ReportModal';
 import { VoiceRecorder } from './VoiceRecorder';
@@ -55,6 +84,9 @@ export function MessagingView({
   const [imageUrl, setImageUrl] = useState('');
   const [voiceUrl, setVoiceUrl] = useState('');
   const [voiceDuration, setVoiceDuration] = useState(0);
+  const [attachment, setAttachment] = useState<ChatAttachment | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
+  const [failedFile, setFailedFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
@@ -73,7 +105,6 @@ export function MessagingView({
   const threadsByPeerRef = useRef(threadsByPeer);
   threadsByPeerRef.current = threadsByPeer;
 
-  // Sync initialPeerId when navigated from Profile/Directory
   useEffect(() => {
     if (initialPeerId) {
       setActiveRoom('dm');
@@ -82,7 +113,6 @@ export function MessagingView({
     }
   }, [initialPeerId]);
 
-  // Subscribe to approved batchmates & DM thread summaries
   useEffect(() => {
     const unsubStudents = subscribeToApprovedStudents((list) => {
       setStudents(list.filter((s) => s.id !== currentUser.id));
@@ -97,7 +127,6 @@ export function MessagingView({
     };
   }, [currentUser.id]);
 
-  // Subscribe to Batch Group Chat messages
   useEffect(() => {
     const unsub = subscribeToBatchMessages(
       (msgs) => {
@@ -112,7 +141,6 @@ export function MessagingView({
     return () => unsub();
   }, [activeRoom]);
 
-  // Subscribe to active 1:1 DM thread messages
   useEffect(() => {
     if (activeRoom !== 'dm' || !activePeerId) return;
     let active = true;
@@ -132,7 +160,10 @@ export function MessagingView({
             const unreadIncomingIds = msgs
               .filter((m) => m.sender_id === activePeerId && !m.read_at)
               .map((m) => m.id);
-            if (unreadIncomingIds.length > 0 || (threadsByPeerRef.current[activePeerId]?.unread_count || 0) > 0) {
+            if (
+              unreadIncomingIds.length > 0 ||
+              (threadsByPeerRef.current[activePeerId]?.unread_count || 0) > 0
+            ) {
               markDmThreadRead(threadId, currentUser.id, unreadIncomingIds);
             }
           },
@@ -214,9 +245,41 @@ export function MessagingView({
     }
   };
 
+  const startStudentFileUpload = async (file: File) => {
+    setUploading(true);
+    setUploadProgress(0);
+    setFailedFile(null);
+    setError('');
+    try {
+      const uploaded = await uploadStudentFile(file, {
+        scope: activeRoom,
+        threadId:
+          activeRoom === 'dm' && activePeerId
+            ? getDmThreadId(currentUser.id, activePeerId)
+            : undefined,
+        onProgress: (pct) => setUploadProgress(pct),
+      });
+      setAttachment(uploaded);
+      setUploadProgress(null);
+    } catch (err) {
+      setFailedFile(file);
+      setUploadProgress(null);
+      setError(err instanceof Error ? err.message : 'File upload failed.');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await startStudentFileUpload(file);
+  };
+
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!text.trim() && !imageUrl && !voiceUrl) return;
+    if (!text.trim() && !imageUrl && !voiceUrl && !attachment) return;
     setSending(true);
     setError('');
     try {
@@ -226,6 +289,7 @@ export function MessagingView({
           imageUrl,
           voiceUrl,
           voiceDuration,
+          attachment,
         });
       } else if (activePeerId) {
         await sendDmMessage(currentUser, activePeerId, {
@@ -233,12 +297,15 @@ export function MessagingView({
           imageUrl,
           voiceUrl,
           voiceDuration,
+          attachment,
         });
       }
       setText('');
       setImageUrl('');
       setVoiceUrl('');
       setVoiceDuration(0);
+      setAttachment(null);
+      setFailedFile(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to send message.');
     } finally {
@@ -258,9 +325,32 @@ export function MessagingView({
     }
   };
 
+  const handleDownloadAttachment = async (url: string, name: string) => {
+    try {
+      await downloadCloudMedia(url, 'hsc-study-file', name);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not download attachment.');
+    }
+  };
+
+  const formatLastSummary = (
+    msg: {
+      content?: string;
+      voice_url?: string;
+      attachment_name?: string;
+      image_url?: string;
+    } | null
+  ): string => {
+    if (!msg) return '';
+    if (msg.content) return msg.content;
+    if (msg.attachment_name) return `File: ${msg.attachment_name}`;
+    if (msg.voice_url) return 'Voice message';
+    if (msg.image_url) return 'Photo';
+    return 'Message';
+  };
+
   return (
     <div className="grid grid-cols-1 md:grid-cols-12 h-[calc(100vh-8.5rem)] md:h-[calc(100vh-4rem)] border-t md:border-t-0 border-zinc-200 dark:border-zinc-800">
-      {/* Conversations List */}
       <aside
         className={`md:col-span-5 lg:col-span-4 border-r border-zinc-200 dark:border-zinc-800 flex flex-col min-h-0 ${
           mobileShowThread ? 'hidden md:flex' : 'flex'
@@ -279,14 +369,13 @@ export function MessagingView({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search classmates..."
+              placeholder="Search HSC students..."
               className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 pl-9 pr-3 py-2 text-xs focus:border-violet-500 focus:outline-none"
             />
           </div>
         </div>
 
         <div className="flex-1 overflow-y-auto divide-y divide-zinc-100 dark:divide-zinc-900">
-          {/* Batch Group Chat Entry */}
           <button
             type="button"
             onClick={() => {
@@ -307,7 +396,7 @@ export function MessagingView({
             <div className="flex-1 min-w-0">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-display text-sm font-semibold text-zinc-950 dark:text-zinc-50 truncate">
-                  HSC Batch 27 Group
+                  HSC Study Community
                 </span>
                 {batchLastMsg && (
                   <span className="text-[11px] text-zinc-400 tabular-nums shrink-0">
@@ -317,17 +406,16 @@ export function MessagingView({
               </div>
               <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
                 {batchLastMsg
-                  ? `${batchLastMsg.sender_name}: ${batchLastMsg.content || (batchLastMsg.voice_url ? 'Voice message' : 'Photo')}`
-                  : 'Public batch-wide chat'}
+                  ? `${batchLastMsg.sender_name}: ${formatLastSummary(batchLastMsg)}`
+                  : 'All-Bangladesh study group chat'}
               </p>
             </div>
           </button>
 
-          {/* 1:1 Direct Message Peers */}
           {loadingConvos ? (
-            <p className="p-4 text-xs text-zinc-500">Loading classmates...</p>
+            <p className="p-4 text-xs text-zinc-500">Loading students...</p>
           ) : filteredPeers.length === 0 ? (
-            <p className="p-4 text-xs text-zinc-500">No approved classmates found yet.</p>
+            <p className="p-4 text-xs text-zinc-500">No approved students found yet.</p>
           ) : (
             filteredPeers.map((peer) => {
               const isSelected = activeRoom === 'dm' && activePeerId === peer.id;
@@ -361,9 +449,8 @@ export function MessagingView({
                     </div>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
                       {peer.last_message
-                        ? peer.last_message.content ||
-                          (peer.last_message.voice_url ? 'Voice message' : 'Photo')
-                        : `${peer.section || 'Batch 27'} · Start DM`}
+                        ? formatLastSummary(peer.last_message)
+                        : `${peer.section || 'HSC Student'} · Start DM`}
                     </p>
                   </div>
                 </button>
@@ -373,13 +460,11 @@ export function MessagingView({
         </div>
       </aside>
 
-      {/* Active Chat Thread */}
       <section
         className={`md:col-span-7 lg:col-span-8 flex flex-col min-h-0 ${
           mobileShowThread ? 'flex' : 'hidden md:flex'
         }`}
       >
-        {/* Chat Header */}
         <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -397,9 +482,9 @@ export function MessagingView({
                   <Users className="h-4 w-4" />
                 </div>
                 <div className="min-w-0">
-                  <h3 className="font-display text-sm font-bold truncate">HSC Batch 27 Group Chat</h3>
+                  <h3 className="font-display text-sm font-bold truncate">HSC Study Community Chat</h3>
                   <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
-                    Open to all verified Batch 27 students · Cloud synced
+                    All groups · Share notes, voice messages &amp; PDFs up to 15 MB
                   </p>
                 </div>
               </>
@@ -422,8 +507,8 @@ export function MessagingView({
                   </button>
                   <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
                     {onlineUserIds.includes(activePeer.id)
-                      ? `${activePeer.section || 'Batch 27'} · Active now`
-                      : `${activePeer.section || 'Batch 27'} · Private 1:1 DM`}
+                      ? `${activePeer.section || 'HSC Student'} · Active now`
+                      : `${activePeer.section || 'HSC Student'} · Private 1:1 DM`}
                   </p>
                 </div>
               </>
@@ -431,19 +516,26 @@ export function MessagingView({
           </div>
         </div>
 
-        {/* Messages Stream */}
         <div className="flex-1 overflow-y-auto p-4 space-y-3">
           {loadingMsgs ? (
             <p className="text-xs text-zinc-500 text-center py-8">Loading messages...</p>
           ) : messages.length === 0 ? (
             <div className="text-center py-12">
               <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">No messages yet</p>
-              <p className="text-xs text-zinc-500 mt-1">Send a note, photo, or voice message below.</p>
+              <p className="text-xs text-zinc-500 mt-1">
+                Send a message, photo, voice note, or PDF/document below.
+              </p>
             </div>
           ) : (
             messages.map((msg) => {
               const mine = msg.sender_id === currentUser.id;
               const canDelete = mine || currentUser.role === 'admin';
+              const safeAttUrl = validateSafeExternalUrl(msg.attachment_url);
+              const displayFileName = sanitizeFilename(msg.attachment_name || 'Attached file');
+              const canInlinePreview =
+                Boolean(safeAttUrl) && isInlinePreviewableFile(msg.attachment_type, displayFileName);
+              const badge = getFileTypeBadge(msg.attachment_type, displayFileName);
+
               return (
                 <div key={msg.id} className={`flex gap-2.5 ${mine ? 'justify-end' : 'justify-start'}`}>
                   {!mine && (
@@ -504,7 +596,59 @@ export function MessagingView({
                           <AudioPlayer src={msg.voice_url} duration={msg.voice_duration} compact />
                         </div>
                       )}
-                      {msg.content && <p className="whitespace-pre-wrap break-words">{msg.content}</p>}
+                      {msg.content && (
+                        <p className="whitespace-pre-wrap break-words">
+                          <LinkifiedText text={msg.content} />
+                        </p>
+                      )}
+                      {safeAttUrl && (
+                        <div
+                          className={`mt-2 rounded-xl border p-2.5 space-y-2 ${
+                            mine
+                              ? 'border-white/20 bg-white/10'
+                              : 'border-zinc-200 dark:border-zinc-700 bg-white/80 dark:bg-zinc-950/60'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <FileText className="h-5 w-5 shrink-0" />
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-xs font-semibold">{displayFileName}</p>
+                              <p className="text-[10px] opacity-80">
+                                {badge} · {formatFileSize(msg.attachment_size || 0)}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {canInlinePreview && (
+                              <a
+                                href={safeAttUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                                  mine
+                                    ? 'bg-white/20 hover:bg-white/30 text-white'
+                                    : 'bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700'
+                                }`}
+                              >
+                                <ExternalLink className="h-3 w-3" />
+                                Preview
+                              </a>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadAttachment(safeAttUrl, displayFileName)}
+                              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                                mine
+                                  ? 'bg-white text-violet-700 hover:bg-violet-50'
+                                  : 'bg-violet-600 text-white hover:bg-violet-500'
+                              }`}
+                            >
+                              <Download className="h-3 w-3" />
+                              Download
+                            </button>
+                          </div>
+                        </div>
+                      )}
 
                       <div
                         className={`flex items-center gap-2 mt-1 text-[10px] ${
@@ -545,7 +689,7 @@ export function MessagingView({
                           onClick={() =>
                             setReportTarget({
                               id: msg.id,
-                              preview: msg.content || '[Media message]',
+                              preview: msg.content || displayFileName || '[Media message]',
                             })
                           }
                           aria-label="Report message"
@@ -564,10 +708,38 @@ export function MessagingView({
           <div ref={bottomRef} />
         </div>
 
-        {/* Message Composer */}
         <form onSubmit={handleSend} className="p-3 sm:p-4 border-t border-zinc-200 dark:border-zinc-800 space-y-2.5">
           {reportNote && <p className="text-xs text-violet-600 dark:text-violet-400">{reportNote}</p>}
-          {error && <p className="text-xs text-red-600 dark:text-red-400">{error}</p>}
+          {error && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 px-3 py-2 text-xs text-red-600 dark:text-red-400">
+              <span>{error}</span>
+              {failedFile && (
+                <button
+                  type="button"
+                  onClick={() => void startStudentFileUpload(failedFile)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-500"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  Retry upload
+                </button>
+              )}
+            </div>
+          )}
+
+          {uploadProgress !== null && (
+            <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-2.5 space-y-1.5">
+              <div className="flex items-center justify-between text-xs text-zinc-500">
+                <span>Uploading file to secure cloud storage...</span>
+                <span className="font-mono tabular-nums">{uploadProgress}%</span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
+                <div
+                  className="h-full bg-violet-600 transition-all"
+                  style={{ width: `${uploadProgress}%` }}
+                />
+              </div>
+            </div>
+          )}
 
           {imageUrl && (
             <div className="relative inline-block rounded-xl overflow-hidden border border-zinc-200 dark:border-zinc-800">
@@ -578,6 +750,25 @@ export function MessagingView({
                 className="absolute top-1 right-1 h-6 w-6 rounded-full bg-black/70 text-white flex items-center justify-center"
               >
                 <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          {attachment && (
+            <div className="flex items-center gap-2 rounded-xl border border-zinc-200 dark:border-zinc-800 p-2.5 text-xs">
+              <FileText className="h-5 w-5 text-violet-500 shrink-0" />
+              <div className="min-w-0 flex-1">
+                <p className="truncate font-semibold">{attachment.name}</p>
+                <p className="text-[11px] text-zinc-500">
+                  {getFileTypeBadge(attachment.mimeType, attachment.name)} · {formatFileSize(attachment.size)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAttachment(null)}
+                className="text-zinc-500 hover:text-red-500"
+              >
+                Remove
               </button>
             </div>
           )}
@@ -601,12 +792,29 @@ export function MessagingView({
           )}
 
           <div className="flex items-center gap-2">
-            <label className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:border-violet-500/50 hover:text-violet-600">
+            <label
+              title="Upload photo"
+              className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:border-violet-500/50 hover:text-violet-600"
+            >
               <ImagePlus className="h-4 w-4" />
               <input
                 type="file"
                 accept="image/png,image/jpeg,image/webp,image/gif"
                 onChange={handlePhotoUpload}
+                disabled={uploading}
+                className="sr-only"
+              />
+            </label>
+
+            <label
+              className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:border-violet-500/50 hover:text-violet-600"
+              title="Attach PDF, Office doc, TXT, or image (max 15 MB)"
+            >
+              <Paperclip className="h-4 w-4" />
+              <input
+                type="file"
+                accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.jpg,.jpeg,.png,.webp"
+                onChange={handleFileUpload}
                 disabled={uploading}
                 className="sr-only"
               />
@@ -627,7 +835,7 @@ export function MessagingView({
               onChange={(e) => setText(e.target.value)}
               placeholder={
                 activeRoom === 'batch'
-                  ? 'Message HSC Batch 27...'
+                  ? 'Message the study community...'
                   : activePeer
                     ? `Message ${activePeer.full_name}...`
                     : 'Type a message...'
@@ -637,7 +845,7 @@ export function MessagingView({
 
             <button
               type="submit"
-              disabled={sending || uploading || (!text.trim() && !imageUrl && !voiceUrl)}
+              disabled={sending || uploading || (!text.trim() && !imageUrl && !voiceUrl && !attachment)}
               aria-label="Send message"
               className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-600 text-white hover:bg-violet-500 disabled:opacity-40 transition-colors"
             >
@@ -655,7 +863,7 @@ export function MessagingView({
           authorName={previewPhoto.senderName}
           authorAvatar={previewPhoto.senderAvatar}
           metaLabel={formatRelativeTime(previewPhoto.createdAt)}
-          filenameBase={`ragverse27-chat-${previewPhoto.senderName}-${previewPhoto.id.slice(-6)}`}
+          filenameBase={`hsc-ultimate-chat-${previewPhoto.senderName}-${previewPhoto.id.slice(-6)}`}
           onClose={() => setPreviewPhoto(null)}
         />
       )}
@@ -668,7 +876,7 @@ export function MessagingView({
           targetPreview={reportTarget.preview}
           onClose={() => setReportTarget(null)}
           onSubmitted={() => {
-            setReportNote('Message reported to Batch 27 Admins.');
+            setReportNote('Message reported to platform admins.');
             setTimeout(() => setReportNote(''), 4000);
           }}
         />

@@ -1,4 +1,4 @@
-/* RagVerse-27 Service Worker — Handles OS/Device Push & Notification Bar Alerts */
+/* HSC Ultimate OS Service Worker — Handles OS/Device Push & Notification Bar Alerts */
 
 self.addEventListener('install', (event) => {
   event.waitUntil(self.skipWaiting());
@@ -10,9 +10,9 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('push', (event) => {
   let payload = {
-    title: 'RAGVERSE 27',
-    body: 'New activity in HSC Batch 27.',
-    tag: `ragverse27_${Date.now()}`,
+    title: 'HSC ULTIMATE OS',
+    body: 'New activity in your HSC student community.',
+    tag: `hsc_ultimate_os_${Date.now()}`,
     url: '/',
     tab: 'feed',
     peerId: '',
@@ -59,7 +59,7 @@ self.addEventListener('notificationclick', (event) => {
       for (const client of clientList) {
         if ('focus' in client) {
           client.postMessage({
-            type: 'RAGVERSE_NOTIFICATION_CLICK',
+            type: 'HSC_OS_NOTIFICATION_CLICK',
             tab: data.tab || 'feed',
             peerId: data.peerId || '',
           });

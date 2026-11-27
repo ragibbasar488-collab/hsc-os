@@ -16,6 +16,7 @@ import { Avatar } from './Avatar';
 import { CloudImg } from './CloudMedia';
 import { PhotoPreviewModal } from './PhotoPreviewModal';
 import { ReportModal } from './ReportModal';
+import { LinkifiedText } from './LinkifiedText';
 
 interface PostCardProps {
   post: Post;
@@ -65,7 +66,7 @@ export const PostCard = memo(function PostCard({
     setDownloadingPhoto(true);
     setActionError('');
     try {
-      await downloadCloudMedia(post.image_url, `ragverse27-${post.author_name}-${post.id.slice(-6)}`);
+      await downloadCloudMedia(post.image_url, `hsc-ultimate-${post.author_name}-${post.id.slice(-6)}`);
       setDownloadedPhoto(true);
       window.setTimeout(() => setDownloadedPhoto(false), 2200);
     } catch (err) {
@@ -106,8 +107,8 @@ export const PostCard = memo(function PostCard({
       if (navigator.share) {
         await navigator
           .share({
-            title: `${post.author_name} on RAGVERSE 27`,
-            text: post.content || 'Check out this HSC Batch 27 Rag Day post',
+            title: `${post.author_name} on HSC ULTIMATE OS`,
+            text: post.content || 'Check out this HSC ULTIMATE OS study post',
             url: shareUrl,
           })
           .catch(() => {});
@@ -195,7 +196,7 @@ export const PostCard = memo(function PostCard({
                 )}
               </div>
               <div className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                <span>{post.author_section || 'Batch 27'}</span>
+                <span>{post.author_section || 'HSC Student'}</span>
                 {post.author_role === 'admin' && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -239,7 +240,7 @@ export const PostCard = memo(function PostCard({
 
           {post.content && (
             <p className="mt-2.5 text-[15px] leading-relaxed text-zinc-900 dark:text-zinc-100 whitespace-pre-wrap break-words">
-              {post.content}
+              <LinkifiedText text={post.content} />
             </p>
           )}
 
@@ -404,7 +405,7 @@ export const PostCard = memo(function PostCard({
                           </div>
                         </div>
                         <p className="text-sm text-zinc-800 dark:text-zinc-200 mt-0.5 break-words">
-                          {c.content}
+                          <LinkifiedText text={c.content} />
                         </p>
                       </div>
                     </div>
@@ -441,8 +442,8 @@ export const PostCard = memo(function PostCard({
           caption={post.content}
           authorName={post.author_name}
           authorAvatar={post.author_avatar}
-          metaLabel={`${post.author_section || 'Batch 27'} · ${formatRelativeTime(post.created_at)}`}
-          filenameBase={`ragverse27-${post.author_name}-${post.id.slice(-6)}`}
+          metaLabel={`${post.author_section || 'HSC Student'} · ${formatRelativeTime(post.created_at)}`}
+          filenameBase={`hsc-ultimate-${post.author_name}-${post.id.slice(-6)}`}
           onClose={() => setPreviewOpen(false)}
         />
       )}
@@ -456,7 +457,7 @@ export const PostCard = memo(function PostCard({
           targetPreview={reportTarget.preview}
           onClose={() => setReportTarget(null)}
           onSubmitted={() => {
-            setReportBanner('Report sent to Batch 27 Admins.');
+            setReportBanner('Report sent to Platform Admins.');
             setTimeout(() => setReportBanner(''), 4000);
           }}
         />

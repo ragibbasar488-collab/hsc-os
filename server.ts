@@ -1,12 +1,12 @@
-import Database from 'better-sqlite3';
 import 'dotenv/config';
-import express from 'express';
+import express, { type Request } from 'express';
 import { getApp, getApps, initializeApp } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
+import { getAuth, type Auth } from 'firebase-admin/auth';
 import fs from 'fs';
 import http from 'http';
+import os from 'os';
 import path from 'path';
-import { createServer as createViteServer } from 'vite';
+import { fileURLToPath } from 'url';
 import * as webpush from 'web-push';
 
 interface FirebaseAppletConfig {
@@ -14,8 +14,47 @@ interface FirebaseAppletConfig {
   firestoreDatabaseId: string;
 }
 
+interface PushTargetRow {
+  uid: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  vapid_key?: string;
+}
+
+interface PushSubscriptionRecord extends PushTargetRow {
+  user_agent: string;
+  updated_at: string;
+}
+
+interface PushStore {
+  publicKey: string;
+  backend: 'sqlite' | 'memory';
+  upsertSubscription: (record: PushSubscriptionRecord) => void;
+  deleteSubscriptionForUid: (endpoint: string, uid: string) => void;
+  deleteSubscriptionByEndpoint: (endpoint: string) => void;
+  listSubscriptionsForUid: (uid: string) => PushTargetRow[];
+  listSubscriptionsExceptUid: (uid: string) => PushTargetRow[];
+}
+
+const VALID_NOTIFY_KINDS = new Set(['post', 'batch', 'dm', 'notice']);
+const VALID_NOTIFY_TABS = new Set(['feed', 'messages', 'notices']);
+
+const MODULE_DIR =
+  typeof import.meta.dirname === 'string'
+    ? import.meta.dirname
+    : path.dirname(fileURLToPath(import.meta.url));
+
+function resolveAppPath(...segments: string[]): string {
+  const fromCwd = path.resolve(process.cwd(), ...segments);
+  if (fs.existsSync(fromCwd)) return fromCwd;
+  const fromModule = path.resolve(MODULE_DIR, ...segments);
+  if (fs.existsSync(fromModule)) return fromModule;
+  return fromCwd;
+}
+
 function loadFirebaseAppletConfig(): FirebaseAppletConfig {
-  const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+  const configPath = resolveAppPath('firebase-applet-config.json');
   let projectId = process.env.GOOGLE_CLOUD_PROJECT || '';
   let firestoreDatabaseId = '(default)';
   if (fs.existsSync(configPath)) {
@@ -37,89 +76,246 @@ function loadFirebaseAppletConfig(): FirebaseAppletConfig {
   return { projectId, firestoreDatabaseId };
 }
 
-function resolveBaseUrl(req: express.Request): string {
+function resolveBaseUrl(req: Request): string {
   const configured = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
   if (configured && configured !== 'MY_APP_URL') {
     return configured;
   }
   const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'https';
-  const host = req.get('host') || 'ragverse-27.ai.studio';
+  const host = req.get('host') || 'hsc-ultimate-os.run.app';
   return `${proto}://${host}`;
 }
 
-function initFirebaseTokenVerifier(projectId: string) {
-  const adminApp = getApps().length
-    ? getApp()
-    : initializeApp(projectId ? { projectId } : undefined);
-  return getAuth(adminApp);
+function initFirebaseTokenVerifier(projectId: string): Auth | null {
+  try {
+    const adminApp = getApps().length
+      ? getApp()
+      : initializeApp(projectId ? { projectId } : undefined);
+    return getAuth(adminApp);
+  } catch (err) {
+    console.warn(
+      'Firebase Admin Auth verifier initialization warning:',
+      err instanceof Error ? err.message : 'unknown'
+    );
+    return null;
+  }
 }
 
-function initPushStore() {
-  const dataDir = path.resolve(process.cwd(), 'data');
-  if (!fs.existsSync(dataDir)) {
-    fs.mkdirSync(dataDir, { recursive: true });
-  }
-  const sqlite = new Database(path.join(dataDir, 'push.sqlite'));
-  // Checkpoint any existing WAL and use DELETE journal mode so VAPID keys stay flushed in the single file
+function configureVapid(publicKey: string, privateKey: string): boolean {
+  const vapidSubject = (process.env.VAPID_SUBJECT || 'mailto:ragibbasar488@gmail.com').trim();
   try {
-    sqlite.pragma('wal_checkpoint(TRUNCATE)');
-  } catch {
-    // ignore if not previously WAL
+    webpush.setVapidDetails(vapidSubject, publicKey, privateKey);
+    return true;
+  } catch (err) {
+    console.warn('Invalid VAPID configuration, falling back to generated keys:', err instanceof Error ? err.message : 'unknown');
+    return false;
   }
-  sqlite.pragma('journal_mode = DELETE');
+}
 
-  sqlite.exec(`
-    CREATE TABLE IF NOT EXISTS kv (
-      key TEXT PRIMARY KEY,
-      value TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS push_subscriptions (
-      endpoint TEXT PRIMARY KEY,
-      uid TEXT NOT NULL,
-      p256dh TEXT NOT NULL,
-      auth TEXT NOT NULL,
-      user_agent TEXT DEFAULT '',
-      updated_at TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_push_uid ON push_subscriptions(uid);
-  `);
+interface SqliteDbInstance {
+  pragma: (sql: string) => unknown;
+  exec: (sql: string) => unknown;
+  prepare: (sql: string) => {
+    get: (...params: unknown[]) => unknown;
+    all: (...params: unknown[]) => unknown[];
+    run: (...params: unknown[]) => unknown;
+  };
+}
 
+type SqliteConstructor = new (filename: string) => SqliteDbInstance;
+
+async function initPushStore(): Promise<PushStore> {
   const envPub = (process.env.VAPID_PUBLIC_KEY || '').trim();
   const envPriv = (process.env.VAPID_PRIVATE_KEY || '').trim();
-  let publicKey = envPub;
-  let privateKey = envPriv;
 
-  if (!publicKey || !privateKey) {
-    const pubRow = sqlite.prepare('SELECT value FROM kv WHERE key = ?').get('vapid_public') as
-      | { value: string }
-      | undefined;
-    const privRow = sqlite.prepare('SELECT value FROM kv WHERE key = ?').get('vapid_private') as
-      | { value: string }
-      | undefined;
+  let DatabaseCtor: SqliteConstructor | undefined;
 
-    if (pubRow?.value && privRow?.value) {
-      publicKey = pubRow.value;
-      privateKey = privRow.value;
-    } else {
-      const keys = webpush.generateVAPIDKeys();
-      publicKey = keys.publicKey;
-      privateKey = keys.privateKey;
-      sqlite.prepare('INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)').run('vapid_public', publicKey);
-      sqlite.prepare('INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)').run('vapid_private', privateKey);
+  try {
+    const mod = (await import('better-sqlite3')) as { default?: unknown };
+    if (typeof mod.default === 'function') {
+      DatabaseCtor = mod.default as SqliteConstructor;
+    }
+  } catch (err) {
+    console.warn(
+      'better-sqlite3 unavailable, using in-memory push store:',
+      err instanceof Error ? err.message : 'unknown'
+    );
+  }
+
+  const candidateDirs = [
+    path.resolve(process.cwd(), 'data'),
+    path.join(os.tmpdir(), 'hsc-ultimate-os-data'),
+  ];
+
+  if (DatabaseCtor) {
+    for (const dataDir of candidateDirs) {
+      try {
+        if (!fs.existsSync(dataDir)) {
+          fs.mkdirSync(dataDir, { recursive: true });
+        }
+        const sqlite = new DatabaseCtor(path.join(dataDir, 'push.sqlite'));
+        try {
+          sqlite.pragma('wal_checkpoint(TRUNCATE)');
+        } catch {
+          // ignore if not previously WAL
+        }
+        sqlite.pragma('journal_mode = DELETE');
+
+        sqlite.exec(`
+          CREATE TABLE IF NOT EXISTS kv (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS push_subscriptions (
+            endpoint TEXT PRIMARY KEY,
+            uid TEXT NOT NULL,
+            p256dh TEXT NOT NULL,
+            auth TEXT NOT NULL,
+            user_agent TEXT DEFAULT '',
+            updated_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_push_uid ON push_subscriptions(uid);
+        `);
+
+        // Probe writability so root-owned or read-only mounts fall back cleanly.
+        sqlite.prepare('INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)').run(
+          'last_boot_at',
+          new Date().toISOString()
+        );
+
+        let publicKey = envPub;
+        let privateKey = envPriv;
+
+        if (!publicKey || !privateKey || !configureVapid(publicKey, privateKey)) {
+          const pubRow = sqlite.prepare('SELECT value FROM kv WHERE key = ?').get('vapid_public') as
+            | { value: string }
+            | undefined;
+          const privRow = sqlite.prepare('SELECT value FROM kv WHERE key = ?').get('vapid_private') as
+            | { value: string }
+            | undefined;
+
+          if (pubRow?.value && privRow?.value && configureVapid(pubRow.value, privRow.value)) {
+            publicKey = pubRow.value;
+            privateKey = privRow.value;
+          } else {
+            const keys = webpush.generateVAPIDKeys();
+            publicKey = keys.publicKey;
+            privateKey = keys.privateKey;
+            sqlite.prepare('INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)').run('vapid_public', publicKey);
+            sqlite.prepare('INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)').run('vapid_private', privateKey);
+            configureVapid(publicKey, privateKey);
+          }
+        }
+
+        const upsertStmt = sqlite.prepare(
+          `INSERT INTO push_subscriptions (endpoint, uid, p256dh, auth, user_agent, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(endpoint) DO UPDATE SET
+             uid = excluded.uid,
+             p256dh = excluded.p256dh,
+             auth = excluded.auth,
+             user_agent = excluded.user_agent,
+             updated_at = excluded.updated_at`
+        );
+        const delForUidStmt = sqlite.prepare('DELETE FROM push_subscriptions WHERE endpoint = ? AND uid = ?');
+        const delByEndpointStmt = sqlite.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?');
+        const listForUidStmt = sqlite.prepare('SELECT uid, endpoint, p256dh, auth FROM push_subscriptions WHERE uid = ?');
+        const listExceptUidStmt = sqlite.prepare(
+          'SELECT uid, endpoint, p256dh, auth FROM push_subscriptions WHERE uid != ?'
+        );
+
+        return {
+          publicKey,
+          backend: 'sqlite',
+          upsertSubscription: (rec) => {
+            upsertStmt.run(rec.endpoint, rec.uid, rec.p256dh, rec.auth, rec.user_agent, rec.updated_at);
+          },
+          deleteSubscriptionForUid: (endpoint, uid) => {
+            delForUidStmt.run(endpoint, uid);
+          },
+          deleteSubscriptionByEndpoint: (endpoint) => {
+            delByEndpointStmt.run(endpoint);
+          },
+          listSubscriptionsForUid: (uid) => listForUidStmt.all(uid) as PushTargetRow[],
+          listSubscriptionsExceptUid: (uid) => listExceptUidStmt.all(uid) as PushTargetRow[],
+        };
+      } catch (err) {
+        console.warn(
+          `SQLite push store unavailable at ${dataDir}:`,
+          err instanceof Error ? err.message : 'unknown'
+        );
+      }
     }
   }
 
-  webpush.setVapidDetails('mailto:ragibbasar488@gmail.com', publicKey, privateKey);
+  let publicKey = envPub;
+  let privateKey = envPriv;
+  if (!publicKey || !privateKey || !configureVapid(publicKey, privateKey)) {
+    const keys = webpush.generateVAPIDKeys();
+    publicKey = keys.publicKey;
+    privateKey = keys.privateKey;
+    configureVapid(publicKey, privateKey);
+  }
 
-  return { sqlite, publicKey };
+  const memorySubs = new Map<string, PushSubscriptionRecord>();
+  return {
+    publicKey,
+    backend: 'memory',
+    upsertSubscription: (rec) => {
+      memorySubs.set(rec.endpoint, rec);
+    },
+    deleteSubscriptionForUid: (endpoint, uid) => {
+      const existing = memorySubs.get(endpoint);
+      if (existing && existing.uid === uid) {
+        memorySubs.delete(endpoint);
+      }
+    },
+    deleteSubscriptionByEndpoint: (endpoint) => {
+      memorySubs.delete(endpoint);
+    },
+    listSubscriptionsForUid: (uid) =>
+      Array.from(memorySubs.values())
+        .filter((s) => s.uid === uid)
+        .map(({ uid: u, endpoint, p256dh, auth }) => ({ uid: u, endpoint, p256dh, auth })),
+    listSubscriptionsExceptUid: (uid) =>
+      Array.from(memorySubs.values())
+        .filter((s) => s.uid !== uid)
+        .map(({ uid: u, endpoint, p256dh, auth }) => ({ uid: u, endpoint, p256dh, auth })),
+  };
 }
 
-interface PushTargetRow {
-  uid: string;
-  endpoint: string;
-  p256dh: string;
-  auth: string;
-  vapid_key?: string;
+function createRateLimiter(windowMs: number, maxRequests: number) {
+  const hits = new Map<string, number[]>();
+
+  return (key: string): { allowed: boolean; retryAfterSec: number } => {
+    const now = Date.now();
+    const cutoff = now - windowMs;
+    const recent = (hits.get(key) || []).filter((ts) => ts > cutoff);
+    if (recent.length >= maxRequests) {
+      const oldest = recent[0] || now;
+      const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+      hits.set(key, recent);
+      return { allowed: false, retryAfterSec };
+    }
+    recent.push(now);
+    hits.set(key, recent);
+    if (hits.size > 5000) {
+      for (const [k, list] of hits.entries()) {
+        if (list.every((ts) => ts <= cutoff)) {
+          hits.delete(k);
+        }
+      }
+    }
+    return { allowed: true, retryAfterSec: 0 };
+  };
+}
+
+function cleanPushText(raw: unknown, fallback: string, maxLen: number): string {
+  const sanitized = String(raw ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return (sanitized || fallback).slice(0, maxLen);
 }
 
 async function queryFirestorePushDevices(
@@ -158,8 +354,7 @@ async function queryFirestorePushDevices(
       body: JSON.stringify({ structuredQuery }),
     });
     if (!resp.ok) {
-      const text = await resp.text().catch(() => '');
-      console.warn('Firestore push_devices query notice:', resp.status, text.slice(0, 200));
+      console.warn('Firestore push_devices query status:', resp.status);
       return [];
     }
 
@@ -184,7 +379,7 @@ async function queryFirestorePushDevices(
     }
     return results;
   } catch (err) {
-    console.warn('Firestore push_devices fetch error:', err);
+    console.warn('Firestore push_devices fetch error:', err instanceof Error ? err.message : 'unknown');
     return [];
   }
 }
@@ -192,34 +387,67 @@ async function queryFirestorePushDevices(
 async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', 1);
+  app.disable('x-powered-by');
   app.use(express.json({ limit: '64kb' }));
+
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
+    next();
+  });
+
+  app.get(['/api/health', '/healthz'], (_req, res) => {
+    res.status(200).json({ ok: true });
+  });
 
   const fbConfig = loadFirebaseAppletConfig();
   const adminAuth = initFirebaseTokenVerifier(fbConfig.projectId);
-  const { sqlite, publicKey: vapidPublicKey } = initPushStore();
+  const pushStore = await initPushStore();
+  const vapidPublicKey = pushStore.publicKey;
 
-  const verifyBearerAuth = async (
-    req: express.Request
-  ): Promise<{ uid: string; token: string } | null> => {
+  const vapidKeyLimiter = createRateLimiter(60_000, 60);
+  const subLimiter = createRateLimiter(60_000, 20);
+  const notifyLimiter = createRateLimiter(60_000, 30);
+
+  const clientIp = (req: Request): string =>
+    (req.ip || req.socket.remoteAddress || 'unknown').slice(0, 80);
+
+  const verifyBearerAuth = async (req: Request): Promise<{ uid: string; token: string } | null> => {
+    if (!adminAuth) return null;
     const header = req.headers.authorization || '';
     const match = header.match(/^Bearer\s+(.+)$/i);
     if (!match) return null;
     const token = match[1].trim();
+    if (!token || token.length > 4096) return null;
     try {
       const decoded = await adminAuth.verifyIdToken(token);
-      if (!decoded.uid) return null;
+      if (!decoded.uid || decoded.email_verified !== true) return null;
       return { uid: decoded.uid, token };
-    } catch (err) {
-      console.warn('verifyIdToken failed:', err instanceof Error ? err.message : err);
+    } catch {
       return null;
     }
   };
 
-  app.get('/api/push/vapid-key', (_req, res) => {
+  app.get('/api/push/vapid-key', (req, res) => {
+    const rate = vapidKeyLimiter(`vapid:${clientIp(req)}`);
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSec));
+      res.status(429).json({ error: 'Too many requests. Please slow down.' });
+      return;
+    }
     res.json({ publicKey: vapidPublicKey });
   });
 
   app.post('/api/push/subscribe', async (req, res) => {
+    const ipLimit = subLimiter(`sub_ip:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ error: 'Too many push registration requests.' });
+      return;
+    }
+
     const authCtx = await verifyBearerAuth(req);
     if (!authCtx) {
       res.status(401).json({ error: 'Authentication required.' });
@@ -233,45 +461,48 @@ async function startServer(): Promise<void> {
     const p256dh = String(sub?.keys?.p256dh || '').trim();
     const auth = String(sub?.keys?.auth || '').trim();
 
-    if (!endpoint.startsWith('https://') || endpoint.length > 2048 || !p256dh || !auth) {
+    if (
+      !endpoint.startsWith('https://') ||
+      endpoint.length > 2048 ||
+      !/^[A-Za-z0-9\-_=]+$/.test(p256dh) ||
+      p256dh.length < 10 ||
+      p256dh.length > 512 ||
+      !/^[A-Za-z0-9\-_=]+$/.test(auth) ||
+      auth.length < 4 ||
+      auth.length > 256
+    ) {
       res.status(400).json({ error: 'Invalid Web Push subscription payload.' });
       return;
     }
 
-    sqlite
-      .prepare(
-        `INSERT INTO push_subscriptions (endpoint, uid, p256dh, auth, user_agent, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(endpoint) DO UPDATE SET
-           uid = excluded.uid,
-           p256dh = excluded.p256dh,
-           auth = excluded.auth,
-           user_agent = excluded.user_agent,
-           updated_at = excluded.updated_at`
-      )
-      .run(
-        endpoint,
-        authCtx.uid,
-        p256dh,
-        auth,
-        String(req.headers['user-agent'] || '').slice(0, 200),
-        new Date().toISOString()
-      );
+    pushStore.upsertSubscription({
+      endpoint,
+      uid: authCtx.uid,
+      p256dh,
+      auth,
+      user_agent: cleanPushText(req.headers['user-agent'], '', 200),
+      updated_at: new Date().toISOString(),
+    });
 
     res.json({ ok: true });
   });
 
   app.post('/api/push/unsubscribe', async (req, res) => {
+    const ipLimit = subLimiter(`unsub_ip:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ error: 'Too many requests.' });
+      return;
+    }
+
     const authCtx = await verifyBearerAuth(req);
     if (!authCtx) {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
     const endpoint = String(req.body?.endpoint || '').trim();
-    if (endpoint) {
-      sqlite
-        .prepare('DELETE FROM push_subscriptions WHERE endpoint = ? AND uid = ?')
-        .run(endpoint, authCtx.uid);
+    if (endpoint && endpoint.length <= 2048) {
+      pushStore.deleteSubscriptionForUid(endpoint, authCtx.uid);
     }
     res.json({ ok: true });
   });
@@ -285,7 +516,6 @@ async function startServer(): Promise<void> {
     }
 
     const payload = JSON.stringify(payloadObj);
-    const delStmt = sqlite.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?');
     let delivered = 0;
     const errors: string[] = [];
 
@@ -302,14 +532,13 @@ async function startServer(): Promise<void> {
           );
           delivered += 1;
         } catch (err: unknown) {
-          const wpErr = err as { statusCode?: number; body?: string; message?: string };
+          const wpErr = err as { statusCode?: number; message?: string };
           const statusCode = wpErr?.statusCode;
           if (statusCode === 404 || statusCode === 410) {
-            delStmt.run(row.endpoint);
+            pushStore.deleteSubscriptionByEndpoint(row.endpoint);
           }
-          const detail = `${statusCode || 'ERR'}: ${wpErr?.body || wpErr?.message || 'Push send failed'}`;
-          errors.push(detail.slice(0, 140));
-          console.warn('webpush delivery error:', detail);
+          const detail = `${statusCode || 'ERR'}: ${wpErr?.message || 'Push send failed'}`;
+          errors.push(detail.slice(0, 120));
         }
       })
     );
@@ -318,15 +547,20 @@ async function startServer(): Promise<void> {
   };
 
   app.post('/api/push/test', async (req, res) => {
+    const ipLimit = subLimiter(`test_ip:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ error: 'Too many test push requests.' });
+      return;
+    }
+
     const authCtx = await verifyBearerAuth(req);
     if (!authCtx) {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
 
-    const localRows = sqlite
-      .prepare('SELECT uid, endpoint, p256dh, auth FROM push_subscriptions WHERE uid = ?')
-      .all(authCtx.uid) as PushTargetRow[];
+    const localRows = pushStore.listSubscriptionsForUid(authCtx.uid);
     const cloudRows = await queryFirestorePushDevices(fbConfig, authCtx.token, authCtx.uid);
 
     const byEndpoint = new Map<string, PushTargetRow>();
@@ -336,9 +570,9 @@ async function startServer(): Promise<void> {
     }
 
     const result = await dispatchWebPushToRows(Array.from(byEndpoint.values()), {
-      title: 'RAGVERSE 27 Push Working!',
-      body: 'Background notifications are connected to this device.',
-      tag: `ragverse27_test_${Date.now()}`,
+      title: 'HSC ULTIMATE OS Alerts Ready',
+      body: 'Background study and message notifications are connected to this device.',
+      tag: `hsc_os_test_${Date.now()}`,
       tab: 'feed',
       peerId: '',
       url: '/',
@@ -348,29 +582,53 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/push/notify', async (req, res) => {
+    const ipLimit = notifyLimiter(`notify_ip:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ error: 'Notification rate limit exceeded.' });
+      return;
+    }
+
     const authCtx = await verifyBearerAuth(req);
     if (!authCtx) {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
 
-    const kind = String(req.body?.kind || 'post');
-    const recipientUid = String(req.body?.recipientUid || '').trim();
-    const title = String(req.body?.title || 'RAGVERSE 27').slice(0, 140);
-    const body = String(req.body?.body || 'New activity in HSC Batch 27.').slice(0, 240);
-    const tag = String(req.body?.tag || `ragverse27_${Date.now()}`).slice(0, 120);
-    const tab = String(req.body?.tab || 'feed').slice(0, 40);
-    const peerId = String(req.body?.peerId || '').slice(0, 128);
+    const uidLimit = notifyLimiter(`notify_uid:${authCtx.uid}`);
+    if (!uidLimit.allowed) {
+      res.setHeader('Retry-After', String(uidLimit.retryAfterSec));
+      res.status(429).json({ error: 'Too many notifications sent in a short window.' });
+      return;
+    }
 
-    const targetUidFilter = kind === 'dm' && recipientUid ? recipientUid : undefined;
+    const rawKind = String(req.body?.kind || 'post').trim();
+    const kind = VALID_NOTIFY_KINDS.has(rawKind) ? rawKind : 'post';
+
+    const rawRecipient = String(req.body?.recipientUid || '').trim();
+    const recipientUid = /^[a-zA-Z0-9_-]{1,128}$/.test(rawRecipient) ? rawRecipient : '';
+    if (kind === 'dm' && !recipientUid) {
+      res.status(400).json({ error: 'Valid recipientUid is required for DM notifications.' });
+      return;
+    }
+
+    const rawTab = String(req.body?.tab || 'feed').trim();
+    const tab = VALID_NOTIFY_TABS.has(rawTab) ? rawTab : 'feed';
+
+    const title = cleanPushText(req.body?.title, 'HSC ULTIMATE OS', 140);
+    const body = cleanPushText(req.body?.body, 'New activity in HSC ULTIMATE OS.', 240);
+    const tag = cleanPushText(req.body?.tag, `hsc_os_${Date.now()}`, 120).replace(
+      /[^a-zA-Z0-9._-]/g,
+      '_'
+    );
+    const rawPeerId = String(req.body?.peerId || '').trim();
+    const peerId = /^[a-zA-Z0-9_-]{1,128}$/.test(rawPeerId) ? rawPeerId : '';
+
+    const targetUidFilter = kind === 'dm' ? recipientUid : undefined;
 
     const localRows = targetUidFilter
-      ? (sqlite
-          .prepare('SELECT uid, endpoint, p256dh, auth FROM push_subscriptions WHERE uid = ?')
-          .all(targetUidFilter) as PushTargetRow[])
-      : (sqlite
-          .prepare('SELECT uid, endpoint, p256dh, auth FROM push_subscriptions WHERE uid != ?')
-          .all(authCtx.uid) as PushTargetRow[]);
+      ? pushStore.listSubscriptionsForUid(targetUidFilter)
+      : pushStore.listSubscriptionsExceptUid(authCtx.uid);
 
     const cloudRows = await queryFirestorePushDevices(fbConfig, authCtx.token, targetUidFilter);
 
@@ -414,35 +672,70 @@ async function startServer(): Promise<void> {
     res.type('application/xml').send(xml);
   });
 
-  const server = http.createServer(app);
+  const distDir = resolveAppPath('dist');
+  const distIndexFile = path.join(distDir, 'index.html');
+  const hasDistBuild = fs.existsSync(distIndexFile);
 
-  const isProd = process.env.NODE_ENV === 'production';
-  if (!isProd) {
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
+  const isCloudRunProdService = Boolean(
+    process.env.K_SERVICE && !process.env.K_SERVICE.startsWith('ais-dev-')
+  );
+  const isProd =
+    process.env.NODE_ENV === 'production' ||
+    process.env.npm_lifecycle_event === 'start' ||
+    (process.env.NODE_ENV !== 'development' && isCloudRunProdService && hasDistBuild);
+
+  const mountStaticDist = () => {
     app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      const indexFile = path.join(distDir, 'index.html');
-      if (fs.existsSync(indexFile)) {
-        res.sendFile(indexFile);
+    app.get('*', (req, res) => {
+      if (req.path.startsWith('/api/')) {
+        res.status(404).json({ error: 'API route not found.' });
+        return;
+      }
+      if (fs.existsSync(distIndexFile)) {
+        res.sendFile(distIndexFile);
       } else {
         res.status(404).send('Build output not found.');
       }
     });
+  };
+
+  if (!isProd) {
+    try {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+    } catch (err) {
+      if (hasDistBuild) {
+        console.warn(
+          'Vite middleware unavailable, serving built dist/ output:',
+          err instanceof Error ? err.message : 'unknown'
+        );
+        mountStaticDist();
+      } else {
+        throw err;
+      }
+    }
+  } else {
+    mountStaticDist();
   }
 
+  const server = http.createServer(app);
   const PORT = Number(process.env.PORT) || 3000;
+  server.on('error', (err) => {
+    console.error('HTTP server error:', err instanceof Error ? err.message : 'unknown');
+    process.exit(1);
+  });
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`RAGVERSE 27 server listening on http://0.0.0.0:${PORT}`);
+    console.log(
+      `HSC ULTIMATE OS server (${isProd ? 'production' : 'development'}, push=${pushStore.backend}) listening on http://0.0.0.0:${PORT}`
+    );
   });
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start server:', err);
+  console.error('Failed to start server:', err instanceof Error ? err.message : 'startup failure');
   process.exit(1);
 });

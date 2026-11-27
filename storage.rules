@@ -1,0 +1,44 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Global Default-Deny Catch-All
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isAllowedStudentFile() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 15 * 1024 * 1024
+        && request.resource.contentType is string
+        && !request.resource.contentType.matches('.*(html|svg|xml|javascript).*')
+        && request.resource.contentType.matches('application/pdf|application/msword|application/vnd\\.openxmlformats-officedocument\\.wordprocessingml\\.document|application/vnd\\.ms-powerpoint|application/vnd\\.openxmlformats-officedocument\\.presentationml\\.presentation|application/vnd\\.ms-excel|application/vnd\\.openxmlformats-officedocument\\.spreadsheetml\\.sheet|text/plain|image/jpeg|image/png|image/webp');
+    }
+
+    // Group Chat attachments: readable by authenticated accounts, writable only by owner
+    match /student-files/batch/{ownerUid}/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn()
+        && request.auth.uid == ownerUid
+        && fileName.size() >= 1
+        && fileName.size() <= 180
+        && isAllowedStudentFile();
+    }
+
+    // Private 1:1 DM attachments: readable/writable strictly by thread participants
+    match /student-files/dm/{threadId}/{ownerUid}/{fileName} {
+      allow read: if isSignedIn()
+        && request.auth.uid in threadId.split('__');
+      allow write: if isSignedIn()
+        && request.auth.uid == ownerUid
+        && request.auth.uid in threadId.split('__')
+        && fileName.size() >= 1
+        && fileName.size() <= 180
+        && isAllowedStudentFile();
+    }
+  }
+}

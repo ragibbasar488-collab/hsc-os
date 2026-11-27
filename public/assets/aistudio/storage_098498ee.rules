@@ -1,0 +1,16 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() { return request.auth != null && request.auth.token.email_verified == true; }
+    match /student-files/{ownerUid}/{fileName} {
+      // Uploads are private to authenticated accounts and constrained by size and MIME type.
+      allow write: if isSignedIn()
+        && request.auth.uid == ownerUid
+        && request.resource.size > 0
+        && request.resource.size <= 15 * 1024 * 1024
+        && request.resource.contentType.matches('application/pdf|application/msword|application/vnd\\.openxmlformats-officedocument\\.wordprocessingml\\.document|application/vnd\\.ms-powerpoint|application/vnd\\.openxmlformats-officedocument\\.presentationml\\.presentation|application/vnd\\.ms-excel|application/vnd\\.openxmlformats-officedocument\\.spreadsheetml\\.sheet|text/plain|image/jpeg|image/png|image/webp');
+      // Authenticated HSC platform members can retrieve shared chat attachments.
+      allow read: if isSignedIn();
+    }
+  }
+}

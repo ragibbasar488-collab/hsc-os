@@ -1,6 +1,7 @@
 import {
   Ban,
   Check,
+  GraduationCap,
   KeyRound,
   Lock,
   PauseCircle,
@@ -8,7 +9,6 @@ import {
   Search,
   Shield,
   ShieldAlert,
-  Shirt,
   Trash2,
   UserCheck,
   UserX,
@@ -28,16 +28,15 @@ import {
 import type {
   AdminStats,
   AuditLogItem,
+  GroupEnrollmentRow,
   InviteCode,
   ModerationBundle,
   ReportItem,
-  TShirtSummaryRow,
   User,
   UserRole,
   UserStatus,
 } from '../types';
 import { Avatar } from './Avatar';
-import { CloudImg } from './CloudMedia';
 
 interface AdminDashboardViewProps {
   currentUser: User;
@@ -45,8 +44,8 @@ interface AdminDashboardViewProps {
 }
 
 export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboardViewProps) {
-  const [subTab, setSubTab] = useState<'members' | 'moderation' | 'merch' | 'audit'>('members');
-  const [modCategory, setModCategory] = useState<'posts' | 'comments' | 'messages' | 'memories' | 'farewell'>('posts');
+  const [subTab, setSubTab] = useState<'members' | 'moderation' | 'access' | 'audit'>('members');
+  const [modCategory, setModCategory] = useState<'posts' | 'comments' | 'messages'>('posts');
   const [modSearch, setModSearch] = useState('');
   const [userSearch, setUserSearch] = useState('');
 
@@ -58,21 +57,17 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
     posts: [],
     comments: [],
     messages: [],
-    memories: [],
-    farewellNotes: [],
   });
-  const [tshirtRows, setTshirtRows] = useState<TShirtSummaryRow[]>([]);
+  const [groupRows, setGroupRows] = useState<GroupEnrollmentRow[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
 
-  // Invite creator
   const [newCode, setNewCode] = useState('');
-  const [newLabel, setNewLabel] = useState('Section Batch Invite');
+  const [newLabel, setNewLabel] = useState('HSC Student Invite');
   const [newMaxUses, setNewMaxUses] = useState(50);
 
-  // Suspend / Ban reason modal & inline delete confirmation
   const [statusModal, setStatusModal] = useState<{
     userId: string;
     userName: string;
@@ -91,7 +86,7 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
       setInvites(bundle.invites);
       setReports(bundle.reports);
       setModeration(bundle.moderation);
-      setTshirtRows(bundle.tshirtRows);
+      setGroupRows(bundle.groupRows);
       setAuditLogs(bundle.auditLogs);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load admin console.');
@@ -148,7 +143,7 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
     try {
       await adminDeleteUser(currentUser, targetUser);
       setConfirmDeleteUserId(null);
-      setFeedback(`Deleted account for ${fullName} from RAGVERSE 27.`);
+      setFeedback(`Deleted account for ${fullName} from HSC ULTIMATE OS.`);
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to delete user.');
@@ -193,7 +188,7 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
   };
 
   const handleModerateDelete = async (
-    type: 'post' | 'comment' | 'message' | 'memory' | 'farewell',
+    type: 'post' | 'comment' | 'message',
     id: string,
     parentId?: string
   ) => {
@@ -226,43 +221,22 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
     (c) => !qMod || c.content.toLowerCase().includes(qMod) || c.author_name.toLowerCase().includes(qMod)
   );
   const filteredMessages = moderation.messages.filter(
-    (m) => !qMod || m.content.toLowerCase().includes(qMod) || m.sender_name.toLowerCase().includes(qMod)
-  );
-  const filteredMemories = moderation.memories.filter(
     (m) =>
       !qMod ||
-      m.caption.toLowerCase().includes(qMod) ||
-      m.author_name.toLowerCase().includes(qMod) ||
-      m.album_title.toLowerCase().includes(qMod)
-  );
-  const filteredFarewells = moderation.farewellNotes.filter(
-    (f) =>
-      !qMod ||
-      f.message.toLowerCase().includes(qMod) ||
-      f.recipient_name.toLowerCase().includes(qMod) ||
-      f.author_name.toLowerCase().includes(qMod)
+      m.content.toLowerCase().includes(qMod) ||
+      m.sender_name.toLowerCase().includes(qMod) ||
+      (m.attachment_name || '').toLowerCase().includes(qMod)
   );
 
-  const tshirtTotals = tshirtRows.reduce(
-    (acc, r) => ({
-      S: acc.S + r.S,
-      M: acc.M + r.M,
-      L: acc.L + r.L,
-      XL: acc.XL + r.XL,
-      XXL: acc.XXL + r.XXL,
-      Unset: acc.Unset + r.Unset,
-      total: acc.total + r.total,
-    }),
-    { S: 0, M: 0, L: 0, XL: 0, XXL: 0, Unset: 0, total: 0 }
-  );
+  const totalEnrolled = groupRows.reduce((acc, row) => acc + row.total, 0);
 
   return (
     <div className="p-4 sm:p-6 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="font-display text-xl font-bold tracking-tight">Batch 27 Admin Console</h2>
+          <h2 className="font-display text-xl font-bold tracking-tight">Platform Admin Console</h2>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-            Users &amp; roles, content moderation panel, T-shirt sizing matrix, and audit logs.
+            Users &amp; roles, content moderation panel, academic group enrollment, invites, and audit logs.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -285,7 +259,7 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
             onClick={() => onNavigateTab('hub')}
             className="rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-1.5 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-900"
           >
-            Schedule &amp; Wall
+            Academic Hub
           </button>
         </div>
       </div>
@@ -317,7 +291,7 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
         {[
           { id: 'members', label: `Users & Roles (${users.length})` },
           { id: 'moderation', label: `Moderation Panel (${reports.filter((r) => r.status === 'open').length})` },
-          { id: 'merch', label: 'Invites & T-Shirts' },
+          { id: 'access', label: 'Groups & Invites' },
           { id: 'audit', label: 'Audit Logs' },
         ].map((tab) => (
           <button
@@ -361,7 +335,7 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
                     <div>
                       <p className="text-sm font-semibold">{u.full_name}</p>
                       <p className="text-xs text-zinc-500">
-                        {u.email} · {u.section || 'No section'} · Requested {formatRelativeTime(u.created_at)}
+                        {u.email} · {u.section || 'Group not set'} · Requested {formatRelativeTime(u.created_at)}
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
@@ -412,7 +386,7 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
                 <thead>
                   <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500 bg-zinc-50 dark:bg-zinc-900/50">
                     <th className="py-2.5 px-4 font-medium">Member</th>
-                    <th className="py-2.5 px-3 font-medium">Section</th>
+                    <th className="py-2.5 px-3 font-medium">Academic Group</th>
                     <th className="py-2.5 px-3 font-medium">Role</th>
                     <th className="py-2.5 px-3 font-medium">Status</th>
                     <th className="py-2.5 px-4 font-medium text-right">Admin Actions</th>
@@ -454,16 +428,19 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
                               u.status === 'banned'
                                 ? 'text-red-600 dark:text-red-400'
                                 : u.status === 'suspended'
-                                ? 'text-amber-600 dark:text-amber-400'
-                                : u.status === 'approved'
-                                ? 'text-emerald-600 dark:text-emerald-400'
-                                : 'text-zinc-500'
+                                  ? 'text-amber-600 dark:text-amber-400'
+                                  : u.status === 'approved'
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-zinc-500'
                             }`}
                           >
                             {u.status}
                           </span>
                           {u.status_reason && (
-                            <p className="text-[10px] text-zinc-500 max-w-[160px] truncate" title={u.status_reason}>
+                            <p
+                              className="text-[10px] text-zinc-500 max-w-[160px] truncate"
+                              title={u.status_reason}
+                            >
                               {u.status_reason}
                             </p>
                           )}
@@ -574,7 +551,6 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
         </div>
       ) : subTab === 'moderation' ? (
         <div className="space-y-6">
-          {/* Open & Resolved Content Reports */}
           <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 overflow-hidden">
             <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex items-center gap-2">
               <ShieldAlert className="h-4 w-4 text-violet-500" />
@@ -630,13 +606,12 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
             )}
           </div>
 
-          {/* Unified Content Moderator */}
           <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 overflow-hidden">
             <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="font-display text-sm font-bold">Live Content Moderation Panel</h3>
                 <p className="text-[11px] text-zinc-500">
-                  Inspect, remove content, or suspend/ban offending authors directly across every feed surface.
+                  Inspect, remove content, or suspend/ban offending authors across study posts, comments, and community chat.
                 </p>
               </div>
               <div className="relative w-full sm:w-64">
@@ -655,9 +630,7 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
               {[
                 { id: 'posts', label: `Posts (${moderation.posts.length})` },
                 { id: 'comments', label: `Comments (${moderation.comments.length})` },
-                { id: 'messages', label: `Chat (${moderation.messages.length})` },
-                { id: 'memories', label: `Memories (${moderation.memories.length})` },
-                { id: 'farewell', label: `Farewell Wall (${moderation.farewellNotes.length})` },
+                { id: 'messages', label: `Study Chat (${moderation.messages.length})` },
               ].map((cat) => (
                 <button
                   key={cat.id}
@@ -684,28 +657,31 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
                       <div className="min-w-0 flex-1">
                         <p className="text-xs text-zinc-500">
                           <strong className="text-zinc-900 dark:text-zinc-100">{p.author_name}</strong> ·{' '}
-                          {p.author_section} · <span className="tabular-nums">{formatRelativeTime(p.created_at)}</span>
+                          {p.author_section} ·{' '}
+                          <span className="tabular-nums">{formatRelativeTime(p.created_at)}</span>
                         </p>
                         <p className="text-sm text-zinc-800 dark:text-zinc-200 mt-0.5 break-words">
                           {p.content || (p.voice_url ? '[Voice Note Post]' : '[Photo Post]')}
                         </p>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
-                        {!p.author_is_permanent && p.user_id !== currentUser.id && p.author_status === 'approved' && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setStatusModal({
-                                userId: p.user_id,
-                                userName: p.author_name,
-                                targetStatus: 'suspended',
-                              })
-                            }
-                            className="rounded-lg border border-zinc-200 dark:border-zinc-800 px-2.5 py-1 text-xs text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/30"
-                          >
-                            Suspend Author
-                          </button>
-                        )}
+                        {!p.author_is_permanent &&
+                          p.user_id !== currentUser.id &&
+                          p.author_status === 'approved' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setStatusModal({
+                                  userId: p.user_id,
+                                  userName: p.author_name,
+                                  targetStatus: 'suspended',
+                                })
+                              }
+                              className="rounded-lg border border-zinc-200 dark:border-zinc-800 px-2.5 py-1 text-xs text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/30"
+                            >
+                              Suspend Author
+                            </button>
+                          )}
                         <button
                           type="button"
                           onClick={() => handleModerateDelete('post', p.id)}
@@ -756,25 +732,32 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
                           <span className="tabular-nums">{formatRelativeTime(m.created_at)}</span>
                         </p>
                         <p className="text-sm text-zinc-800 dark:text-zinc-200 truncate mt-0.5">
-                          {m.content || (m.voice_url ? '[Voice Message]' : '[Image Attachment]')}
+                          {m.content ||
+                            (m.attachment_name
+                              ? `[File: ${m.attachment_name}]`
+                              : m.voice_url
+                                ? '[Voice Message]'
+                                : '[Image Attachment]')}
                         </p>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
-                        {!m.author_is_permanent && m.sender_id !== currentUser.id && m.sender_status === 'approved' && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setStatusModal({
-                                userId: m.sender_id,
-                                userName: m.sender_name,
-                                targetStatus: 'banned',
-                              })
-                            }
-                            className="rounded-lg border border-zinc-200 dark:border-zinc-800 px-2.5 py-1 text-xs text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30"
-                          >
-                            Ban Sender
-                          </button>
-                        )}
+                        {!m.author_is_permanent &&
+                          m.sender_id !== currentUser.id &&
+                          m.sender_status === 'approved' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setStatusModal({
+                                  userId: m.sender_id,
+                                  userName: m.sender_name,
+                                  targetStatus: 'banned',
+                                })
+                              }
+                              className="rounded-lg border border-zinc-200 dark:border-zinc-800 px-2.5 py-1 text-xs text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30"
+                            >
+                              Ban Sender
+                            </button>
+                          )}
                         <button
                           type="button"
                           onClick={() => handleModerateDelete('message', m.id)}
@@ -786,77 +769,18 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
                     </div>
                   ))
                 ))}
-
-              {modCategory === 'memories' &&
-                (filteredMemories.length === 0 ? (
-                  <p className="p-6 text-center text-xs text-zinc-500">No matching memories.</p>
-                ) : (
-                  filteredMemories.map((mem) => (
-                    <div key={mem.id} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-3 min-w-0 flex-1">
-                        <CloudImg
-                          src={mem.image_url}
-                          alt={mem.caption || 'Memory'}
-                          className="h-12 w-12 rounded-xl object-cover border border-zinc-200 dark:border-zinc-800 shrink-0"
-                        />
-                        <div className="min-w-0">
-                          <p className="text-xs text-zinc-500">
-                            <strong className="text-zinc-900 dark:text-zinc-100">{mem.author_name}</strong> ·{' '}
-                            {mem.album_title} · <span className="tabular-nums">{formatRelativeTime(mem.created_at)}</span>
-                          </p>
-                          <p className="text-sm text-zinc-800 dark:text-zinc-200 truncate mt-0.5">
-                            {mem.caption || '[Untitled Photo]'}
-                          </p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleModerateDelete('memory', mem.id)}
-                        className="rounded-lg border border-zinc-200 dark:border-zinc-800 px-2.5 py-1 text-xs text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 shrink-0"
-                      >
-                        Remove Photo
-                      </button>
-                    </div>
-                  ))
-                ))}
-
-              {modCategory === 'farewell' &&
-                (filteredFarewells.length === 0 ? (
-                  <p className="p-6 text-center text-xs text-zinc-500">No farewell notes yet.</p>
-                ) : (
-                  filteredFarewells.map((fw) => (
-                    <div key={fw.id} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-                      <div className="min-w-0 flex-1">
-                        <p className="text-xs text-zinc-500">
-                          <strong className="text-zinc-900 dark:text-zinc-100">{fw.author_name}</strong> to{' '}
-                          <span className="text-violet-600 dark:text-violet-400 font-medium">{fw.recipient_name}</span> ·{' '}
-                          <span className="tabular-nums">{formatRelativeTime(fw.created_at)}</span>
-                        </p>
-                        <p className="text-sm text-zinc-800 dark:text-zinc-200 mt-0.5 break-words">{fw.message}</p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleModerateDelete('farewell', fw.id)}
-                        className="rounded-lg border border-zinc-200 dark:border-zinc-800 px-2.5 py-1 text-xs text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 shrink-0"
-                      >
-                        Remove Note
-                      </button>
-                    </div>
-                  ))
-                ))}
             </div>
           </div>
         </div>
-      ) : subTab === 'merch' ? (
+      ) : subTab === 'access' ? (
         <div className="space-y-6">
-          {/* Batch 27 T-Shirt Size Matrix */}
           <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 overflow-hidden">
             <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex items-center gap-2">
-              <Shirt className="h-4 w-4 text-violet-500" />
+              <GraduationCap className="h-4 w-4 text-violet-500" />
               <div>
-                <h3 className="font-display text-sm font-bold">Batch 27 T-Shirt Size Tracker</h3>
+                <h3 className="font-display text-sm font-bold">Academic Group Enrollment</h3>
                 <p className="text-[11px] text-zinc-500">
-                  Live jersey distribution counts across Science ALPHA/BETA/GAMA, Commerce, and Arts.
+                  Approved student distribution across Science, Arts / Humanities, and Commerce / Business Studies.
                 </p>
               </div>
             </div>
@@ -864,28 +788,16 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500 bg-zinc-50 dark:bg-zinc-900/50">
-                    <th className="py-2.5 px-4 font-medium">Group / Section</th>
-                    <th className="py-2.5 px-3 font-medium text-right">S</th>
-                    <th className="py-2.5 px-3 font-medium text-right">M</th>
-                    <th className="py-2.5 px-3 font-medium text-right">L</th>
-                    <th className="py-2.5 px-3 font-medium text-right">XL</th>
-                    <th className="py-2.5 px-3 font-medium text-right">XXL</th>
-                    <th className="py-2.5 px-3 font-medium text-right">Unset</th>
-                    <th className="py-2.5 px-4 font-medium text-right">Total</th>
+                    <th className="py-2.5 px-4 font-medium">HSC Academic Group</th>
+                    <th className="py-2.5 px-4 font-medium text-right">Approved Students</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-100 dark:divide-zinc-900 font-mono tabular-nums">
-                  {tshirtRows.map((row) => (
+                  {groupRows.map((row) => (
                     <tr key={row.section}>
                       <td className="py-2.5 px-4 font-sans font-semibold text-zinc-900 dark:text-zinc-100">
                         {row.section}
                       </td>
-                      <td className="py-2.5 px-3 text-right">{row.S}</td>
-                      <td className="py-2.5 px-3 text-right">{row.M}</td>
-                      <td className="py-2.5 px-3 text-right">{row.L}</td>
-                      <td className="py-2.5 px-3 text-right">{row.XL}</td>
-                      <td className="py-2.5 px-3 text-right">{row.XXL}</td>
-                      <td className="py-2.5 px-3 text-right text-zinc-400">{row.Unset}</td>
                       <td className="py-2.5 px-4 text-right font-bold text-violet-600 dark:text-violet-400">
                         {row.total}
                       </td>
@@ -894,15 +806,9 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
                 </tbody>
                 <tfoot>
                   <tr className="border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60 font-mono font-bold tabular-nums">
-                    <td className="py-2.5 px-4 font-sans">Batch Total</td>
-                    <td className="py-2.5 px-3 text-right">{tshirtTotals.S}</td>
-                    <td className="py-2.5 px-3 text-right">{tshirtTotals.M}</td>
-                    <td className="py-2.5 px-3 text-right">{tshirtTotals.L}</td>
-                    <td className="py-2.5 px-3 text-right">{tshirtTotals.XL}</td>
-                    <td className="py-2.5 px-3 text-right">{tshirtTotals.XXL}</td>
-                    <td className="py-2.5 px-3 text-right text-zinc-500">{tshirtTotals.Unset}</td>
+                    <td className="py-2.5 px-4 font-sans">Total Approved Students</td>
                     <td className="py-2.5 px-4 text-right text-violet-600 dark:text-violet-400">
-                      {tshirtTotals.total}
+                      {totalEnrolled}
                     </td>
                   </tr>
                 </tfoot>
@@ -910,7 +816,6 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
             </div>
           </div>
 
-          {/* Invitation Codes */}
           <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4 space-y-4">
             <div className="flex items-center gap-2">
               <KeyRound className="h-4 w-4 text-violet-500" />
@@ -929,7 +834,7 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
                 type="text"
                 value={newLabel}
                 onChange={(e) => setNewLabel(e.target.value)}
-                placeholder="Label (e.g. Science - ALPHA)"
+                placeholder="Label (e.g. Science Group)"
                 className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-3 py-2 text-xs focus:border-violet-500 focus:outline-none"
               />
               <input
@@ -1022,7 +927,6 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
         </div>
       )}
 
-      {/* Suspend / Ban Confirmation Modal with Optional Reason */}
       {statusModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
           <div className="w-full max-w-md rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-6 shadow-xl space-y-4">
@@ -1045,7 +949,7 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
             <p className="text-xs text-zinc-600 dark:text-zinc-400">
               {statusModal.targetStatus === 'banned'
                 ? `Banning ${statusModal.userName} permanently blocks them from signing in via Google until an Admin reverses it.`
-                : `Suspending ${statusModal.userName} temporarily locks their access to the Batch 27 feed, chat, and memories.`}
+                : `Suspending ${statusModal.userName} temporarily locks their access to the HSC ULTIMATE OS feed, chat, and community tools.`}
             </p>
             <form onSubmit={handleConfirmStatusModal} className="space-y-3">
               <div>

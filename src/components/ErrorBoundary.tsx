@@ -23,7 +23,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   }
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo): void {
-    console.error('RAGVERSE 27 ErrorBoundary caught:', error, errorInfo);
+    console.error('HSC ULTIMATE OS ErrorBoundary caught:', error, errorInfo);
   }
 
   public render(): ReactNode {
@@ -40,7 +40,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               onClick={() => window.location.reload()}
               className="w-full rounded-xl bg-violet-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-violet-500 transition-colors"
             >
-              Reload RAGVERSE 27
+              Reload HSC ULTIMATE OS
             </button>
           </div>
         </div>

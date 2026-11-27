@@ -62,11 +62,40 @@ service cloud.firestore {
     }
 
     function isValidSection(sec) {
-      return sec in ['', 'Science - ALPHA', 'Science - BETA', 'Science - GAMA', 'Commerce', 'Arts'];
+      return sec in [
+        '',
+        'Science',
+        'Arts / Humanities',
+        'Commerce / Business Studies',
+        'Science - ALPHA',
+        'Science - BETA',
+        'Science - GAMA',
+        'Commerce',
+        'Arts'
+      ];
     }
 
     function isValidTshirt(sz) {
-      return sz in ['', 'S', 'M', 'L', 'XL', 'XXL'];
+      return sz in ['', 'N/A', 'S', 'M', 'L', 'XL', 'XXL'];
+    }
+
+    function isValidChatAttachmentFields(data) {
+      return (!('attachment_url' in data.keys()) || (
+          data.attachment_url is string &&
+          data.attachment_url.size() <= 2048 &&
+          (data.attachment_url == '' || data.attachment_url.matches('^https://.*'))
+        )) &&
+        (!('attachment_name' in data.keys()) || (data.attachment_name is string && data.attachment_name.size() <= 160)) &&
+        (!('attachment_type' in data.keys()) || (
+          data.attachment_type is string &&
+          data.attachment_type.size() <= 120 &&
+          !data.attachment_type.matches('.*(html|svg|javascript).*')
+        )) &&
+        (!('attachment_size' in data.keys()) || (
+          data.attachment_size is int &&
+          data.attachment_size >= 0 &&
+          data.attachment_size <= 15728640
+        ));
     }
 
     // -------------------------------------------------------------------------
@@ -234,6 +263,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'sender_id', 'room', 'content', 'image_url', 'voice_url', 'voice_duration',
+          'attachment_url', 'attachment_name', 'attachment_type', 'attachment_size',
           'sender_name', 'sender_nickname', 'sender_section', 'sender_avatar', 'sender_role', 'created_at'
         ]) &&
         data.sender_id == request.auth.uid &&
@@ -241,7 +271,13 @@ service cloud.firestore {
         data.content is string && data.content.size() <= 3000 &&
         data.image_url is string && data.image_url.size() <= 1024 &&
         data.voice_url is string && data.voice_url.size() <= 1024 &&
-        (data.content.size() > 0 || data.image_url.size() > 0 || data.voice_url.size() > 0) &&
+        isValidChatAttachmentFields(data) &&
+        (
+          data.content.size() > 0 ||
+          data.image_url.size() > 0 ||
+          data.voice_url.size() > 0 ||
+          ('attachment_url' in data.keys() && data.attachment_url.size() > 0)
+        ) &&
         data.voice_duration is number && data.voice_duration >= 0 && data.voice_duration <= 600 &&
         data.sender_name is string && data.sender_name.size() >= 1 && data.sender_name.size() <= 120 &&
         data.sender_nickname is string && data.sender_nickname.size() <= 60 &&
@@ -258,6 +294,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'participants', 'last_message_text', 'last_message_image', 'last_message_voice',
+          'last_message_attachment_name', 'last_message_attachment_type',
           'last_sender_id', 'last_message_at', 'unread_by', 'created_at'
         ]) &&
         data.participants is list &&
@@ -266,6 +303,8 @@ service cloud.firestore {
         data.last_message_text is string && data.last_message_text.size() <= 500 &&
         data.last_message_image is string && data.last_message_image.size() <= 1024 &&
         data.last_message_voice is string && data.last_message_voice.size() <= 1024 &&
+        (!('last_message_attachment_name' in data.keys()) || (data.last_message_attachment_name is string && data.last_message_attachment_name.size() <= 160)) &&
+        (!('last_message_attachment_type' in data.keys()) || (data.last_message_attachment_type is string && data.last_message_attachment_type.size() <= 120)) &&
         data.last_sender_id is string && data.last_sender_id.size() <= 128 &&
         data.last_message_at is string && data.last_message_at.size() <= 64 &&
         data.unread_by is map &&
@@ -275,11 +314,14 @@ service cloud.firestore {
     function isValidDmThreadUpdate(data) {
       return data.diff(existing()).affectedKeys().hasOnly([
           'last_message_text', 'last_message_image', 'last_message_voice',
+          'last_message_attachment_name', 'last_message_attachment_type',
           'last_sender_id', 'last_message_at', 'unread_by'
         ]) &&
         data.last_message_text is string && data.last_message_text.size() <= 500 &&
         data.last_message_image is string && data.last_message_image.size() <= 1024 &&
         data.last_message_voice is string && data.last_message_voice.size() <= 1024 &&
+        (!('last_message_attachment_name' in data.keys()) || (data.last_message_attachment_name is string && data.last_message_attachment_name.size() <= 160)) &&
+        (!('last_message_attachment_type' in data.keys()) || (data.last_message_attachment_type is string && data.last_message_attachment_type.size() <= 120)) &&
         data.last_sender_id is string && data.last_sender_id.size() <= 128 &&
         data.last_message_at is string && data.last_message_at.size() <= 64 &&
         data.unread_by is map;
@@ -292,6 +334,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'sender_id', 'recipient_id', 'room', 'content', 'image_url', 'voice_url', 'voice_duration',
+          'attachment_url', 'attachment_name', 'attachment_type', 'attachment_size',
           'read_at', 'sender_name', 'sender_nickname', 'sender_section', 'sender_avatar', 'sender_role', 'created_at'
         ]) &&
         data.sender_id == request.auth.uid &&
@@ -300,7 +343,13 @@ service cloud.firestore {
         data.content is string && data.content.size() <= 3000 &&
         data.image_url is string && data.image_url.size() <= 1024 &&
         data.voice_url is string && data.voice_url.size() <= 1024 &&
-        (data.content.size() > 0 || data.image_url.size() > 0 || data.voice_url.size() > 0) &&
+        isValidChatAttachmentFields(data) &&
+        (
+          data.content.size() > 0 ||
+          data.image_url.size() > 0 ||
+          data.voice_url.size() > 0 ||
+          ('attachment_url' in data.keys() && data.attachment_url.size() > 0)
+        ) &&
         data.voice_duration is number && data.voice_duration >= 0 && data.voice_duration <= 600 &&
         data.read_at is string && data.read_at.size() <= 64 &&
         data.sender_name is string && data.sender_name.size() >= 1 && data.sender_name.size() <= 120 &&
@@ -320,10 +369,10 @@ service cloud.firestore {
           'author_id', 'title', 'content', 'category', 'pinned', 'image_url',
           'author_name', 'author_avatar', 'created_at', 'updated_at'
         ]) &&
-        data.author_id is string &&
+        data.author_id is string && data.author_id.size() >= 1 && data.author_id.size() <= 128 &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
         data.content is string && data.content.size() >= 1 && data.content.size() <= 5000 &&
-        data.category in ['T-Shirt Collection', 'Event Schedule', 'Rag Day Instructions', 'General Notice'] &&
+        data.category in ['Academic Update', 'Exam & Routine', 'Study Resources', 'General Notice'] &&
         data.pinned is bool &&
         data.image_url is string && data.image_url.size() <= 1024 &&
         data.author_name is string && data.author_name.size() <= 120 &&
@@ -352,47 +401,6 @@ service cloud.firestore {
         data.created_at is string && data.created_at.size() <= 64;
     }
 
-    function isValidMemoryCreate(data) {
-      return data.keys().hasAll([
-          'album_id', 'album_title', 'user_id', 'caption', 'image_url',
-          'author_name', 'author_nickname', 'author_section', 'author_avatar', 'likes_count', 'created_at'
-        ]) &&
-        data.keys().hasOnly([
-          'album_id', 'album_title', 'user_id', 'caption', 'image_url',
-          'author_name', 'author_nickname', 'author_section', 'author_avatar', 'likes_count', 'created_at'
-        ]) &&
-        data.album_id is string && data.album_id.size() >= 1 && data.album_id.size() <= 128 &&
-        data.album_title is string && data.album_title.size() <= 120 &&
-        data.user_id == request.auth.uid &&
-        data.caption is string && data.caption.size() <= 500 &&
-        data.image_url is string && data.image_url.size() >= 1 && data.image_url.size() <= 1024 &&
-        data.author_name is string && data.author_name.size() <= 120 &&
-        data.author_nickname is string && data.author_nickname.size() <= 60 &&
-        data.author_section is string && data.author_section.size() <= 60 &&
-        data.author_avatar is string && data.author_avatar.size() <= 1024 &&
-        data.likes_count == 0 &&
-        data.created_at is string && data.created_at.size() <= 64;
-    }
-
-    function isValidFarewellCreate(data) {
-      return data.keys().hasAll([
-          'author_id', 'recipient_name', 'message',
-          'author_name', 'author_nickname', 'author_section', 'author_avatar', 'created_at'
-        ]) &&
-        data.keys().hasOnly([
-          'author_id', 'recipient_name', 'message',
-          'author_name', 'author_nickname', 'author_section', 'author_avatar', 'created_at'
-        ]) &&
-        data.author_id == request.auth.uid &&
-        data.recipient_name is string && data.recipient_name.size() >= 1 && data.recipient_name.size() <= 80 &&
-        data.message is string && data.message.size() >= 1 && data.message.size() <= 400 &&
-        data.author_name is string && data.author_name.size() <= 120 &&
-        data.author_nickname is string && data.author_nickname.size() <= 60 &&
-        data.author_section is string && data.author_section.size() <= 60 &&
-        data.author_avatar is string && data.author_avatar.size() <= 1024 &&
-        data.created_at is string && data.created_at.size() <= 64;
-    }
-
     function isValidReportCreate(data) {
       return data.keys().hasAll([
           'reporter_id', 'reporter_name', 'target_type', 'target_id', 'target_parent_id',
@@ -404,7 +412,7 @@ service cloud.firestore {
         ]) &&
         data.reporter_id == request.auth.uid &&
         data.reporter_name is string && data.reporter_name.size() <= 120 &&
-        data.target_type in ['post', 'comment', 'message', 'memory', 'farewell'] &&
+        data.target_type in ['post', 'comment', 'message'] &&
         data.target_id is string && data.target_id.size() >= 1 && data.target_id.size() <= 128 &&
         data.target_parent_id is string && data.target_parent_id.size() <= 128 &&
         data.target_preview is string && data.target_preview.size() <= 400 &&
@@ -517,7 +525,10 @@ service cloud.firestore {
       ) &&
       incoming().keys().hasAll(['uid', 'email', 'granted_by', 'created_at']) &&
       incoming().keys().hasOnly(['uid', 'email', 'granted_by', 'created_at']) &&
-      incoming().uid == uid;
+      incoming().uid == uid &&
+      incoming().email is string && incoming().email.size() <= 160 &&
+      incoming().granted_by is string && incoming().granted_by.size() <= 120 &&
+      incoming().created_at is string && incoming().created_at.size() <= 64;
       allow delete: if isAdmin() && isValidId(uid) && existing().email != 'ragibbasar488@gmail.com' && !isOwner(uid);
     }
 
@@ -558,7 +569,8 @@ service cloud.firestore {
         allow create: if isApprovedMember() && isValidId(postId) && isOwner(uid) &&
           incoming().keys().hasAll(['uid', 'created_at']) &&
           incoming().keys().hasOnly(['uid', 'created_at']) &&
-          incoming().uid == uid;
+          incoming().uid == uid &&
+          incoming().created_at is string && incoming().created_at.size() <= 64;
         allow update: if false;
         allow delete: if isApprovedMember() && isValidId(postId) && (isOwner(uid) || isAdmin());
       }
@@ -623,7 +635,13 @@ service cloud.firestore {
       allow list: if isApprovedMember();
       allow create: if isAdmin() && isValidId(noticeId) && isValidNotice(incoming());
       allow update: if isAdmin() && isValidId(noticeId) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['pinned', 'title', 'content', 'category', 'image_url', 'updated_at']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['pinned', 'title', 'content', 'category', 'image_url', 'updated_at']) &&
+        incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 200 &&
+        incoming().content is string && incoming().content.size() >= 1 && incoming().content.size() <= 5000 &&
+        incoming().category in ['Academic Update', 'Exam & Routine', 'Study Resources', 'General Notice'] &&
+        incoming().pinned is bool &&
+        incoming().image_url is string && incoming().image_url.size() <= 1024 &&
+        incoming().updated_at is string && incoming().updated_at.size() <= 64;
       allow delete: if isAdmin() && isValidId(noticeId);
     }
 
@@ -656,84 +674,42 @@ service cloud.firestore {
           incoming().keys().hasAll(['uid', 'option_id', 'created_at']) &&
           incoming().keys().hasOnly(['uid', 'option_id', 'created_at']) &&
           incoming().uid == uid &&
-          incoming().option_id is string && incoming().option_id.size() >= 1 && incoming().option_id.size() <= 64;
+          incoming().option_id is string && incoming().option_id.size() >= 1 && incoming().option_id.size() <= 64 &&
+          incoming().created_at is string && incoming().created_at.size() <= 64;
         allow update: if false;
         allow delete: if isAdmin() && isValidId(pollId) && isValidId(uid);
       }
     }
 
+    // Legacy batch-event collections preserved for existing archive access only (admins read-only)
     match /memory_albums/{albumId} {
-      allow get: if isApprovedMember() && isValidId(albumId);
-      allow list: if isApprovedMember();
-      allow create: if isAdmin() && isValidId(albumId) &&
-        incoming().keys().hasAll(['title', 'description', 'cover_url', 'photos_count', 'created_at']) &&
-        incoming().keys().hasOnly(['title', 'description', 'cover_url', 'photos_count', 'created_at']) &&
-        incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 120 &&
-        incoming().photos_count == 0;
-      allow update: if isApprovedMember() && isValidId(albumId) && (
-        isAdmin() ||
-        (
-          incoming().diff(existing()).affectedKeys().hasOnly(['photos_count', 'cover_url']) &&
-          incoming().photos_count is int && incoming().photos_count >= 0 &&
-          (incoming().photos_count == existing().photos_count + 1 || incoming().photos_count == existing().photos_count - 1)
-        )
-      );
-      allow delete: if isAdmin() && isValidId(albumId);
+      allow read: if isAdmin();
+      allow write: if false;
     }
 
     match /memories/{memoryId} {
-      allow get: if isApprovedMember() && isValidId(memoryId);
-      allow list: if isApprovedMember();
-      allow create: if isApprovedMember() && isValidId(memoryId) && isValidMemoryCreate(incoming());
-      allow update: if isApprovedMember() && isValidId(memoryId) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['likes_count']) &&
-        incoming().likes_count is int && incoming().likes_count >= 0 &&
-        (incoming().likes_count == existing().likes_count + 1 || incoming().likes_count == existing().likes_count - 1);
-      allow delete: if isApprovedMember() && isValidId(memoryId) && (existing().user_id == request.auth.uid || isAdmin());
+      allow read: if isAdmin();
+      allow write: if false;
 
       match /likes/{uid} {
-        allow get: if isApprovedMember() && isValidId(memoryId) && isValidId(uid);
-        allow list: if isApprovedMember() && isValidId(memoryId);
-        allow create: if isApprovedMember() && isValidId(memoryId) && isOwner(uid) &&
-          incoming().keys().hasAll(['uid', 'created_at']) &&
-          incoming().keys().hasOnly(['uid', 'created_at']) &&
-          incoming().uid == uid;
-        allow update: if false;
-        allow delete: if isApprovedMember() && isValidId(memoryId) && (isOwner(uid) || isAdmin());
+        allow read: if isAdmin();
+        allow write: if false;
       }
     }
 
     match /schedule_items/{itemId} {
-      allow get: if isApprovedMember() && isValidId(itemId);
-      allow list: if isApprovedMember();
-      allow create, update: if isAdmin() && isValidId(itemId) &&
-        incoming().keys().hasAll(['time_label', 'title', 'location', 'description', 'sort_order', 'created_at']) &&
-        incoming().keys().hasOnly(['time_label', 'title', 'location', 'description', 'sort_order', 'created_at']) &&
-        incoming().time_label is string && incoming().time_label.size() >= 1 && incoming().time_label.size() <= 40 &&
-        incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 160 &&
-        incoming().location is string && incoming().location.size() <= 160 &&
-        incoming().description is string && incoming().description.size() <= 500 &&
-        incoming().sort_order is int;
-      allow delete: if isAdmin() && isValidId(itemId);
+      allow read: if isAdmin();
+      allow write: if false;
     }
 
     match /farewell_notes/{noteId} {
-      allow get: if isApprovedMember() && isValidId(noteId);
-      allow list: if isApprovedMember();
-      allow create: if isApprovedMember() && isValidId(noteId) && isValidFarewellCreate(incoming());
-      allow update: if false;
-      allow delete: if isApprovedMember() && isValidId(noteId) && (existing().author_id == request.auth.uid || isAdmin());
+      allow read: if isAdmin();
+      allow write: if false;
     }
 
     match /event_settings/{settingId} {
-      allow get: if isApprovedMember() && isValidId(settingId);
-      allow list: if isApprovedMember();
-      allow create, update: if isAdmin() && isValidId(settingId) &&
-        incoming().keys().hasAll(['title', 'eventDate', 'updated_at']) &&
-        incoming().keys().hasOnly(['title', 'eventDate', 'updated_at']) &&
-        incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 120 &&
-        incoming().eventDate is string && incoming().eventDate.size() >= 10 && incoming().eventDate.size() <= 64;
-      allow delete: if false;
+      allow read: if isAdmin();
+      allow write: if false;
     }
 
     match /reports/{reportId} {
@@ -753,8 +729,13 @@ service cloud.firestore {
         incoming().keys().hasAll(['actor_id', 'actor_name', 'actor_email', 'action', 'target_type', 'target_id', 'metadata', 'created_at']) &&
         incoming().keys().hasOnly(['actor_id', 'actor_name', 'actor_email', 'action', 'target_type', 'target_id', 'metadata', 'created_at']) &&
         incoming().actor_id == request.auth.uid &&
+        incoming().actor_name is string && incoming().actor_name.size() <= 120 &&
+        incoming().actor_email is string && incoming().actor_email.size() <= 160 &&
         incoming().action is string && incoming().action.size() >= 1 && incoming().action.size() <= 100 &&
-        incoming().target_type is string && incoming().target_type.size() >= 1 && incoming().target_type.size() <= 60;
+        incoming().target_type is string && incoming().target_type.size() >= 1 && incoming().target_type.size() <= 60 &&
+        incoming().target_id is string && incoming().target_id.size() <= 128 &&
+        incoming().metadata is string && incoming().metadata.size() <= 400 &&
+        incoming().created_at is string && incoming().created_at.size() <= 64;
       allow update, delete: if false;
     }
 

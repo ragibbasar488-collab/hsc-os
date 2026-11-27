@@ -1,58 +1,81 @@
 import { initializeApp } from 'firebase/app';
 import {
+  GoogleAuthProvider,
   browserLocalPersistence,
   browserSessionPersistence,
   getAuth,
-  GoogleAuthProvider,
   indexedDBLocalPersistence,
   setPersistence,
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const firebaseAuth = getAuth(app);
+export const auth = firebaseAuth;
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-export const REMEMBER_ME_STORAGE_KEY = 'ragverse27_remember_me';
+export const REMEMBER_ME_STORAGE_KEY = 'hsc_ultimate_remember_me';
+const LEGACY_REMEMBER_ME_KEY = 'ragverse27_remember_me';
 
-export function getStoredRememberMe(): boolean {
+export function getRememberMePreference(): boolean {
+  if (typeof window === 'undefined') return true;
   try {
-    const val = window.localStorage.getItem(REMEMBER_ME_STORAGE_KEY);
-    return val === null ? true : val === 'true';
+    const saved =
+      window.localStorage.getItem(REMEMBER_ME_STORAGE_KEY) ??
+      window.localStorage.getItem(LEGACY_REMEMBER_ME_KEY);
+    return saved === null ? true : saved === 'true';
   } catch {
     return true;
   }
 }
 
-export async function setAuthPersistence(rememberMe: boolean): Promise<void> {
-  try {
-    window.localStorage.setItem(REMEMBER_ME_STORAGE_KEY, String(rememberMe));
-  } catch {
-    // ignore storage restriction
-  }
+export const getStoredRememberMe = getRememberMePreference;
 
-  if (!rememberMe) {
-    await setPersistence(firebaseAuth, browserSessionPersistence).catch((err) => {
-      console.warn('Could not apply session persistence:', err);
-    });
-    return;
-  }
-
+export function setRememberMePreference(remember: boolean): void {
+  if (typeof window === 'undefined') return;
   try {
-    await setPersistence(firebaseAuth, indexedDBLocalPersistence);
+    window.localStorage.setItem(REMEMBER_ME_STORAGE_KEY, remember ? 'true' : 'false');
   } catch {
-    await setPersistence(firebaseAuth, browserLocalPersistence).catch((err) => {
-      console.warn('Could not apply local persistence fallback:', err);
-    });
+    // ignore storage quota / privacy mode failures
   }
 }
 
-// Apply IndexedDB "remember me" persistence by default on SDK startup
-export const persistenceReady: Promise<void> = setAuthPersistence(getStoredRememberMe());
+/**
+ * Configures Firebase Auth persistence using indexedDBLocalPersistence when "Remember Me"
+ * is enabled (with browserLocalPersistence fallback), or browserSessionPersistence otherwise.
+ */
+export async function applyAuthPersistence(remember: boolean): Promise<void> {
+  setRememberMePreference(remember);
+  try {
+    if (remember) {
+      await setPersistence(firebaseAuth, indexedDBLocalPersistence);
+    } else {
+      await setPersistence(firebaseAuth, browserSessionPersistence);
+    }
+  } catch {
+    try {
+      await setPersistence(
+        firebaseAuth,
+        remember ? browserLocalPersistence : browserSessionPersistence
+      );
+    } catch {
+      // Ignore fallback error if browser strictly blocks storage
+    }
+  }
+}
+
+export const setAuthPersistence = applyAuthPersistence;
+export const persistenceReady: Promise<void> = applyAuthPersistence(getRememberMePreference());
+
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const firestoreDb = db;
+export const firebaseStorage = getStorage(app);
+
+export const PERMANENT_ADMIN_EMAIL = 'ragibbasar488@gmail.com';
 
 export enum OperationType {
   CREATE = 'create',
@@ -68,17 +91,15 @@ export interface FirestoreErrorInfo {
   operationType: OperationType;
   path: string | null;
   authInfo: {
-    userId: string | undefined;
-    email: string | null | undefined;
-    emailVerified: boolean | undefined;
-    isAnonymous: boolean | undefined;
-    tenantId: string | null | undefined;
-    providerInfo: Array<{
-      providerId: string;
-      displayName: string | null;
-      email: string | null;
-      photoUrl: string | null;
-    }>;
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
   };
 }
 
@@ -87,36 +108,36 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
-  const user = firebaseAuth.currentUser;
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: user?.uid,
-      email: user?.email,
-      emailVerified: user?.emailVerified,
-      isAnonymous: user?.isAnonymous,
-      tenantId: user?.tenantId,
+      userId: firebaseAuth.currentUser?.uid,
+      email: firebaseAuth.currentUser?.email,
+      emailVerified: firebaseAuth.currentUser?.emailVerified,
+      isAnonymous: firebaseAuth.currentUser?.isAnonymous,
+      tenantId: firebaseAuth.currentUser?.tenantId,
       providerInfo:
-        user?.providerData.map((provider) => ({
+        firebaseAuth.currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
-          displayName: provider.displayName,
           email: provider.email,
-          photoUrl: provider.photoURL,
         })) || [],
     },
     operationType,
     path,
   };
-  console.error('Firestore Error:', JSON.stringify(errInfo));
-  throw new Error(errInfo.error || 'Firestore operation failed');
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(error instanceof Error ? error.message : JSON.stringify(errInfo));
 }
 
 export async function testConnection(): Promise<void> {
+  if (typeof window === 'undefined') return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration. Firestore client is offline.');
+      console.error('Please check your Firebase configuration.');
     }
   }
 }
+
+void testConnection();

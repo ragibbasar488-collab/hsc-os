@@ -1,13 +1,13 @@
 import {
-  Camera,
+  Atom,
+  BookOpen,
+  Compass,
   Crown,
   Flame,
   GraduationCap,
-  Mic,
-  Music,
+  Lightbulb,
   Play,
   RotateCcw,
-  Shirt,
   Sparkles,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
@@ -30,14 +30,14 @@ interface MemoryFlipGameProps {
 }
 
 const PAIR_DEFS = [
-  { label: 'Jersey', Icon: Shirt },
-  { label: 'Camera', Icon: Camera },
-  { label: 'Stage', Icon: Music },
-  { label: 'Mic', Icon: Mic },
-  { label: 'Batch 27', Icon: GraduationCap },
-  { label: 'Crown', Icon: Crown },
-  { label: 'Splash', Icon: Sparkles },
-  { label: 'Bonfire', Icon: Flame },
+  { label: 'Notes', Icon: BookOpen },
+  { label: 'Science', Icon: Atom },
+  { label: 'Ideas', Icon: Lightbulb },
+  { label: 'Compass', Icon: Compass },
+  { label: 'HSC', Icon: GraduationCap },
+  { label: 'Rank #1', Icon: Crown },
+  { label: 'Focus', Icon: Sparkles },
+  { label: 'Streak', Icon: Flame },
 ];
 
 function createDeck(): MemoryCard[] {
@@ -193,7 +193,7 @@ export function MemoryFlipGame({ muted, personalBest, onFinishScore }: MemoryFli
                     <span className="text-[10px] font-medium truncate max-w-full">{card.label}</span>
                   </>
                 ) : (
-                  <span className="font-display font-bold text-sm text-zinc-400 dark:text-zinc-600">27</span>
+                  <span className="font-display font-bold text-xs text-zinc-400 dark:text-zinc-600">HSC</span>
                 )}
               </button>
             );
@@ -203,12 +203,12 @@ export function MemoryFlipGame({ muted, personalBest, onFinishScore }: MemoryFli
         {gameState !== 'PLAYING' && (
           <div className="absolute inset-0 rounded-2xl bg-zinc-950/85 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center text-white space-y-4">
             <h3 className="font-display text-2xl font-bold tracking-tight">
-              {gameState === 'TITLE_MENU' ? 'Batch Memory Flip' : 'All 8 Pairs Matched'}
+              {gameState === 'TITLE_MENU' ? 'Memory Match' : 'All 8 Pairs Matched'}
             </h3>
             <p className="text-xs text-zinc-300 max-w-xs leading-relaxed">
               {gameState === 'GAME_OVER'
                 ? `Scored ${lastPoints} pts in ${moves} moves and ${elapsedSec}s.`
-                : 'Flip cards two at a time to match all 8 Rag Day icons in as few moves and seconds as possible.'}
+                : 'Flip cards two at a time to match all 8 study icons in as few moves and seconds as possible.'}
             </p>
             <button
               type="button"

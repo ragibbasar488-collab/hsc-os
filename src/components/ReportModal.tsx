@@ -5,7 +5,7 @@ import type { User } from '../types';
 
 interface ReportModalProps {
   currentUser: User;
-  targetType: 'post' | 'comment' | 'message' | 'memory' | 'farewell';
+  targetType: 'post' | 'comment' | 'message';
   targetId: string;
   targetParentId?: string;
   targetPreview?: string;
@@ -17,7 +17,7 @@ const REASONS = [
   'Harassment or bullying',
   'Spam or unwanted promotion',
   'Inappropriate or offensive media',
-  'Impersonation or non-batch member',
+  'Impersonation or fake academic profile',
   'Other rule violation',
 ];
 
@@ -103,7 +103,7 @@ export function ReportModal({
               rows={3}
               value={details}
               onChange={(e) => setDetails(e.target.value)}
-              placeholder="Help Batch 27 Admins review this report..."
+              placeholder="Help Platform Admins review this report..."
               className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-3 py-2 text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:border-violet-500 focus:outline-none"
             />
           </div>

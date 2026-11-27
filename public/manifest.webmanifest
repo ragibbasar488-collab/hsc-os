@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "RagVerse-27 — HSC Batch 27",
-  "short_name": "RagVerse27",
-  "description": "Official private social network for HSC Batch 27 Rag Day — live threads, chats, voice notes, polls, memories, and alerts.",
+  "name": "HSC Ultimate OS — Bangladesh HSC",
+  "short_name": "HSC Ultimate",
+  "description": "Academic workspace for Bangladesh HSC students — study community, resources, chat and file sharing.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

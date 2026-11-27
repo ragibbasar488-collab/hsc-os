@@ -13,10 +13,19 @@ import {
   Upload,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { BATCH_SECTIONS, TSHIRT_SIZES } from '../lib/api';
-import { firebaseAuth, getStoredRememberMe, googleProvider, setAuthPersistence } from '../lib/firebase';
+import { BATCH_SECTIONS, isOfficialAcademicGroup, normalizeAcademicGroup } from '../lib/api';
+import {
+  firebaseAuth,
+  getStoredRememberMe,
+  googleProvider,
+  setAuthPersistence,
+} from '../lib/firebase';
 import { uploadCloudMedia } from '../lib/media';
-import { redeemInviteCodeForPendingUser, saveProfileData, syncAuthenticatedUser } from '../lib/store';
+import {
+  redeemInviteCodeForPendingUser,
+  saveProfileData,
+  syncAuthenticatedUser,
+} from '../lib/store';
 import type { User } from '../types';
 import { Avatar } from './Avatar';
 
@@ -42,16 +51,13 @@ export function AuthGate({
   const [inviteCode, setInviteCode] = useState('');
   const [pendingInviteCode, setPendingInviteCode] = useState('');
 
-  // Profile setup state (never silently defaults section or T-shirt size)
   const [setupName, setSetupName] = useState(currentUser?.full_name || '');
   const [setupNickname, setSetupNickname] = useState(currentUser?.nickname || '');
-  const [setupSection, setSetupSection] = useState(
-    currentUser?.section && BATCH_SECTIONS.includes(currentUser.section) ? currentUser.section : ''
-  );
+  const [setupSection, setSetupSection] = useState(() => {
+    const norm = normalizeAcademicGroup(currentUser?.section);
+    return isOfficialAcademicGroup(norm) ? norm : '';
+  });
   const [setupBio, setSetupBio] = useState(currentUser?.bio || '');
-  const [setupTshirt, setSetupTshirt] = useState(
-    currentUser?.tshirt_size && TSHIRT_SIZES.includes(currentUser.tshirt_size) ? currentUser.tshirt_size : ''
-  );
   const [setupAvatar, setSetupAvatar] = useState(currentUser?.avatar_url || '');
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
 
@@ -65,19 +71,12 @@ export function AuthGate({
     if (!currentUser) return;
     setSetupName((prev) => prev || currentUser.full_name || '');
     setSetupNickname((prev) => prev || currentUser.nickname || '');
-    setSetupSection(
-      currentUser.section && BATCH_SECTIONS.includes(currentUser.section) ? currentUser.section : ''
-    );
+    const norm = normalizeAcademicGroup(currentUser.section);
+    setSetupSection(isOfficialAcademicGroup(norm) ? norm : '');
     setSetupBio((prev) => prev || currentUser.bio || '');
-    setSetupTshirt(
-      currentUser.tshirt_size && TSHIRT_SIZES.includes(currentUser.tshirt_size)
-        ? currentUser.tshirt_size
-        : ''
-    );
     setSetupAvatar((prev) => prev || currentUser.avatar_url || '');
-  }, [currentUser?.id, currentUser?.section, currentUser?.tshirt_size]);
+  }, [currentUser?.id, currentUser?.section, currentUser?.full_name, currentUser?.nickname, currentUser?.bio, currentUser?.avatar_url]);
 
-  // Suspended / Banned / Rejected screen
   if (
     currentUser &&
     (currentUser.status === 'suspended' ||
@@ -92,11 +91,11 @@ export function AuthGate({
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
               <img
-                src="/src/assets/images/brand_emblem_1795273030826.jpg"
-                alt="RAGVERSE 27"
+                src="/hsc-logo.svg"
+                alt="HSC ULTIMATE OS"
                 className="h-10 w-10 rounded-xl object-cover border border-zinc-200 dark:border-zinc-800"
               />
-              <span className="font-display font-bold text-lg tracking-tight">RAGVERSE 27</span>
+              <span className="font-display font-bold text-lg tracking-tight">HSC ULTIMATE OS</span>
             </div>
             <button
               type="button"
@@ -120,7 +119,7 @@ export function AuthGate({
           </div>
 
           <p className="text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
-            Access for <span className="font-medium text-zinc-900 dark:text-zinc-200">{currentUser.email}</span> is currently restricted by Batch 27 moderation.
+            Access for <span className="font-medium text-zinc-900 dark:text-zinc-200">{currentUser.email}</span> is currently restricted by platform moderation.
             {currentUser.status_reason ? ` Reason: ${currentUser.status_reason}` : ''}
           </p>
 
@@ -137,7 +136,6 @@ export function AuthGate({
     );
   }
 
-  // Pending approval screen
   if (currentUser && currentUser.status === 'pending') {
     const handleRedeemPendingInvite = async (e: React.FormEvent) => {
       e.preventDefault();
@@ -160,11 +158,11 @@ export function AuthGate({
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
               <img
-                src="/src/assets/images/brand_emblem_1795273030826.jpg"
-                alt="RAGVERSE 27"
+                src="/hsc-logo.svg"
+                alt="HSC ULTIMATE OS"
                 className="h-10 w-10 rounded-xl object-cover border border-zinc-200 dark:border-zinc-800"
               />
-              <span className="font-display font-bold text-lg tracking-tight">RAGVERSE 27</span>
+              <span className="font-display font-bold text-lg tracking-tight">HSC ULTIMATE OS</span>
             </div>
             <button
               type="button"
@@ -179,12 +177,12 @@ export function AuthGate({
           <div className="flex items-center gap-3 text-violet-600 dark:text-violet-400">
             <Clock className="h-5 w-5" />
             <h1 className="font-display text-xl font-bold text-zinc-950 dark:text-zinc-50">
-              Awaiting Batch Admin Approval
+              Awaiting Platform Admin Approval
             </h1>
           </div>
 
           <p className="text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed">
-            Your Google account <span className="font-medium text-zinc-900 dark:text-zinc-200">{currentUser.email}</span> is in the HSC Batch 27 verification queue. Once a Batch Admin approves your account—or if you enter an invite code below—you can enter immediately.
+            Your Google account <span className="font-medium text-zinc-900 dark:text-zinc-200">{currentUser.email}</span> is in the Bangladesh HSC verification queue. Once a Platform Admin approves your account—or if you enter an invite code below—you can enter immediately.
           </p>
 
           <form onSubmit={handleRedeemPendingInvite} className="space-y-2.5">
@@ -193,7 +191,7 @@ export function AuthGate({
                 type="text"
                 value={pendingInviteCode}
                 onChange={(e) => setPendingInviteCode(e.target.value.toUpperCase())}
-                placeholder="Have an invite code? (e.g. BATCH27-RAG)"
+                placeholder="Have an invite code? (e.g. HSC2027JOIN)"
                 className="flex-1 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3.5 py-2 text-xs font-mono uppercase focus:border-violet-500 focus:outline-none"
               />
               <button
@@ -229,13 +227,10 @@ export function AuthGate({
     );
   }
 
-  // Mandatory Profile Setup after registration (or if section / T-shirt size missing)
   const needsProfileCompletion = Boolean(
     currentUser &&
       currentUser.status === 'approved' &&
-      (currentUser.profile_completed === 0 ||
-        !BATCH_SECTIONS.includes(currentUser.section) ||
-        !TSHIRT_SIZES.includes(currentUser.tshirt_size))
+      (currentUser.profile_completed === 0 || !isOfficialAcademicGroup(currentUser.section))
   );
 
   if (currentUser && needsProfileCompletion) {
@@ -256,12 +251,8 @@ export function AuthGate({
 
     const handleCompleteProfile = async (e: React.FormEvent) => {
       e.preventDefault();
-      if (!BATCH_SECTIONS.includes(setupSection)) {
-        setError('Please select your Batch 27 Group / Section to continue.');
-        return;
-      }
-      if (!TSHIRT_SIZES.includes(setupTshirt)) {
-        setError('Please select your Rag Day T-Shirt Size to continue.');
+      if (!isOfficialAcademicGroup(setupSection)) {
+        setError('Please select your HSC academic group (Science, Arts / Humanities, or Commerce / Business Studies).');
         return;
       }
       setLoading(true);
@@ -272,7 +263,6 @@ export function AuthGate({
           nickname: setupNickname,
           section: setupSection,
           bio: setupBio,
-          tshirtSize: setupTshirt,
           avatarUrl: setupAvatar || currentUser.avatar_url,
         });
         onAuthenticated(updated);
@@ -288,9 +278,9 @@ export function AuthGate({
         <div className="w-full max-w-lg rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 p-6 sm:p-8">
           <div className="flex items-center justify-between mb-6">
             <div>
-              <h1 className="font-display text-2xl font-bold tracking-tight">Complete Your Batch 27 Profile</h1>
+              <h1 className="font-display text-2xl font-bold tracking-tight">Complete Your Student Profile</h1>
               <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-1">
-                Set up how classmates recognize you on the feed and Rag Day gallery.
+                Choose your HSC group to join the nationwide student community.
               </p>
             </div>
             <button
@@ -304,7 +294,11 @@ export function AuthGate({
 
           <form onSubmit={handleCompleteProfile} className="space-y-4">
             <div className="flex items-center gap-4">
-              <Avatar name={setupName || currentUser.full_name} src={setupAvatar || currentUser.avatar_url} size="xl" />
+              <Avatar
+                name={setupName || currentUser.full_name}
+                src={setupAvatar || currentUser.avatar_url}
+                size="xl"
+              />
               <div>
                 <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-4 py-2 text-xs font-medium hover:border-violet-500 transition-colors">
                   <Upload className="h-3.5 w-3.5 text-violet-500" />
@@ -316,13 +310,17 @@ export function AuthGate({
                     className="sr-only"
                   />
                 </label>
-                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1.5">Stored permanently in Batch 27 cloud.</p>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1.5">
+                  Your student profile is saved securely.
+                </p>
               </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">Full Name</label>
+                <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                  Full Name <span className="text-red-500">*</span>
+                </label>
                 <input
                   type="text"
                   required
@@ -337,63 +335,43 @@ export function AuthGate({
                   type="text"
                   value={setupNickname}
                   onChange={(e) => setSetupNickname(e.target.value)}
-                  placeholder="Optional batch nickname"
+                  placeholder="Optional display name"
                   className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3.5 py-2.5 text-sm focus:border-violet-500 focus:outline-none"
                 />
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
-                  Group / Section <span className="text-red-500">*</span>
-                </label>
-                <select
-                  required
-                  value={setupSection}
-                  onChange={(e) => setSetupSection(e.target.value)}
-                  className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3.5 py-2.5 text-sm focus:border-violet-500 focus:outline-none"
-                >
-                  <option value="" disabled>
-                    Select your Section
+            <div>
+              <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                HSC Academic Group <span className="text-red-500">*</span>
+              </label>
+              <select
+                required
+                value={setupSection}
+                onChange={(e) => setSetupSection(e.target.value)}
+                className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3.5 py-2.5 text-sm focus:border-violet-500 focus:outline-none"
+              >
+                <option value="" disabled>
+                  Select Science, Arts / Humanities, or Commerce / Business Studies
+                </option>
+                {BATCH_SECTIONS.map((sec) => (
+                  <option key={sec} value={sec}>
+                    {sec}
                   </option>
-                  {BATCH_SECTIONS.map((sec) => (
-                    <option key={sec} value={sec}>
-                      {sec}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
-                  Rag Day T-Shirt Size <span className="text-red-500">*</span>
-                </label>
-                <select
-                  required
-                  value={setupTshirt}
-                  onChange={(e) => setSetupTshirt(e.target.value)}
-                  className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3.5 py-2.5 text-sm focus:border-violet-500 focus:outline-none"
-                >
-                  <option value="" disabled>
-                    Select T-Shirt Size
-                  </option>
-                  {TSHIRT_SIZES.map((sz) => (
-                    <option key={sz} value={sz}>
-                      {sz}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                ))}
+              </select>
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">Short Biography</label>
+              <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                Short Biography
+              </label>
               <textarea
                 rows={3}
                 maxLength={240}
                 value={setupBio}
                 onChange={(e) => setSetupBio(e.target.value)}
-                placeholder="Favorite campus memory, squad quote, or farewell line..."
+                placeholder="Your board, college, academic goals, or favorite subjects..."
                 className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3.5 py-2.5 text-sm focus:border-violet-500 focus:outline-none"
               />
             </div>
@@ -405,7 +383,7 @@ export function AuthGate({
               disabled={loading || uploadingAvatar}
               className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-violet-600 px-5 py-3 text-sm font-semibold text-white hover:bg-violet-500 disabled:opacity-50 transition-colors"
             >
-              <span>{loading ? 'Saving Profile...' : 'Enter RAGVERSE 27'}</span>
+              <span>{loading ? 'Saving Profile...' : 'Enter HSC ULTIMATE OS'}</span>
               <ArrowRight className="h-4 w-4" />
             </button>
           </form>
@@ -442,24 +420,23 @@ export function AuthGate({
 
   return (
     <div className="min-h-screen bg-white dark:bg-zinc-950 text-zinc-950 dark:text-zinc-50 grid grid-cols-1 lg:grid-cols-12">
-      {/* Left Brand Showcase */}
       <div className="relative lg:col-span-6 flex flex-col justify-between p-6 sm:p-10 lg:p-14 border-b lg:border-b-0 lg:border-r border-zinc-200 dark:border-zinc-800 bg-zinc-950 text-white overflow-hidden">
         <img
-          src="/src/assets/images/ragday_banner_1795273031479.jpg"
-          alt="HSC Batch 27 Rag Day celebration"
-          className="absolute inset-0 h-full w-full object-cover opacity-35"
+          src="/hsc-students-study.png"
+          alt="Students studying together in a library"
+          className="absolute inset-0 h-full w-full object-cover opacity-65"
         />
-        <div className="absolute inset-0 bg-gradient-to-t from-zinc-950 via-zinc-950/75 to-zinc-950/60" />
+        <div className="absolute inset-0 bg-gradient-to-r from-slate-950/95 via-slate-950/75 to-indigo-950/55" />
 
         <div className="relative z-10 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <img
-              src="/src/assets/images/brand_emblem_1795273030826.jpg"
-              alt="RAGVERSE 27 Crest"
+              src="/hsc-logo.svg"
+              alt="HSC ULTIMATE OS Crest"
               className="h-10 w-10 rounded-xl object-cover border border-white/15"
             />
             <span className="font-display text-lg font-bold tracking-tight whitespace-nowrap">
-              RAGVERSE 27
+              HSC ULTIMATE OS
             </span>
           </div>
           <button
@@ -474,29 +451,27 @@ export function AuthGate({
 
         <div className="relative z-10 my-10 lg:my-0 max-w-xl">
           <p className="text-xs font-medium tracking-wide text-violet-300 mb-3">
-            HSC Batch 27 · Private Student Network
+            Bangladesh HSC · Science, Arts / Humanities &amp; Commerce
           </p>
           <h1 className="font-display text-3xl sm:text-4xl lg:text-5xl font-bold tracking-tight text-balance leading-[1.1] mb-4">
-            One private space for every Batch 27 Rag Day moment.
+            One digital workspace for every HSC student.
           </h1>
           <p className="text-sm sm:text-base text-zinc-300 leading-relaxed max-w-lg">
-            Share threads and voice notes, coordinate in real-time batch &amp; direct chats, vote on Rag Day polls, follow pinned committee announcements, and build our permanent shared photo archive.
+            Study together across all groups, share notes and PDFs up to 15 MB, discuss difficult topics, and organize your HSC board preparation.
           </p>
         </div>
 
         <div className="relative z-10 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-zinc-400">
-          <span>Google Verified Accounts</span>
+          <span>Google Sign-In</span>
           <span aria-hidden="true">·</span>
-          <span>Permanent Cloud History</span>
+          <span>All 3 HSC Groups</span>
           <span aria-hidden="true">·</span>
-          <span>Live Batch &amp; Private DMs</span>
+          <span>Live Group &amp; Private Chat</span>
         </div>
       </div>
 
-      {/* Right Auth Panel */}
       <div className="lg:col-span-6 flex items-center justify-center p-6 sm:p-10 lg:p-14">
         <div className="w-full max-w-md space-y-6">
-          {/* Segmented Auth Mode Switch */}
           <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
             <button
               type="button"
@@ -526,18 +501,18 @@ export function AuthGate({
                   : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
               }`}
             >
-              Join Batch 27
+              Join HSC Ultimate OS
             </button>
           </div>
 
           <div>
             <h2 className="font-display text-2xl font-bold tracking-tight">
-              {mode === 'login' ? 'Welcome back, Batch 27' : 'Join HSC Batch 27'}
+              {mode === 'login' ? 'Welcome back' : 'Join Bangladesh HSC'}
             </h2>
             <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-1">
               {mode === 'login'
-                ? 'Sign in with Google to access your permanent Batch 27 account, messages, and memories.'
-                : 'Enter a Batch 27 invitation code for instant admission or request Batch Admin approval.'}
+                ? 'Sign in with Google to access your student account, messages, and study resources.'
+                : 'Enter an invitation code for instant admission or request Platform Admin approval.'}
             </p>
           </div>
 
@@ -575,20 +550,19 @@ export function AuthGate({
                     type="text"
                     value={inviteCode}
                     onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
-                    placeholder="Enter Batch 27 Invite Code (e.g. BATCH27-RAG)"
+                    placeholder="Enter invitation code (e.g. HSC2027JOIN)"
                     className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 pl-10 pr-3.5 py-2.5 text-sm font-mono uppercase focus:border-violet-500 focus:outline-none"
                   />
                 </div>
               ) : (
                 <p className="text-xs text-zinc-500 dark:text-zinc-400 flex items-start gap-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 p-3">
                   <CheckCircle2 className="h-4 w-4 text-violet-500 shrink-0 mt-0.5" />
-                  <span>Your Google account will be placed in the Batch Admin approval queue after signing in.</span>
+                  <span>Your Google account will be placed in the Platform Admin approval queue after signing in.</span>
                 </p>
               )}
             </div>
           )}
 
-          {/* Remember Me Session Strategy */}
           <label className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60 px-3.5 py-2.5 cursor-pointer select-none">
             <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
               Remember me on this browser
@@ -605,7 +579,6 @@ export function AuthGate({
             />
           </label>
 
-          {/* Google OAuth Button */}
           <button
             type="button"
             disabled={googleLoading || loading}
@@ -653,7 +626,7 @@ export function AuthGate({
           <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 p-3.5 flex items-start gap-2.5 text-xs text-zinc-600 dark:text-zinc-400">
             <ShieldCheck className="h-4 w-4 text-violet-500 shrink-0 mt-0.5" />
             <p>
-              All accounts, photos, voice notes, and chat histories are saved permanently in cloud storage so nothing is ever lost between sessions.
+              Your student profile, feed posts, and chats stay saved securely in Firebase cloud storage across sessions.
             </p>
           </div>
         </div>

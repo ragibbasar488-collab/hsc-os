@@ -112,9 +112,9 @@ export function PollsView({ currentUser }: PollsViewProps) {
     <div className="p-4 sm:p-6 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="font-display text-xl font-bold tracking-tight">Batch 27 Polls</h2>
+          <h2 className="font-display text-xl font-bold tracking-tight">Student Polls</h2>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-            Live voting with strict one-vote-per-student verification and admin deadlines.
+            Community voting with strict one-vote-per-student verification and admin deadlines.
           </p>
         </div>
 
@@ -142,7 +142,7 @@ export function PollsView({ currentUser }: PollsViewProps) {
               required
               value={question}
               onChange={(e) => setQuestion(e.target.value)}
-              placeholder="e.g. Which color theme for Rag Day stage backdrop?"
+              placeholder="e.g. Which subject revision session should we prioritize this week?"
               className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3.5 py-2 text-sm focus:border-violet-500 focus:outline-none"
             />
           </div>
@@ -226,12 +226,12 @@ export function PollsView({ currentUser }: PollsViewProps) {
       {error && <p className="text-xs text-red-600 dark:text-red-400">{error}</p>}
 
       {loading ? (
-        <p className="text-xs text-zinc-500 py-8 text-center">Loading batch polls...</p>
+        <p className="text-xs text-zinc-500 py-8 text-center">Loading community polls...</p>
       ) : polls.length === 0 ? (
         <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-10 text-center">
           <BarChart3 className="h-6 w-6 text-zinc-400 mx-auto mb-2" />
           <p className="text-sm font-medium">No active polls yet</p>
-          <p className="text-xs text-zinc-500 mt-1">Batch Admins can launch decision polls here.</p>
+          <p className="text-xs text-zinc-500 mt-1">Platform Admins can launch student polls here.</p>
         </div>
       ) : (
         <div className="space-y-5">

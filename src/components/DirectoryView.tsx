@@ -1,6 +1,6 @@
 import { MessageSquare, Search } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
-import { BATCH_SECTIONS } from '../lib/api';
+import { BATCH_SECTIONS, normalizeAcademicGroup } from '../lib/api';
 import { subscribeToApprovedStudents } from '../lib/store';
 import type { User } from '../types';
 import { Avatar } from './Avatar';
@@ -35,12 +35,13 @@ export function DirectoryView({
   const students = useMemo(() => {
     const q = query.trim().toLowerCase();
     return allStudents.filter((s) => {
-      if (section !== 'All' && s.section !== section) return false;
+      const normalized = normalizeAcademicGroup(s.section);
+      if (section !== 'All' && normalized !== section) return false;
       if (!q) return true;
       return (
         s.full_name.toLowerCase().includes(q) ||
         s.nickname.toLowerCase().includes(q) ||
-        s.section.toLowerCase().includes(q)
+        normalized.toLowerCase().includes(q)
       );
     });
   }, [allStudents, section, query]);
@@ -48,9 +49,9 @@ export function DirectoryView({
   return (
     <div className="p-4 sm:p-6 space-y-5">
       <div>
-        <h2 className="font-display text-xl font-bold tracking-tight">HSC Batch 27 Directory</h2>
+        <h2 className="font-display text-xl font-bold tracking-tight">Bangladesh HSC Student Directory</h2>
         <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-          Verified classmates across all sections. Tap any profile or start a private DM.
+          Verified students across Science, Arts / Humanities, and Commerce. Tap a profile or start a private DM.
         </p>
       </div>
 
@@ -60,7 +61,7 @@ export function DirectoryView({
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search by name, nickname, or section..."
+          placeholder="Search by name, nickname, or academic group..."
           className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 pl-10 pr-4 py-2.5 text-sm focus:border-violet-500 focus:outline-none"
         />
       </div>
@@ -83,13 +84,14 @@ export function DirectoryView({
       </div>
 
       {loading ? (
-        <p className="text-xs text-zinc-500 py-8 text-center">Loading batchmates...</p>
+        <p className="text-xs text-zinc-500 py-8 text-center">Loading students...</p>
       ) : students.length === 0 ? (
-        <p className="text-xs text-zinc-500 py-8 text-center">No classmates match this search.</p>
+        <p className="text-xs text-zinc-500 py-8 text-center">No students match this filter.</p>
       ) : (
         <div className="divide-y divide-zinc-200 dark:divide-zinc-800 border-y border-zinc-200 dark:border-zinc-800">
           {students.map((s) => {
             const isOnline = onlineUserIds.includes(s.id);
+            const displayGroup = normalizeAcademicGroup(s.section) || 'HSC Student';
             return (
               <div key={s.id} className="py-3.5 flex items-center justify-between gap-3">
                 <button
@@ -104,7 +106,7 @@ export function DirectoryView({
                     </p>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
                       {s.nickname ? `@${s.nickname} · ` : ''}
-                      {s.section || 'Batch 27'}
+                      {displayGroup}
                       {s.role === 'admin' ? ' · Admin' : ''}
                     </p>
                   </div>

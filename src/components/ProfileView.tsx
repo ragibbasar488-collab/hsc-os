@@ -1,6 +1,6 @@
-import { Edit3, MessageSquare, Shirt, Upload, X } from 'lucide-react';
+import { Edit3, MessageSquare, Upload, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { BATCH_SECTIONS, TSHIRT_SIZES } from '../lib/api';
+import { BATCH_SECTIONS, isOfficialAcademicGroup, normalizeAcademicGroup } from '../lib/api';
 import { uploadCloudMedia } from '../lib/media';
 import { fetchStudentProfile, saveProfileData, subscribeToFeedPosts } from '../lib/store';
 import type { Post, User } from '../types';
@@ -29,12 +29,10 @@ export function ProfileView({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  // Edit profile modal
   const [editing, setEditing] = useState(false);
   const [fullName, setFullName] = useState('');
   const [nickname, setNickname] = useState('');
   const [section, setSection] = useState('');
-  const [tshirtSize, setTshirtSize] = useState('');
   const [bio, setBio] = useState('');
   const [avatarUrl, setAvatarUrl] = useState('');
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
@@ -67,8 +65,8 @@ export function ProfileView({
     if (!src) return;
     setFullName(src.full_name);
     setNickname(src.nickname);
-    setSection(BATCH_SECTIONS.includes(src.section) ? src.section : '');
-    setTshirtSize(TSHIRT_SIZES.includes(src.tshirt_size) ? src.tshirt_size : '');
+    const norm = normalizeAcademicGroup(src.section);
+    setSection(isOfficialAcademicGroup(norm) ? norm : '');
     setBio(src.bio);
     setAvatarUrl(src.avatar_url);
     setEditError('');
@@ -79,6 +77,7 @@ export function ProfileView({
     const file = e.target.files?.[0];
     if (!file) return;
     setUploadingAvatar(true);
+    setEditError('');
     try {
       const res = await uploadCloudMedia(file, 'image');
       setAvatarUrl(res.url);
@@ -86,17 +85,14 @@ export function ProfileView({
       setEditError(err instanceof Error ? err.message : 'Avatar upload failed.');
     } finally {
       setUploadingAvatar(false);
+      e.target.value = '';
     }
   };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!BATCH_SECTIONS.includes(section)) {
-      setEditError('Please select your Batch 27 Section.');
-      return;
-    }
-    if (!TSHIRT_SIZES.includes(tshirtSize)) {
-      setEditError('Please select your Rag Day T-Shirt Size.');
+    if (!isOfficialAcademicGroup(section)) {
+      setEditError('Please select your HSC academic group.');
       return;
     }
     setSaving(true);
@@ -106,7 +102,6 @@ export function ProfileView({
         fullName,
         nickname,
         section,
-        tshirtSize,
         bio,
         avatarUrl,
       });
@@ -133,10 +128,10 @@ export function ProfileView({
   }
 
   const isOnline = onlineUserIds.includes(student.id);
+  const displayGroup = normalizeAcademicGroup(student.section) || 'HSC Student';
 
   return (
     <div>
-      {/* Profile Card Header */}
       <div className="p-6 border-b border-zinc-200 dark:border-zinc-800">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex items-center gap-4">
@@ -152,20 +147,11 @@ export function ProfileView({
                     <span aria-hidden="true">·</span>
                   </>
                 )}
-                <span>{student.section || 'Batch 27'}</span>
+                <span>{displayGroup}</span>
                 {student.role === 'admin' && (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span className="text-violet-600 dark:text-violet-400 font-semibold">Batch Admin</span>
-                  </>
-                )}
-                {student.tshirt_size && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="inline-flex items-center gap-1">
-                      <Shirt className="h-3.5 w-3.5" />
-                      Size {student.tshirt_size}
-                    </span>
+                    <span className="text-violet-600 dark:text-violet-400 font-semibold">Platform Admin</span>
                   </>
                 )}
               </div>
@@ -203,26 +189,22 @@ export function ProfileView({
 
         <div className="mt-4 flex items-center gap-4 text-xs text-zinc-500 dark:text-zinc-400">
           <span>
-            <strong className="font-mono tabular-nums text-zinc-900 dark:text-zinc-100">{posts.length}</strong>{' '}
-            threads
+            <strong className="font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
+              {posts.length}
+            </strong>{' '}
+            {posts.length === 1 ? 'study post shared' : 'study posts shared'}
           </span>
           <span aria-hidden="true">·</span>
-          <span>
-            <strong className="font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
-              {student.memories_count ?? 0}
-            </strong>{' '}
-            memories contributed
-          </span>
+          <span>{isOnline ? 'Active now' : 'Offline'}</span>
         </div>
       </div>
 
-      {/* Personal Posts */}
       <div>
         <div className="px-6 py-3 border-b border-zinc-200 dark:border-zinc-800">
-          <h3 className="font-display text-sm font-bold">Personal Threads</h3>
+          <h3 className="font-display text-sm font-bold">Student Posts</h3>
         </div>
         {posts.length === 0 ? (
-          <p className="p-8 text-center text-xs text-zinc-500">No threads posted yet.</p>
+          <p className="p-8 text-center text-xs text-zinc-500">No study posts shared yet.</p>
         ) : (
           posts.map((post) => (
             <PostCard
@@ -248,7 +230,6 @@ export function ProfileView({
         )}
       </div>
 
-      {/* Edit Profile Modal */}
       {editing && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
           <div className="w-full max-w-lg rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-6 shadow-xl">
@@ -295,39 +276,25 @@ export function ProfileView({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-zinc-500 mb-1">
-                    Section <span className="text-red-500">*</span>
-                  </label>
-                  <select
-                    required
-                    value={section}
-                    onChange={(e) => setSection(e.target.value)}
-                    className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-3 py-2 text-sm focus:border-violet-500 focus:outline-none"
-                  >
-                    <option value="" disabled>Select Section</option>
-                    {BATCH_SECTIONS.map((s) => (
-                      <option key={s} value={s}>{s}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-zinc-500 mb-1">
-                    T-Shirt Size <span className="text-red-500">*</span>
-                  </label>
-                  <select
-                    required
-                    value={tshirtSize}
-                    onChange={(e) => setTshirtSize(e.target.value)}
-                    className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-3 py-2 text-sm focus:border-violet-500 focus:outline-none"
-                  >
-                    <option value="" disabled>Select Size</option>
-                    {TSHIRT_SIZES.map((sz) => (
-                      <option key={sz} value={sz}>{sz}</option>
-                    ))}
-                  </select>
-                </div>
+              <div>
+                <label className="block text-xs font-medium text-zinc-500 mb-1">
+                  HSC Academic Group <span className="text-red-500">*</span>
+                </label>
+                <select
+                  required
+                  value={section}
+                  onChange={(e) => setSection(e.target.value)}
+                  className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-3 py-2 text-sm focus:border-violet-500 focus:outline-none"
+                >
+                  <option value="" disabled>
+                    Select Academic Group
+                  </option>
+                  {BATCH_SECTIONS.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div>

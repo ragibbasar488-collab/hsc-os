@@ -17,20 +17,26 @@ import {
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { BATCH_SECTIONS, isUserOnline, PERMANENT_ADMIN_EMAIL, TSHIRT_SIZES } from './api';
+import {
+  BATCH_SECTIONS,
+  isOfficialAcademicGroup,
+  isUserOnline,
+  normalizeAcademicGroup,
+  PERMANENT_ADMIN_EMAIL,
+  sanitizeFilename,
+} from './api';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import { sendRemotePushAlert } from './pushClient';
 import type {
   AdminStats,
   AuditLogItem,
+  ChatAttachment,
   ChatMessage,
   ConversationPeer,
-  FarewellNote,
   GameId,
   GameScore,
+  GroupEnrollmentRow,
   InviteCode,
-  MemoryAlbum,
-  MemoryItem,
   ModerationBundle,
   Notice,
   NoticeCategory,
@@ -38,10 +44,7 @@ import type {
   PollOption,
   Post,
   PostComment,
-  RagDayEventConfig,
   ReportItem,
-  ScheduleItem,
-  TShirtSummaryRow,
   User,
   UserRole,
   UserStatus,
@@ -59,8 +62,22 @@ function clampString(value: string, maxLen: number): string {
   return (value || '').trim().slice(0, maxLen);
 }
 
+const VALID_NOTICE_CATEGORIES: readonly NoticeCategory[] = [
+  'Academic Update',
+  'Exam & Routine',
+  'Study Resources',
+  'General Notice',
+];
+
+function normalizeNoticeCategory(raw?: unknown): NoticeCategory {
+  const val = String(raw || '').trim();
+  if ((VALID_NOTICE_CATEGORIES as readonly string[]).includes(val)) {
+    return val as NoticeCategory;
+  }
+  return 'General Notice';
+}
+
 const postLikeCache = new Map<string, boolean>();
-const memoryLikeCache = new Map<string, boolean>();
 const pollVoteCache = new Map<string, string | null>();
 
 function mapProfileToUser(
@@ -72,9 +89,9 @@ function mapProfileToUser(
   return {
     id: uid,
     email: String(priv?.email || ''),
-    full_name: String(profile.full_name || 'Batch 27 Student'),
+    full_name: String(profile.full_name || 'HSC Student'),
     nickname: String(profile.nickname || ''),
-    section: String(profile.section || ''),
+    section: normalizeAcademicGroup(String(profile.section || '')),
     bio: String(profile.bio || ''),
     avatar_url: String(profile.avatar_url || ''),
     tshirt_size: String(profile.tshirt_size || ''),
@@ -113,93 +130,36 @@ async function writeAuditLog(
   }
 }
 
-async function seedInitialBatchDataIfNeeded(
+async function seedInitialPlatformDataIfNeeded(
   adminUid: string,
   adminName: string,
   adminAvatar: string
 ): Promise<void> {
   try {
-    const eventRef = doc(db, 'event_settings', 'rag_day');
-    const eventSnap = await getDoc(eventRef);
-    if (eventSnap.exists()) return;
+    const [welcomeSnap, inviteSnap] = await Promise.all([
+      getDoc(doc(db, 'notices', 'notice_welcome')),
+      getDoc(doc(db, 'invite_codes', 'HSC2027JOIN')),
+    ]);
+    if (welcomeSnap.exists() || inviteSnap.exists()) return;
 
     const ts = nowIso();
     const batch = writeBatch(db);
 
-    batch.set(eventRef, {
-      title: 'HSC Batch 27 Rag Day',
-      eventDate: '2026-12-18T09:00:00.000Z',
-      updated_at: ts,
-    });
-
-    batch.set(doc(db, 'invite_codes', 'BATCH27-RAG'), {
-      code: 'BATCH27-RAG',
-      label: 'HSC Batch 27 Official Invite',
-      max_uses: 500,
+    batch.set(doc(db, 'invite_codes', 'HSC2027JOIN'), {
+      code: 'HSC2027JOIN',
+      label: 'HSC Bangladesh General Invite',
+      max_uses: 1000,
       uses_count: 0,
       active: true,
       creator_name: clampString(adminName, 120),
       created_at: ts,
     });
 
-    const albums = [
-      { id: 'album_color_splash', title: 'Color Splash', description: 'Holi powder & campus celebration' },
-      { id: 'album_jersey_signing', title: 'Jersey Signing', description: 'T-shirt signatures & farewell quotes' },
-      { id: 'album_stage_night', title: 'Stage & Flashmob', description: 'Performances, DJ & group photos' },
-      { id: 'album_campus_candid', title: 'Campus Candids', description: 'Classrooms, corridors & squad memories' },
-    ];
-    for (const a of albums) {
-      batch.set(doc(db, 'memory_albums', a.id), {
-        title: a.title,
-        description: a.description,
-        cover_url: '/src/assets/images/ragday_banner_1795273031479.jpg',
-        photos_count: 0,
-        created_at: ts,
-      });
-    }
-
-    const schedule = [
-      {
-        id: 'sched_1',
-        time_label: '09:00 AM',
-        title: 'Batch 27 Assembly & T-Shirt Signing',
-        location: 'Main Campus Courtyard',
-        description: 'Pick up official Rag Day jerseys and sign farewell tees across Science, Commerce, and Arts.',
-        sort_order: 1,
-      },
-      {
-        id: 'sched_2',
-        time_label: '11:30 AM',
-        title: 'Color Splash & Group Photoshoot',
-        location: 'Central Ground',
-        description: 'Section-wise group portraits (ALPHA, BETA, GAMA, Commerce, Arts) followed by Color Splash.',
-        sort_order: 2,
-      },
-      {
-        id: 'sched_3',
-        time_label: '03:00 PM',
-        title: 'Flashmob & Farewell Concert',
-        location: 'Auditorium & Open Stage',
-        description: 'Batch 27 cultural performances, live music, and final Rag Day memories.',
-        sort_order: 3,
-      },
-    ];
-    for (const s of schedule) {
-      batch.set(doc(db, 'schedule_items', s.id), {
-        time_label: s.time_label,
-        title: s.title,
-        location: s.location,
-        description: s.description,
-        sort_order: s.sort_order,
-        created_at: ts,
-      });
-    }
-
     batch.set(doc(db, 'notices', 'notice_welcome'), {
       author_id: adminUid,
-      title: 'Welcome to RAGVERSE 27 — Official HSC Batch 27 Portal',
+      title: 'Welcome to HSC ULTIMATE OS — Bangladesh HSC Academic Platform',
       content:
-        'Share threads, upload voice notes and event photos, coordinate in batch and direct chats, and sign the Digital Farewell Wall. Use invite code BATCH27-RAG to invite verified classmates.',
+        'Connect across Science, Arts / Humanities, and Commerce / Business Studies. Share study notes, external links, PDFs and documents in chat, organize chapters in Academic Hub, and stay updated on board exam notices.',
       category: 'General Notice',
       pinned: true,
       image_url: '',
@@ -209,18 +169,18 @@ async function seedInitialBatchDataIfNeeded(
       updated_at: ts,
     });
 
-    const pollDeadline = new Date(Date.now() + 14 * 24 * 3600 * 1000).toISOString();
-    batch.set(doc(db, 'polls', 'poll_wristband'), {
+    const pollDeadline = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
+    batch.set(doc(db, 'polls', 'poll_study_format'), {
       created_by: adminUid,
       creator_name: clampString(adminName, 120),
-      question: 'Which accent color should we print on Batch 27 Rag Day wristbands?',
-      description: 'Official committee poll — 1 vote per student.',
+      question: 'Which weekly HSC study session format helps your board prep most?',
+      description: 'Community poll across Science, Arts / Humanities, and Commerce students — 1 vote per student.',
       deadline_at: pollDeadline,
       is_closed: false,
       options: [
-        { id: 'opt_violet', label: 'Electric Violet & Black', sort_order: 0, votes_count: 0 },
-        { id: 'opt_gold', label: 'Midnight Black & Gold', sort_order: 1, votes_count: 0 },
-        { id: 'opt_white', label: 'Pure White & Purple', sort_order: 2, votes_count: 0 },
+        { id: 'opt_cq_solve', label: 'Creative Question (CQ) Group Solving', sort_order: 0, votes_count: 0 },
+        { id: 'opt_mcq_drill', label: 'Timed MCQ Chapter Drills', sort_order: 1, votes_count: 0 },
+        { id: 'opt_pdf_share', label: 'Lecture PDF & Handnote Exchange', sort_order: 2, votes_count: 0 },
       ],
       total_votes: 0,
       created_at: ts,
@@ -228,7 +188,7 @@ async function seedInitialBatchDataIfNeeded(
 
     await batch.commit();
   } catch (err) {
-    console.warn('Initial seed check skipped or already exists:', err);
+    console.warn('Initial platform seed skipped:', err);
   }
 }
 
@@ -291,9 +251,9 @@ export async function syncAuthenticatedUser(
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `profiles/${uid}`);
       }
-      await seedInitialBatchDataIfNeeded(
+      await seedInitialPlatformDataIfNeeded(
         uid,
-        String(existingData.full_name || fbUser.displayName || 'Ragib Basar'),
+        String(existingData.full_name || fbUser.displayName || 'Founder Admin'),
         String(existingData.avatar_url || fbUser.photoURL || '')
       );
       return mapProfileToUser(
@@ -319,7 +279,7 @@ export async function syncAuthenticatedUser(
       handleFirestoreError(err, OperationType.GET, `invite_codes/${normalizedCode}`);
     }
     if (!invSnap.exists()) {
-      throw new Error('Invitation code not found. Leave the code blank to request Batch Admin approval.');
+      throw new Error('Invitation code not found. Leave the code blank to request Admin approval.');
     }
     const inv = invSnap.data();
     if (!inv.active || Number(inv.uses_count || 0) >= Number(inv.max_uses || 0)) {
@@ -329,7 +289,7 @@ export async function syncAuthenticatedUser(
     usedCode = normalizedCode;
   }
 
-  const displayName = clampString(fbUser.displayName || email.split('@')[0] || 'Batch 27 Student', 120);
+  const displayName = clampString(fbUser.displayName || email.split('@')[0] || 'HSC Student', 120);
   const photoUrl = clampString(fbUser.photoURL || '', 1024);
 
   const newProfile = {
@@ -339,7 +299,7 @@ export async function syncAuthenticatedUser(
     section: '',
     bio: '',
     avatar_url: photoUrl,
-    tshirt_size: '',
+    tshirt_size: 'N/A',
     role: isFounder ? 'admin' : 'student',
     status: initialStatus,
     is_permanent_admin: isFounder,
@@ -377,7 +337,7 @@ export async function syncAuthenticatedUser(
   }
 
   if (isFounder) {
-    await seedInitialBatchDataIfNeeded(uid, displayName, photoUrl);
+    await seedInitialPlatformDataIfNeeded(uid, displayName, photoUrl);
   }
 
   return mapProfileToUser(uid, newProfile, newPriv);
@@ -425,23 +385,25 @@ export async function saveProfileData(
     nickname: string;
     section: string;
     bio: string;
-    tshirtSize: string;
     avatarUrl: string;
   }
 ): Promise<User> {
-  if (!BATCH_SECTIONS.includes(payload.section)) {
-    throw new Error('Please select your official Batch 27 section.');
+  const canonicalSection = normalizeAcademicGroup(payload.section);
+  if (!isOfficialAcademicGroup(canonicalSection)) {
+    throw new Error('Please select your HSC academic group (Science, Arts / Humanities, or Commerce / Business Studies).');
   }
-  if (!TSHIRT_SIZES.includes(payload.tshirtSize)) {
-    throw new Error('Please select your Rag Day T-shirt size.');
+  const cleanName = clampString(payload.fullName, 120);
+  if (!cleanName) {
+    throw new Error('Full name is required.');
   }
+
   try {
     await updateDoc(doc(db, 'profiles', uid), {
-      full_name: clampString(payload.fullName || 'Batch 27 Student', 120),
+      full_name: cleanName,
       nickname: clampString(payload.nickname, 60),
-      section: payload.section,
+      section: canonicalSection,
       bio: clampString(payload.bio, 300),
-      tshirt_size: payload.tshirtSize,
+      tshirt_size: 'N/A',
       avatar_url: clampString(payload.avatarUrl, 1024),
       profile_completed: 1,
       last_seen_at: nowIso(),
@@ -465,7 +427,7 @@ export async function updateLastSeenHeartbeat(uid: string): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// Approved Batchmates Directory & Presence
+// Approved Students Directory & Presence
 // ---------------------------------------------------------------------------
 export function subscribeToApprovedStudents(
   onUpdate: (students: User[]) => void,
@@ -487,25 +449,25 @@ export function subscribeToApprovedStudents(
   );
 }
 
-export async function fetchStudentProfile(uid: string): Promise<{ student: User; memoriesCount: number }> {
+export async function fetchStudentProfile(uid: string): Promise<{ student: User; postsCount: number }> {
   try {
-    const [pSnap, memSnap] = await Promise.all([
+    const [pSnap, postsSnap] = await Promise.all([
       getDoc(doc(db, 'profiles', uid)),
-      getDocs(query(collection(db, 'memories'), where('user_id', '==', uid))),
+      getDocs(query(collection(db, 'posts'), where('user_id', '==', uid))),
     ]);
     if (!pSnap.exists()) {
       throw new Error('Student profile not found.');
     }
     const student = mapProfileToUser(pSnap.id, pSnap.data());
-    student.memories_count = memSnap.size;
-    return { student, memoriesCount: memSnap.size };
+    student.posts_count = postsSnap.size;
+    return { student, postsCount: postsSnap.size };
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, `profiles/${uid}`);
   }
 }
 
 // ---------------------------------------------------------------------------
-// Social Feed Posts & Comments
+// Social Study Feed Posts & Comments
 // ---------------------------------------------------------------------------
 export function subscribeToFeedPosts(
   currentUid: string,
@@ -546,9 +508,9 @@ export function subscribeToFeedPosts(
               likes_count: Number(data.likes_count || 0),
               comments_count: Number(data.comments_count || 0),
               created_at: String(data.created_at || ''),
-              author_name: String(data.author_name || 'Student'),
+              author_name: String(data.author_name || 'HSC Student'),
               author_nickname: String(data.author_nickname || ''),
-              author_section: String(data.author_section || ''),
+              author_section: normalizeAcademicGroup(String(data.author_section || '')),
               author_avatar: String(data.author_avatar || ''),
               author_role: (data.author_role === 'admin' ? 'admin' : 'student') as UserRole,
               liked_by_me: liked,
@@ -584,7 +546,7 @@ export async function createPost(
     comments_count: 0,
     author_name: clampString(author.full_name, 120),
     author_nickname: clampString(author.nickname, 60),
-    author_section: clampString(author.section, 60),
+    author_section: clampString(normalizeAcademicGroup(author.section), 60),
     author_avatar: clampString(author.avatar_url, 1024),
     author_role: author.role,
     created_at: ts,
@@ -594,8 +556,8 @@ export async function createPost(
     const snippet = clampString(payload.content, 160);
     void sendRemotePushAlert({
       kind: 'post',
-      title: `${author.full_name} posted in Batch 27`,
-      body: snippet || (payload.imageUrl ? 'Shared a new photo in the feed' : 'Shared a new voice note'),
+      title: `${author.full_name} posted in HSC Study Feed`,
+      body: snippet || (payload.imageUrl ? 'Shared a study photo in the feed' : 'Shared a new voice note'),
       tag: `post_${id}`,
       tab: 'feed',
     });
@@ -671,9 +633,9 @@ export async function fetchPostComments(postId: string): Promise<PostComment[]> 
         user_id: String(data.user_id || ''),
         content: String(data.content || ''),
         created_at: String(data.created_at || ''),
-        author_name: String(data.author_name || 'Student'),
+        author_name: String(data.author_name || 'HSC Student'),
         author_nickname: String(data.author_nickname || ''),
-        author_section: String(data.author_section || ''),
+        author_section: normalizeAcademicGroup(String(data.author_section || '')),
         author_avatar: String(data.author_avatar || ''),
         author_role: (data.author_role === 'admin' ? 'admin' : 'student') as UserRole,
       };
@@ -698,7 +660,7 @@ export async function addPostComment(
     content: clampString(content, 1500),
     author_name: clampString(author.full_name, 120),
     author_nickname: clampString(author.nickname, 60),
-    author_section: clampString(author.section, 60),
+    author_section: clampString(normalizeAcademicGroup(author.section), 60),
     author_avatar: clampString(author.avatar_url, 1024),
     author_role: author.role,
     created_at: ts,
@@ -737,10 +699,38 @@ export async function deletePostComment(postId: string, commentId: string): Prom
 }
 
 // ---------------------------------------------------------------------------
-// Messaging (Real-time Batch Chat & Private 1:1 DMs)
+// Messaging (Real-time Group Chat & Private 1:1 DMs + Document Attachments)
 // ---------------------------------------------------------------------------
 export function getDmThreadId(uidA: string, uidB: string): string {
   return [uidA, uidB].sort().join('__');
+}
+
+function mapChatMessageDoc(
+  id: string,
+  data: Record<string, unknown>,
+  room: 'batch' | 'dm'
+): ChatMessage {
+  return {
+    id,
+    sender_id: String(data.sender_id || ''),
+    recipient_id: room === 'dm' ? String(data.recipient_id || '') : null,
+    room,
+    content: String(data.content || ''),
+    image_url: String(data.image_url || ''),
+    voice_url: String(data.voice_url || ''),
+    voice_duration: Number(data.voice_duration || 0),
+    attachment_url: String(data.attachment_url || ''),
+    attachment_name: data.attachment_name ? sanitizeFilename(String(data.attachment_name)) : '',
+    attachment_type: String(data.attachment_type || ''),
+    attachment_size: Number(data.attachment_size || 0),
+    read_at: room === 'dm' && data.read_at ? String(data.read_at) : null,
+    created_at: String(data.created_at || ''),
+    sender_name: String(data.sender_name || 'HSC Student'),
+    sender_nickname: String(data.sender_nickname || ''),
+    sender_section: normalizeAcademicGroup(String(data.sender_section || '')),
+    sender_avatar: String(data.sender_avatar || ''),
+    sender_role: (data.sender_role === 'admin' ? 'admin' : 'student') as UserRole,
+  };
 }
 
 export function subscribeToBatchMessages(
@@ -751,30 +741,11 @@ export function subscribeToBatchMessages(
   return onSnapshot(
     q,
     (snap) => {
-      const msgs = snap.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          sender_id: String(data.sender_id || ''),
-          recipient_id: null,
-          room: 'batch' as const,
-          content: String(data.content || ''),
-          image_url: String(data.image_url || ''),
-          voice_url: String(data.voice_url || ''),
-          voice_duration: Number(data.voice_duration || 0),
-          read_at: null,
-          created_at: String(data.created_at || ''),
-          sender_name: String(data.sender_name || 'Student'),
-          sender_nickname: String(data.sender_nickname || ''),
-          sender_section: String(data.sender_section || ''),
-          sender_avatar: String(data.sender_avatar || ''),
-          sender_role: (data.sender_role === 'admin' ? 'admin' : 'student') as UserRole,
-        } satisfies ChatMessage;
-      });
+      const msgs = snap.docs.map((d) => mapChatMessageDoc(d.id, d.data(), 'batch'));
       onUpdate(msgs);
     },
     (err) => {
-      console.error('Batch chat error:', err);
+      console.error('Group chat error:', err);
       onErr?.(err);
     }
   );
@@ -782,9 +753,16 @@ export function subscribeToBatchMessages(
 
 export async function sendBatchMessage(
   sender: User,
-  payload: { content: string; imageUrl: string; voiceUrl: string; voiceDuration: number }
+  payload: {
+    content: string;
+    imageUrl: string;
+    voiceUrl: string;
+    voiceDuration: number;
+    attachment?: ChatAttachment | null;
+  }
 ): Promise<void> {
   const id = makeId('bmsg');
+  const att = payload.attachment;
   try {
     await setDoc(doc(db, 'batch_messages', id), {
       sender_id: sender.id,
@@ -793,18 +771,27 @@ export async function sendBatchMessage(
       image_url: clampString(payload.imageUrl, 1024),
       voice_url: clampString(payload.voiceUrl, 1024),
       voice_duration: Math.max(0, Math.min(600, Number(payload.voiceDuration || 0))),
+      attachment_url: att ? clampString(att.url, 2048) : '',
+      attachment_name: att ? clampString(sanitizeFilename(att.name), 160) : '',
+      attachment_type: att ? clampString(att.mimeType, 120) : '',
+      attachment_size: att ? Math.max(0, Math.min(15 * 1024 * 1024, Math.round(att.size))) : 0,
       sender_name: clampString(sender.full_name, 120),
       sender_nickname: clampString(sender.nickname, 60),
-      sender_section: clampString(sender.section, 60),
+      sender_section: clampString(normalizeAcademicGroup(sender.section), 60),
       sender_avatar: clampString(sender.avatar_url, 1024),
       sender_role: sender.role,
       created_at: nowIso(),
     });
     const snippet = clampString(payload.content, 160);
+    const fallbackBody = att
+      ? `Shared file: ${sanitizeFilename(att.name)}`
+      : payload.voiceUrl
+        ? 'Sent a voice message'
+        : 'Sent a photo';
     void sendRemotePushAlert({
       kind: 'batch',
-      title: `${sender.full_name} · Batch Group Chat`,
-      body: snippet || (payload.voiceUrl ? 'Sent a voice message' : 'Sent a photo'),
+      title: `${sender.full_name} · HSC Group Chat`,
+      body: snippet || fallbackBody,
       tag: `bmsg_${id}`,
       tab: 'messages',
     });
@@ -847,6 +834,8 @@ export function subscribeToDmThreads(
         const lastText = String(data.last_message_text || '');
         const lastImage = String(data.last_message_image || '');
         const lastVoice = String(data.last_message_voice || '');
+        const lastAttName = String(data.last_message_attachment_name || '');
+        const lastAttType = String(data.last_message_attachment_type || '');
         const lastSender = String(data.last_sender_id || '');
         map[peerId] = {
           unread_count: Number(unreadBy[currentUid] || 0),
@@ -858,6 +847,8 @@ export function subscribeToDmThreads(
                 content: lastText,
                 image_url: lastImage,
                 voice_url: lastVoice,
+                attachment_name: lastAttName ? sanitizeFilename(lastAttName) : undefined,
+                attachment_type: lastAttType || undefined,
                 read_at: null,
                 created_at: lastAt,
               }
@@ -885,6 +876,8 @@ export async function ensureDmThread(uidA: string, uidB: string): Promise<string
         last_message_text: '',
         last_message_image: '',
         last_message_voice: '',
+        last_message_attachment_name: '',
+        last_message_attachment_type: '',
         last_sender_id: '',
         last_message_at: '',
         unread_by: { [uidA]: 0, [uidB]: 0 },
@@ -910,26 +903,7 @@ export function subscribeToDmMessages(
   return onSnapshot(
     q,
     (snap) => {
-      const msgs = snap.docs.map((d) => {
-        const data = d.data();
-        return {
-          id: d.id,
-          sender_id: String(data.sender_id || ''),
-          recipient_id: String(data.recipient_id || ''),
-          room: 'dm' as const,
-          content: String(data.content || ''),
-          image_url: String(data.image_url || ''),
-          voice_url: String(data.voice_url || ''),
-          voice_duration: Number(data.voice_duration || 0),
-          read_at: data.read_at ? String(data.read_at) : null,
-          created_at: String(data.created_at || ''),
-          sender_name: String(data.sender_name || 'Student'),
-          sender_nickname: String(data.sender_nickname || ''),
-          sender_section: String(data.sender_section || ''),
-          sender_avatar: String(data.sender_avatar || ''),
-          sender_role: (data.sender_role === 'admin' ? 'admin' : 'student') as UserRole,
-        } satisfies ChatMessage;
-      });
+      const msgs = snap.docs.map((d) => mapChatMessageDoc(d.id, d.data(), 'dm'));
       onUpdate(msgs);
     },
     (err) => {
@@ -942,13 +916,22 @@ export function subscribeToDmMessages(
 export async function sendDmMessage(
   sender: User,
   recipientId: string,
-  payload: { content: string; imageUrl: string; voiceUrl: string; voiceDuration: number }
+  payload: {
+    content: string;
+    imageUrl: string;
+    voiceUrl: string;
+    voiceDuration: number;
+    attachment?: ChatAttachment | null;
+  }
 ): Promise<void> {
   const threadId = await ensureDmThread(sender.id, recipientId);
   const msgId = makeId('dmsg');
   const ts = nowIso();
   const threadRef = doc(db, 'dm_threads', threadId);
   const msgRef = doc(db, 'dm_threads', threadId, 'messages', msgId);
+  const att = payload.attachment;
+  const attName = att ? clampString(sanitizeFilename(att.name), 160) : '';
+  const attType = att ? clampString(att.mimeType, 120) : '';
 
   try {
     await runTransaction(db, async (tx) => {
@@ -965,10 +948,14 @@ export async function sendDmMessage(
         image_url: clampString(payload.imageUrl, 1024),
         voice_url: clampString(payload.voiceUrl, 1024),
         voice_duration: Math.max(0, Math.min(600, Number(payload.voiceDuration || 0))),
+        attachment_url: att ? clampString(att.url, 2048) : '',
+        attachment_name: attName,
+        attachment_type: attType,
+        attachment_size: att ? Math.max(0, Math.min(15 * 1024 * 1024, Math.round(att.size))) : 0,
         read_at: '',
         sender_name: clampString(sender.full_name, 120),
         sender_nickname: clampString(sender.nickname, 60),
-        sender_section: clampString(sender.section, 60),
+        sender_section: clampString(normalizeAcademicGroup(sender.section), 60),
         sender_avatar: clampString(sender.avatar_url, 1024),
         sender_role: sender.role,
         created_at: ts,
@@ -978,17 +965,24 @@ export async function sendDmMessage(
         last_message_text: clampString(payload.content, 500),
         last_message_image: clampString(payload.imageUrl, 1024),
         last_message_voice: clampString(payload.voiceUrl, 1024),
+        last_message_attachment_name: attName,
+        last_message_attachment_type: attType,
         last_sender_id: sender.id,
         last_message_at: ts,
         unread_by: unread,
       });
     });
     const snippet = clampString(payload.content, 160);
+    const fallbackBody = att
+      ? `Sent you a file: ${attName}`
+      : payload.voiceUrl
+        ? 'Sent you a voice message'
+        : 'Sent you a photo';
     void sendRemotePushAlert({
       kind: 'dm',
       recipientUid: recipientId,
       title: `New message from ${sender.full_name}`,
-      body: snippet || (payload.voiceUrl ? 'Sent you a voice message' : 'Sent you a photo'),
+      body: snippet || fallbackBody,
       tag: `dm_${sender.id}_${ts}`,
       tab: 'messages',
       peerId: sender.id,
@@ -1040,7 +1034,7 @@ export async function deleteDmMessage(threadId: string, msgId: string): Promise<
 }
 
 // ---------------------------------------------------------------------------
-// Notices
+// Academic Notices & Announcements
 // ---------------------------------------------------------------------------
 export function subscribeToNotices(
   onUpdate: (notices: Notice[]) => void,
@@ -1058,12 +1052,12 @@ export function subscribeToNotices(
             author_id: String(data.author_id || ''),
             title: String(data.title || ''),
             content: String(data.content || ''),
-            category: (data.category || 'General Notice') as NoticeCategory,
+            category: normalizeNoticeCategory(data.category),
             pinned: Boolean(data.pinned),
             image_url: String(data.image_url || ''),
             created_at: String(data.created_at || ''),
             updated_at: String(data.updated_at || ''),
-            author_name: String(data.author_name || 'Batch Admin'),
+            author_name: String(data.author_name || 'Platform Admin'),
             author_avatar: String(data.author_avatar || ''),
           } satisfies Notice;
         })
@@ -1088,7 +1082,7 @@ export async function createNotice(
       author_id: author.id,
       title: clampString(payload.title, 200),
       content: clampString(payload.content, 5000),
-      category: payload.category,
+      category: normalizeNoticeCategory(payload.category),
       pinned: Boolean(payload.pinned),
       image_url: clampString(payload.imageUrl, 1024),
       author_name: clampString(author.full_name, 120),
@@ -1127,7 +1121,7 @@ export async function deleteNotice(noticeId: string): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// Polls (Strict One-Vote-Per-Student)
+// Community Polls (Strict One-Vote-Per-Student)
 // ---------------------------------------------------------------------------
 export function subscribeToPolls(
   currentUid: string,
@@ -1170,7 +1164,7 @@ export function subscribeToPolls(
             return {
               id: d.id,
               created_by: String(data.created_by || ''),
-              creator_name: String(data.creator_name || 'Batch Admin'),
+              creator_name: String(data.creator_name || 'Platform Admin'),
               question: String(data.question || ''),
               description: String(data.description || ''),
               deadline_at: deadline,
@@ -1281,359 +1275,12 @@ export async function deletePoll(pollId: string): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// Memories & Albums
-// ---------------------------------------------------------------------------
-export function subscribeToAlbums(
-  onUpdate: (albums: MemoryAlbum[]) => void,
-  onErr?: (e: Error) => void
-): Unsubscribe {
-  const q = query(collection(db, 'memory_albums'), orderBy('created_at', 'asc'));
-  return onSnapshot(
-    q,
-    (snap) => {
-      onUpdate(
-        snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            title: String(data.title || ''),
-            description: String(data.description || ''),
-            cover_url: String(data.cover_url || ''),
-            photos_count: Number(data.photos_count || 0),
-            created_at: String(data.created_at || ''),
-          };
-        })
-      );
-    },
-    (err) => {
-      console.error('Albums error:', err);
-      onErr?.(err);
-    }
-  );
-}
-
-export async function createAlbum(title: string, description: string): Promise<void> {
-  const id = makeId('album');
-  try {
-    await setDoc(doc(db, 'memory_albums', id), {
-      title: clampString(title, 120),
-      description: clampString(description, 300),
-      cover_url: '/src/assets/images/ragday_banner_1795273031479.jpg',
-      photos_count: 0,
-      created_at: nowIso(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `memory_albums/${id}`);
-  }
-}
-
-export function subscribeToMemories(
-  currentUid: string,
-  onUpdate: (memories: MemoryItem[]) => void,
-  onErr?: (e: Error) => void
-): Unsubscribe {
-  const q = query(collection(db, 'memories'), orderBy('created_at', 'desc'), limit(120));
-  return onSnapshot(
-    q,
-    async (snap) => {
-      try {
-        const items = await Promise.all(
-          snap.docs.map(async (d) => {
-            const data = d.data();
-            const cacheKey = `${currentUid}__${d.id}`;
-            let liked = memoryLikeCache.get(cacheKey);
-            if (liked === undefined) {
-              try {
-                const likeSnap = await getDoc(doc(db, 'memories', d.id, 'likes', currentUid));
-                liked = likeSnap.exists();
-              } catch {
-                liked = false;
-              }
-              memoryLikeCache.set(cacheKey, liked);
-            }
-            return {
-              id: d.id,
-              album_id: String(data.album_id || ''),
-              album_title: String(data.album_title || ''),
-              user_id: String(data.user_id || ''),
-              caption: String(data.caption || ''),
-              image_url: String(data.image_url || ''),
-              created_at: String(data.created_at || ''),
-              author_name: String(data.author_name || 'Student'),
-              author_nickname: String(data.author_nickname || ''),
-              author_section: String(data.author_section || ''),
-              author_avatar: String(data.author_avatar || ''),
-              likes_count: Number(data.likes_count || 0),
-              liked_by_me: liked,
-            } satisfies MemoryItem;
-          })
-        );
-        onUpdate(items);
-      } catch (err) {
-        onErr?.(err instanceof Error ? err : new Error('Failed to load memories.'));
-      }
-    },
-    (err) => {
-      console.error('Memories subscription error:', err);
-      onErr?.(err);
-    }
-  );
-}
-
-export async function createMemory(
-  author: User,
-  payload: { albumId: string; albumTitle: string; caption: string; imageUrl: string }
-): Promise<void> {
-  const id = makeId('mem');
-  const albumRef = doc(db, 'memory_albums', payload.albumId);
-  const memRef = doc(db, 'memories', id);
-  try {
-    await runTransaction(db, async (tx) => {
-      const albumSnap = await tx.get(albumRef);
-      tx.set(memRef, {
-        album_id: payload.albumId,
-        album_title: clampString(payload.albumTitle || 'Rag Day', 120),
-        user_id: author.id,
-        caption: clampString(payload.caption, 500),
-        image_url: clampString(payload.imageUrl, 1024),
-        author_name: clampString(author.full_name, 120),
-        author_nickname: clampString(author.nickname, 60),
-        author_section: clampString(author.section, 60),
-        author_avatar: clampString(author.avatar_url, 1024),
-        likes_count: 0,
-        created_at: nowIso(),
-      });
-      if (albumSnap.exists()) {
-        tx.update(albumRef, {
-          photos_count: Number(albumSnap.data().photos_count || 0) + 1,
-          cover_url: clampString(payload.imageUrl, 1024),
-        });
-      }
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `memories/${id}`);
-  }
-}
-
-export async function toggleMemoryLike(
-  memoryId: string,
-  uid: string
-): Promise<{ liked: boolean; likes_count: number }> {
-  const memRef = doc(db, 'memories', memoryId);
-  const likeRef = doc(db, 'memories', memoryId, 'likes', uid);
-  try {
-    const result = await runTransaction(db, async (tx) => {
-      const [mSnap, lSnap] = await Promise.all([tx.get(memRef), tx.get(likeRef)]);
-      if (!mSnap.exists()) throw new Error('Memory not found.');
-      const cur = Number(mSnap.data().likes_count || 0);
-      if (lSnap.exists()) {
-        const next = Math.max(0, cur - 1);
-        tx.delete(likeRef);
-        tx.update(memRef, { likes_count: next });
-        return { liked: false, likes_count: next };
-      } else {
-        const next = cur + 1;
-        tx.set(likeRef, { uid, created_at: nowIso() });
-        tx.update(memRef, { likes_count: next });
-        return { liked: true, likes_count: next };
-      }
-    });
-    memoryLikeCache.set(`${uid}__${memoryId}`, result.liked);
-    return result;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `memories/${memoryId}/likes/${uid}`);
-  }
-}
-
-export async function deleteMemory(memoryId: string, albumId?: string): Promise<void> {
-  const memRef = doc(db, 'memories', memoryId);
-  try {
-    await runTransaction(db, async (tx) => {
-      const mSnap = await tx.get(memRef);
-      const resolvedAlbumId = albumId || String(mSnap.data()?.album_id || '');
-      tx.delete(memRef);
-      if (resolvedAlbumId) {
-        const albumRef = doc(db, 'memory_albums', resolvedAlbumId);
-        const aSnap = await tx.get(albumRef);
-        if (aSnap.exists()) {
-          tx.update(albumRef, {
-            photos_count: Math.max(0, Number(aSnap.data().photos_count || 1) - 1),
-          });
-        }
-      }
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `memories/${memoryId}`);
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Rag Day Hub (Countdown, Schedule & Digital Farewell Shirt Wall)
-// ---------------------------------------------------------------------------
-export function subscribeToEventConfig(
-  onUpdate: (cfg: RagDayEventConfig) => void
-): Unsubscribe {
-  return onSnapshot(
-    doc(db, 'event_settings', 'rag_day'),
-    (snap) => {
-      if (!snap.exists()) return;
-      const data = snap.data();
-      onUpdate({
-        title: String(data.title || 'HSC Batch 27 Rag Day'),
-        eventDate: String(data.eventDate || '2026-12-18T09:00:00.000Z'),
-      });
-    },
-    (err) => {
-      console.error('Event config listener error:', err);
-    }
-  );
-}
-
-export async function updateEventConfig(
-  actor: User,
-  cfg: RagDayEventConfig
-): Promise<RagDayEventConfig> {
-  try {
-    const clean = {
-      title: clampString(cfg.title || 'HSC Batch 27 Rag Day', 120),
-      eventDate: cfg.eventDate,
-      updated_at: nowIso(),
-    };
-    await setDoc(doc(db, 'event_settings', 'rag_day'), clean);
-    await writeAuditLog(actor, 'event_countdown_updated', 'event_settings', 'rag_day', clean.eventDate);
-    return { title: clean.title, eventDate: clean.eventDate };
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, 'event_settings/rag_day');
-  }
-}
-
-export function subscribeToSchedule(
-  onUpdate: (items: ScheduleItem[]) => void,
-  onErr?: (e: Error) => void
-): Unsubscribe {
-  const q = query(collection(db, 'schedule_items'), orderBy('sort_order', 'asc'));
-  return onSnapshot(
-    q,
-    (snap) => {
-      onUpdate(
-        snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            time_label: String(data.time_label || ''),
-            title: String(data.title || ''),
-            location: String(data.location || ''),
-            description: String(data.description || ''),
-            sort_order: Number(data.sort_order || 0),
-            created_at: String(data.created_at || ''),
-          };
-        })
-      );
-    },
-    (err) => {
-      console.error('Schedule listener error:', err);
-      onErr?.(err);
-    }
-  );
-}
-
-export async function createScheduleItem(
-  actor: User,
-  payload: { timeLabel: string; title: string; location: string; description: string; sortOrder: number }
-): Promise<void> {
-  const id = makeId('sched');
-  try {
-    await setDoc(doc(db, 'schedule_items', id), {
-      time_label: clampString(payload.timeLabel, 40),
-      title: clampString(payload.title, 160),
-      location: clampString(payload.location, 160),
-      description: clampString(payload.description, 500),
-      sort_order: Math.max(0, Math.round(payload.sortOrder)),
-      created_at: nowIso(),
-    });
-    await writeAuditLog(actor, 'schedule_added', 'schedule_item', id, payload.title);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `schedule_items/${id}`);
-  }
-}
-
-export async function deleteScheduleItem(actor: User, id: string): Promise<void> {
-  try {
-    await deleteDoc(doc(db, 'schedule_items', id));
-    await writeAuditLog(actor, 'schedule_deleted', 'schedule_item', id);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `schedule_items/${id}`);
-  }
-}
-
-export function subscribeToFarewellNotes(
-  onUpdate: (notes: FarewellNote[]) => void,
-  onErr?: (e: Error) => void
-): Unsubscribe {
-  const q = query(collection(db, 'farewell_notes'), orderBy('created_at', 'desc'), limit(120));
-  return onSnapshot(
-    q,
-    (snap) => {
-      onUpdate(
-        snap.docs.map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            author_id: String(data.author_id || ''),
-            recipient_name: String(data.recipient_name || 'All Batch 27'),
-            message: String(data.message || ''),
-            created_at: String(data.created_at || ''),
-            author_name: String(data.author_name || 'Student'),
-            author_nickname: String(data.author_nickname || ''),
-            author_section: String(data.author_section || ''),
-            author_avatar: String(data.author_avatar || ''),
-          };
-        })
-      );
-    },
-    (err) => {
-      console.error('Farewell wall error:', err);
-      onErr?.(err);
-    }
-  );
-}
-
-export async function createFarewellNote(
-  author: User,
-  payload: { recipientName: string; message: string }
-): Promise<void> {
-  const id = makeId('fw');
-  try {
-    await setDoc(doc(db, 'farewell_notes', id), {
-      author_id: author.id,
-      recipient_name: clampString(payload.recipientName || 'All Batch 27', 80),
-      message: clampString(payload.message, 400),
-      author_name: clampString(author.full_name, 120),
-      author_nickname: clampString(author.nickname, 60),
-      author_section: clampString(author.section, 60),
-      author_avatar: clampString(author.avatar_url, 1024),
-      created_at: nowIso(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `farewell_notes/${id}`);
-  }
-}
-
-export async function deleteFarewellNote(id: string): Promise<void> {
-  try {
-    await deleteDoc(doc(db, 'farewell_notes', id));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `farewell_notes/${id}`);
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Reports
+// Moderation Reports
 // ---------------------------------------------------------------------------
 export async function submitReport(
   reporter: User,
   payload: {
-    targetType: 'post' | 'comment' | 'message' | 'memory' | 'farewell';
+    targetType: 'post' | 'comment' | 'message';
     targetId: string;
     targetParentId?: string;
     targetPreview?: string;
@@ -1671,7 +1318,7 @@ export async function fetchAdminDashboardData(): Promise<{
   invites: InviteCode[];
   reports: ReportItem[];
   moderation: ModerationBundle;
-  tshirtRows: TShirtSummaryRow[];
+  groupRows: GroupEnrollmentRow[];
   auditLogs: AuditLogItem[];
 }> {
   try {
@@ -1682,8 +1329,6 @@ export async function fetchAdminDashboardData(): Promise<{
       reportsSnap,
       postsSnap,
       messagesSnap,
-      memoriesSnap,
-      farewellsSnap,
       auditSnap,
     ] = await Promise.all([
       getDocs(collection(db, 'profiles')),
@@ -1692,8 +1337,6 @@ export async function fetchAdminDashboardData(): Promise<{
       getDocs(query(collection(db, 'reports'), orderBy('created_at', 'desc'), limit(100))),
       getDocs(query(collection(db, 'posts'), orderBy('created_at', 'desc'), limit(60))),
       getDocs(query(collection(db, 'batch_messages'), orderBy('created_at', 'desc'), limit(80))),
-      getDocs(query(collection(db, 'memories'), orderBy('created_at', 'desc'), limit(60))),
-      getDocs(query(collection(db, 'farewell_notes'), orderBy('created_at', 'desc'), limit(60))),
       getDocs(query(collection(db, 'audit_logs'), orderBy('created_at', 'desc'), limit(100))),
     ]);
 
@@ -1708,7 +1351,6 @@ export async function fetchAdminDashboardData(): Promise<{
 
     const userMap = new Map(users.map((u) => [u.id, u]));
 
-    // Fetch comments across recent posts for live moderation
     const commentSnapshots = await Promise.all(
       postsSnap.docs.slice(0, 20).map((p) =>
         getDocs(query(collection(db, 'posts', p.id, 'comments'), orderBy('created_at', 'desc'), limit(20)))
@@ -1727,8 +1369,8 @@ export async function fetchAdminDashboardData(): Promise<{
           user_id: String(c.user_id || ''),
           content: String(c.content || ''),
           created_at: String(c.created_at || ''),
-          author_name: String(c.author_name || u?.full_name || 'Student'),
-          author_section: String(c.author_section || u?.section || ''),
+          author_name: String(c.author_name || u?.full_name || 'HSC Student'),
+          author_section: normalizeAcademicGroup(String(c.author_section || u?.section || '')),
           author_status: u?.status || 'approved',
           author_is_permanent: Boolean(u?.is_permanent_admin),
         });
@@ -1746,8 +1388,8 @@ export async function fetchAdminDashboardData(): Promise<{
         image_url: String(p.image_url || ''),
         voice_url: String(p.voice_url || ''),
         created_at: String(p.created_at || ''),
-        author_name: String(p.author_name || u?.full_name || 'Student'),
-        author_section: String(p.author_section || u?.section || ''),
+        author_name: String(p.author_name || u?.full_name || 'HSC Student'),
+        author_section: normalizeAcademicGroup(String(p.author_section || u?.section || '')),
         author_status: u?.status || 'approved',
         author_is_permanent: Boolean(u?.is_permanent_admin),
       };
@@ -1763,43 +1405,11 @@ export async function fetchAdminDashboardData(): Promise<{
         content: String(m.content || ''),
         image_url: String(m.image_url || ''),
         voice_url: String(m.voice_url || ''),
+        attachment_name: m.attachment_name ? sanitizeFilename(String(m.attachment_name)) : undefined,
         created_at: String(m.created_at || ''),
-        sender_name: String(m.sender_name || u?.full_name || 'Student'),
-        sender_section: String(m.sender_section || u?.section || ''),
+        sender_name: String(m.sender_name || u?.full_name || 'HSC Student'),
+        sender_section: normalizeAcademicGroup(String(m.sender_section || u?.section || '')),
         sender_status: u?.status || 'approved',
-        author_is_permanent: Boolean(u?.is_permanent_admin),
-      };
-    });
-
-    const modMemories: ModerationBundle['memories'] = memoriesSnap.docs.map((d) => {
-      const m = d.data();
-      const u = userMap.get(String(m.user_id || ''));
-      return {
-        id: d.id,
-        user_id: String(m.user_id || ''),
-        caption: String(m.caption || ''),
-        image_url: String(m.image_url || ''),
-        album_title: String(m.album_title || ''),
-        created_at: String(m.created_at || ''),
-        author_name: String(m.author_name || u?.full_name || 'Student'),
-        author_section: String(m.author_section || u?.section || ''),
-        author_status: u?.status || 'approved',
-        author_is_permanent: Boolean(u?.is_permanent_admin),
-      };
-    });
-
-    const modFarewells: ModerationBundle['farewellNotes'] = farewellsSnap.docs.map((d) => {
-      const f = d.data();
-      const u = userMap.get(String(f.author_id || ''));
-      return {
-        id: d.id,
-        author_id: String(f.author_id || ''),
-        recipient_name: String(f.recipient_name || ''),
-        message: String(f.message || ''),
-        created_at: String(f.created_at || ''),
-        author_name: String(f.author_name || u?.full_name || 'Student'),
-        author_section: String(f.author_section || u?.section || ''),
-        author_status: u?.status || 'approved',
         author_is_permanent: Boolean(u?.is_permanent_admin),
       };
     });
@@ -1818,24 +1428,29 @@ export async function fetchAdminDashboardData(): Promise<{
       };
     });
 
-    const reports: ReportItem[] = reportsSnap.docs.map((d) => {
-      const r = d.data();
-      return {
-        id: d.id,
-        reporter_id: String(r.reporter_id || ''),
-        reporter_name: String(r.reporter_name || 'Student'),
-        target_type: (r.target_type || 'post') as ReportItem['target_type'],
-        target_id: String(r.target_id || ''),
-        target_parent_id: r.target_parent_id ? String(r.target_parent_id) : undefined,
-        target_preview: String(r.target_preview || ''),
-        reason: String(r.reason || ''),
-        details: String(r.details || ''),
-        status: (r.status || 'open') as ReportItem['status'],
-        reviewer_name: r.reviewer_name ? String(r.reviewer_name) : null,
-        reviewed_at: r.reviewed_at ? String(r.reviewed_at) : null,
-        created_at: String(r.created_at || ''),
-      };
-    });
+    const reports: ReportItem[] = reportsSnap.docs
+      .filter((d) => {
+        const tt = String(d.data().target_type || '');
+        return tt === 'post' || tt === 'comment' || tt === 'message';
+      })
+      .map((d) => {
+        const r = d.data();
+        return {
+          id: d.id,
+          reporter_id: String(r.reporter_id || ''),
+          reporter_name: String(r.reporter_name || 'HSC Student'),
+          target_type: (r.target_type || 'post') as ReportItem['target_type'],
+          target_id: String(r.target_id || ''),
+          target_parent_id: r.target_parent_id ? String(r.target_parent_id) : undefined,
+          target_preview: String(r.target_preview || ''),
+          reason: String(r.reason || ''),
+          details: String(r.details || ''),
+          status: (r.status || 'open') as ReportItem['status'],
+          reviewer_name: r.reviewer_name ? String(r.reviewer_name) : null,
+          reviewed_at: r.reviewed_at ? String(r.reviewed_at) : null,
+          created_at: String(r.created_at || ''),
+        };
+      });
 
     const auditLogs: AuditLogItem[] = auditSnap.docs.map((d) => {
       const l = d.data();
@@ -1852,24 +1467,17 @@ export async function fetchAdminDashboardData(): Promise<{
       };
     });
 
-    // T-Shirt size summary across all 5 official sections
-    const tshirtRows: TShirtSummaryRow[] = BATCH_SECTIONS.map((sec) => {
-      const row: TShirtSummaryRow = { section: sec, S: 0, M: 0, L: 0, XL: 0, XXL: 0, Unset: 0, total: 0 };
-      for (const u of users) {
-        if (u.status !== 'approved' || u.section !== sec) continue;
-        row.total += 1;
-        if (u.tshirt_size === 'S') row.S += 1;
-        else if (u.tshirt_size === 'M') row.M += 1;
-        else if (u.tshirt_size === 'L') row.L += 1;
-        else if (u.tshirt_size === 'XL') row.XL += 1;
-        else if (u.tshirt_size === 'XXL') row.XXL += 1;
-        else row.Unset += 1;
-      }
-      return row;
-    });
+    const approvedUsers = users.filter((u) => u.status === 'approved');
+    const groupRows: GroupEnrollmentRow[] = BATCH_SECTIONS.map((sec) => ({
+      section: sec,
+      total: approvedUsers.filter((u) => normalizeAcademicGroup(u.section) === sec).length,
+    }));
+    const unassignedTotal = approvedUsers.filter((u) => !isOfficialAcademicGroup(u.section)).length;
+    if (unassignedTotal > 0) {
+      groupRows.push({ section: 'Onboarding / Unassigned', total: unassignedTotal });
+    }
 
     const now = Date.now();
-    const approvedUsers = users.filter((u) => u.status === 'approved');
     const stats: AdminStats = {
       totalStudents: approvedUsers.length,
       pendingApprovals: users.filter((u) => u.status === 'pending').length,
@@ -1881,7 +1489,6 @@ export async function fetchAdminDashboardData(): Promise<{
       openReports: reports.filter((r) => r.status === 'open').length,
       totalPosts: postsSnap.size,
       totalMessages: messagesSnap.size,
-      totalMemories: memoriesSnap.size,
     };
 
     return {
@@ -1893,10 +1500,8 @@ export async function fetchAdminDashboardData(): Promise<{
         posts: modPosts,
         comments: modComments,
         messages: modMessages,
-        memories: modMemories,
-        farewellNotes: modFarewells,
       },
-      tshirtRows,
+      groupRows,
       auditLogs,
     };
   } catch (err) {
@@ -1975,12 +1580,12 @@ export async function adminCreateInvite(
 ): Promise<void> {
   const code =
     payload.code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '') ||
-    `B27-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+    `HSC-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
 
   try {
     await setDoc(doc(db, 'invite_codes', code), {
       code,
-      label: clampString(payload.label || 'Batch 27 Invite', 120),
+      label: clampString(payload.label || 'HSC Student Invite', 120),
       max_uses: Math.max(1, Math.min(5000, Math.round(payload.maxUses || 50))),
       uses_count: 0,
       active: true,
@@ -2004,7 +1609,7 @@ export async function adminDeleteInvite(actor: User, codeId: string): Promise<vo
 
 export async function adminModerateDelete(
   actor: User,
-  type: 'post' | 'comment' | 'message' | 'memory' | 'farewell',
+  type: 'post' | 'comment' | 'message',
   id: string,
   parentId?: string
 ): Promise<void> {
@@ -2012,8 +1617,6 @@ export async function adminModerateDelete(
     if (type === 'post') await deletePost(id);
     else if (type === 'comment' && parentId) await deletePostComment(parentId, id);
     else if (type === 'message') await deleteBatchMessage(id);
-    else if (type === 'memory') await deleteMemory(id);
-    else if (type === 'farewell') await deleteFarewellNote(id);
     await writeAuditLog(actor, `moderated_delete_${type}`, type, id);
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `${type}/${id}`);
@@ -2043,7 +1646,7 @@ export async function adminResolveReport(
 }
 
 // ---------------------------------------------------------------------------
-// Gaming Zone (Batch 27 Leaderboards)
+// Focus Break Arena (Leaderboards)
 // ---------------------------------------------------------------------------
 export function subscribeToGameLeaderboard(
   gameId: GameId,
@@ -2061,8 +1664,8 @@ export function subscribeToGameLeaderboard(
             id: d.id,
             game_id: (data.game_id || gameId) as GameId,
             user_id: String(data.user_id || ''),
-            player_name: String(data.player_name || 'Batch 27 Student'),
-            player_section: String(data.player_section || ''),
+            player_name: String(data.player_name || 'HSC Student'),
+            player_section: normalizeAcademicGroup(String(data.player_section || '')),
             player_avatar: String(data.player_avatar || ''),
             score: Number(data.score || 0),
             metric_label: String(data.metric_label || `${data.score || 0} pts`),
@@ -2099,8 +1702,8 @@ export async function submitGameScore(
       const payload = {
         game_id: gameId,
         user_id: player.id,
-        player_name: clampString(player.full_name || 'Batch 27 Student', 120),
-        player_section: clampString(player.section, 60),
+        player_name: clampString(player.full_name || 'HSC Student', 120),
+        player_section: clampString(normalizeAcademicGroup(player.section), 60),
         player_avatar: clampString(player.avatar_url, 1024),
         score: cleanScore,
         metric_label: clampString(metricLabel || `${cleanScore} pts`, 80),
@@ -2128,7 +1731,7 @@ export async function submitGameScore(
 }
 
 // ---------------------------------------------------------------------------
-// Real-Time Activity Notification Signals (Posts & Batch Messages)
+// Real-Time Activity Notification Signals (Posts & Group Messages)
 // ---------------------------------------------------------------------------
 export function subscribeToNewPostsSignal(
   currentUid: string,
@@ -2155,7 +1758,7 @@ export function subscribeToNewPostsSignal(
         if (String(data.user_id || '') === currentUid) continue;
         onNewPost({
           id,
-          authorName: String(data.author_name || 'Batch 27 Student'),
+          authorName: String(data.author_name || 'HSC Student'),
           content: String(data.content || ''),
           hasImage: Boolean(data.image_url),
           hasVoice: Boolean(data.voice_url),
@@ -2168,7 +1771,14 @@ export function subscribeToNewPostsSignal(
 
 export function subscribeToNewBatchMessagesSignal(
   currentUid: string,
-  onNewMessage: (msg: { id: string; senderName: string; content: string; hasImage: boolean; hasVoice: boolean }) => void
+  onNewMessage: (msg: {
+    id: string;
+    senderName: string;
+    content: string;
+    hasImage: boolean;
+    hasVoice: boolean;
+    attachmentName?: string;
+  }) => void
 ): Unsubscribe {
   let initialized = false;
   const seenIds = new Set<string>();
@@ -2191,14 +1801,14 @@ export function subscribeToNewBatchMessagesSignal(
         if (String(data.sender_id || '') === currentUid) continue;
         onNewMessage({
           id,
-          senderName: String(data.sender_name || 'Batch 27 Student'),
+          senderName: String(data.sender_name || 'HSC Student'),
           content: String(data.content || ''),
           hasImage: Boolean(data.image_url),
           hasVoice: Boolean(data.voice_url),
+          attachmentName: data.attachment_name ? sanitizeFilename(String(data.attachment_name)) : undefined,
         });
       }
     },
     () => {}
   );
 }
-

@@ -5,6 +5,7 @@ import { uploadCloudMedia } from '../lib/media';
 import { createNotice, deleteNotice, subscribeToNotices, toggleNoticePin } from '../lib/store';
 import type { Notice, NoticeCategory, User } from '../types';
 import { CloudImg } from './CloudMedia';
+import { LinkifiedText } from './LinkifiedText';
 
 interface NoticesViewProps {
   currentUser: User;
@@ -12,9 +13,9 @@ interface NoticesViewProps {
 
 const CATEGORIES: Array<'All' | NoticeCategory> = [
   'All',
-  'T-Shirt Collection',
-  'Event Schedule',
-  'Rag Day Instructions',
+  'Academic Update',
+  'Exam & Routine',
+  'Study Resources',
   'General Notice',
 ];
 
@@ -28,7 +29,7 @@ export function NoticesView({ currentUser }: NoticesViewProps) {
   const [showComposer, setShowComposer] = useState(false);
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
-  const [newCategory, setNewCategory] = useState<NoticeCategory>('Rag Day Instructions');
+  const [newCategory, setNewCategory] = useState<NoticeCategory>('Academic Update');
   const [pinned, setPinned] = useState(false);
   const [imageUrl, setImageUrl] = useState('');
   const [uploading, setUploading] = useState(false);
@@ -111,9 +112,9 @@ export function NoticesView({ currentUser }: NoticesViewProps) {
     <div className="p-4 sm:p-6 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="font-display text-xl font-bold tracking-tight">Official Announcements</h2>
+          <h2 className="font-display text-xl font-bold tracking-tight">Academic Announcements</h2>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-            Committee schedules, T-shirt distribution updates, and Rag Day instructions.
+            Board exam routines, curriculum circulars, study resource updates, and platform announcements.
           </p>
         </div>
 
@@ -161,7 +162,7 @@ export function NoticesView({ currentUser }: NoticesViewProps) {
                 required
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g. T-Shirt Pickup Desk Open at Main Gate"
+                placeholder="e.g. HSC Physics Model Test Routine Updated"
                 className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3.5 py-2 text-sm focus:border-violet-500 focus:outline-none"
               />
             </div>
@@ -243,7 +244,7 @@ export function NoticesView({ currentUser }: NoticesViewProps) {
         <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-10 text-center">
           <Megaphone className="h-6 w-6 text-zinc-400 mx-auto mb-2" />
           <p className="text-sm font-medium">No notices in this category yet</p>
-          <p className="text-xs text-zinc-500 mt-1">Official Batch 27 committee updates will appear here.</p>
+          <p className="text-xs text-zinc-500 mt-1">Academic updates and platform announcements will appear here.</p>
         </div>
       ) : (
         <div className="space-y-4">
@@ -302,8 +303,8 @@ export function NoticesView({ currentUser }: NoticesViewProps) {
                 )}
               </div>
 
-              <p className="mt-2.5 text-sm leading-relaxed text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap">
-                {notice.content}
+              <p className="mt-2.5 text-sm leading-relaxed text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap break-words">
+                <LinkifiedText text={notice.content} />
               </p>
 
               {notice.image_url && (

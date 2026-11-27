@@ -22,20 +22,20 @@ const GAMES: Array<{
 }> = [
   {
     id: 'snake',
-    title: 'Color Splash Snake',
-    subtitle: 'Arcade · Collect splashes & grow your streak',
+    title: 'Orbit Snake',
+    subtitle: 'Arcade · Collect energy targets & grow your streak',
     icon: Gamepad2,
   },
   {
     id: '2048',
-    title: '2048 Batch Edition',
+    title: '2048 Study Edition',
     subtitle: 'Puzzle · Merge matching tiles up to 2048',
     icon: Grid2X2,
   },
   {
     id: 'memory',
-    title: 'Batch Memory Flip',
-    subtitle: 'Memory · Match all 8 Rag Day pairs fast',
+    title: 'Memory Match',
+    subtitle: 'Memory · Match all 8 study pairs fast',
     icon: Layers,
   },
   {
@@ -81,7 +81,7 @@ export function GamingZoneView({ currentUser, onViewProfile }: GamingZoneViewPro
       try {
         const res = await submitGameScore(currentUser, activeGame, score, metricLabel);
         if (res.isNewBest) {
-          setRecordBanner(`New Batch 27 personal best saved: ${metricLabel}`);
+          setRecordBanner(`New personal best saved: ${metricLabel}`);
         } else {
           setRecordBanner(`Round score: ${metricLabel} · Your best stays ${res.bestScore} pts`);
         }
@@ -99,9 +99,9 @@ export function GamingZoneView({ currentUser, onViewProfile }: GamingZoneViewPro
       {/* Header & Sound Toggle */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="font-display text-xl font-bold tracking-tight">Batch 27 Gaming Zone</h2>
+          <h2 className="font-display text-xl font-bold tracking-tight">Study Break Games</h2>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-            Play mini-games between Rag Day prep and compete on live Batch 27 leaderboards.
+            Recharge between HSC study blocks and compete on live student leaderboards.
           </p>
         </div>
 
@@ -189,12 +189,12 @@ export function GamingZoneView({ currentUser, onViewProfile }: GamingZoneViewPro
           )}
         </section>
 
-        {/* Live Firestore Batch 27 Leaderboard */}
+        {/* Live Firestore Leaderboard */}
         <aside className="lg:col-span-5 rounded-2xl border border-zinc-200 dark:border-zinc-800 overflow-hidden">
           <div className="px-4 py-3.5 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2 bg-zinc-50 dark:bg-zinc-900/50">
             <div className="flex items-center gap-2">
               <Trophy className="h-4 w-4 text-violet-500" />
-              <h3 className="font-display text-sm font-bold">Batch 27 Leaderboard</h3>
+              <h3 className="font-display text-sm font-bold">Student Leaderboard</h3>
             </div>
             <span className="text-[11px] text-zinc-500 font-mono tabular-nums">
               {leaderboard.length} {leaderboard.length === 1 ? 'player' : 'players'}
@@ -243,7 +243,7 @@ export function GamingZoneView({ currentUser, onViewProfile }: GamingZoneViewPro
                           {isMe ? ' (You)' : ''}
                         </button>
                         <p className="text-[11px] text-zinc-500 truncate">
-                          {entry.player_section || 'Batch 27'} · {formatRelativeTime(entry.updated_at)}
+                          {entry.player_section || 'HSC Student'} · {formatRelativeTime(entry.updated_at)}
                         </p>
                       </div>
                     </div>

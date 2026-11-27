@@ -157,7 +157,7 @@ export function SnakeGame({ muted, personalBest, onFinishScore }: SnakeGameProps
       if (nx < 0 || nx >= GRID || ny < 0 || ny >= GRID) {
         gameAudio.gameOver(mutedRef.current);
         setGameState('GAME_OVER');
-        onFinishScore(scoreRef.current, `${scoreRef.current} pts (${countRef.current} splashes)`);
+        onFinishScore(scoreRef.current, `${scoreRef.current} pts (${countRef.current} targets)`);
         return;
       }
 
@@ -166,7 +166,7 @@ export function SnakeGame({ muted, personalBest, onFinishScore }: SnakeGameProps
       if (bodyToCheck.some((seg) => seg.x === nx && seg.y === ny)) {
         gameAudio.gameOver(mutedRef.current);
         setGameState('GAME_OVER');
-        onFinishScore(scoreRef.current, `${scoreRef.current} pts (${countRef.current} splashes)`);
+        onFinishScore(scoreRef.current, `${scoreRef.current} pts (${countRef.current} targets)`);
         return;
       }
 
@@ -204,7 +204,7 @@ export function SnakeGame({ muted, personalBest, onFinishScore }: SnakeGameProps
           </div>
           <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-700">·</span>
           <div>
-            <span className="text-zinc-500 dark:text-zinc-400">Splashes </span>
+            <span className="text-zinc-500 dark:text-zinc-400">Targets </span>
             <span className="font-mono font-bold tabular-nums text-violet-600 dark:text-violet-400">
               {splashesCollected}
             </span>
@@ -272,15 +272,15 @@ export function SnakeGame({ muted, personalBest, onFinishScore }: SnakeGameProps
           <div className="absolute inset-0 bg-zinc-950/85 backdrop-blur-sm flex flex-col items-center justify-center p-5 text-center text-white space-y-3.5">
             <h3 className="font-display text-xl sm:text-2xl font-bold tracking-tight">
               {gameState === 'TITLE_MENU'
-                ? 'Color Splash Snake'
+                ? 'Orbit Snake'
                 : gameState === 'PAUSED'
                   ? 'Game Paused'
                   : 'Round Complete'}
             </h3>
             <p className="text-xs text-zinc-300 max-w-xs leading-relaxed">
               {gameState === 'GAME_OVER'
-                ? `Final Score: ${score} points across ${splashesCollected} color splashes.`
-                : 'Use the Arrow Pad, Joystick, Swipes, or Keyboard arrows to collect Rag Day color splashes.'}
+                ? `Final Score: ${score} points across ${splashesCollected} targets.`
+                : 'Use the Arrow Pad, Joystick, Swipes, or Keyboard arrows to collect orbit targets.'}
             </p>
             <button
               type="button"

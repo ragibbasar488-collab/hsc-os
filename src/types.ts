@@ -19,7 +19,6 @@ export interface User {
   created_at: string;
   is_online?: boolean;
   posts_count?: number;
-  memories_count?: number;
 }
 
 export interface Post {
@@ -54,6 +53,13 @@ export interface PostComment {
   author_role: UserRole;
 }
 
+export interface ChatAttachment {
+  url: string;
+  name: string;
+  mimeType: string;
+  size: number;
+}
+
 export interface ChatMessage {
   id: string;
   sender_id: string;
@@ -63,6 +69,10 @@ export interface ChatMessage {
   image_url: string;
   voice_url: string;
   voice_duration: number;
+  attachment_url: string;
+  attachment_name: string;
+  attachment_type: string;
+  attachment_size: number;
   read_at: string | null;
   created_at: string;
   sender_name: string;
@@ -89,16 +99,14 @@ export interface ConversationPeer {
     content: string;
     image_url: string;
     voice_url: string;
+    attachment_name?: string;
+    attachment_type?: string;
     read_at: string | null;
     created_at: string;
   } | null;
 }
 
-export type NoticeCategory =
-  | 'T-Shirt Collection'
-  | 'Event Schedule'
-  | 'Rag Day Instructions'
-  | 'General Notice';
+export type NoticeCategory = 'Academic Update' | 'Exam & Routine' | 'Study Resources' | 'General Notice';
 
 export interface Notice {
   id: string;
@@ -136,36 +144,11 @@ export interface Poll {
   is_expired: boolean;
 }
 
-export interface MemoryAlbum {
-  id: string;
-  title: string;
-  description: string;
-  cover_url: string;
-  photos_count: number;
-  created_at: string;
-}
-
-export interface MemoryItem {
-  id: string;
-  album_id: string;
-  album_title: string;
-  user_id: string;
-  caption: string;
-  image_url: string;
-  created_at: string;
-  author_name: string;
-  author_nickname: string;
-  author_section: string;
-  author_avatar: string;
-  likes_count: number;
-  liked_by_me: boolean;
-}
-
 export interface ReportItem {
   id: string;
   reporter_id: string;
   reporter_name: string;
-  target_type: 'post' | 'comment' | 'message' | 'memory' | 'farewell';
+  target_type: 'post' | 'comment' | 'message';
   target_id: string;
   target_parent_id?: string;
   target_preview: string;
@@ -208,44 +191,10 @@ export interface AdminStats {
   openReports: number;
   totalPosts: number;
   totalMessages: number;
-  totalMemories: number;
 }
 
-export interface RagDayEventConfig {
-  title: string;
-  eventDate: string;
-}
-
-export interface ScheduleItem {
-  id: string;
-  time_label: string;
-  title: string;
-  location: string;
-  description: string;
-  sort_order: number;
-  created_at: string;
-}
-
-export interface FarewellNote {
-  id: string;
-  author_id: string;
-  recipient_name: string;
-  message: string;
-  created_at: string;
-  author_name: string;
-  author_nickname: string;
-  author_section: string;
-  author_avatar: string;
-}
-
-export interface TShirtSummaryRow {
+export interface GroupEnrollmentRow {
   section: string;
-  S: number;
-  M: number;
-  L: number;
-  XL: number;
-  XXL: number;
-  Unset: number;
   total: number;
 }
 
@@ -280,33 +229,11 @@ export interface ModerationBundle {
     content: string;
     image_url: string;
     voice_url: string;
+    attachment_name?: string;
     created_at: string;
     sender_name: string;
     sender_section: string;
     sender_status: UserStatus;
-    author_is_permanent: boolean;
-  }>;
-  memories: Array<{
-    id: string;
-    user_id: string;
-    caption: string;
-    image_url: string;
-    album_title: string;
-    created_at: string;
-    author_name: string;
-    author_section: string;
-    author_status: UserStatus;
-    author_is_permanent: boolean;
-  }>;
-  farewellNotes: Array<{
-    id: string;
-    author_id: string;
-    recipient_name: string;
-    message: string;
-    created_at: string;
-    author_name: string;
-    author_section: string;
-    author_status: UserStatus;
     author_is_permanent: boolean;
   }>;
 }

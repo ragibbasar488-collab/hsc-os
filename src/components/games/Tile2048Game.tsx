@@ -255,7 +255,7 @@ export function Tile2048Game({ muted, personalBest, onFinishScore }: Tile2048Gam
         {gameState !== 'PLAYING' && (
           <div className="absolute inset-0 rounded-2xl bg-zinc-950/85 backdrop-blur-sm flex flex-col items-center justify-center p-5 text-center text-white space-y-3.5">
             <h3 className="font-display text-xl sm:text-2xl font-bold tracking-tight">
-              {gameState === 'TITLE_MENU' ? '2048 Batch Edition' : 'No Moves Remaining'}
+              {gameState === 'TITLE_MENU' ? '2048 Study Edition' : 'No Moves Remaining'}
             </h3>
             <p className="text-xs text-zinc-300 max-w-xs leading-relaxed">
               {gameState === 'GAME_OVER'

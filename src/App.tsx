@@ -3,10 +3,10 @@ import {
   BarChart3,
   Bell,
   BellRing,
-  CalendarClock,
-  Camera,
+  BookOpen,
   Download,
   Gamepad2,
+  GraduationCap,
   Home,
   LogOut,
   Megaphone,
@@ -17,11 +17,13 @@ import {
   Sun,
   User as UserIcon,
   Users,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AuthGate } from './components/AuthGate';
 import { Avatar } from './components/Avatar';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { FeedView } from './components/FeedView';
 import {
   NotificationToasts,
@@ -29,9 +31,8 @@ import {
   showDeviceNotification,
   type AppPopupNotification,
 } from './components/NotificationCenter';
-import { RagDayCountdown } from './components/RagDayCountdown';
 import { usePWAInstall } from './hooks/usePWAInstall';
-import { BATCH_SECTIONS, TSHIRT_SIZES } from './lib/api';
+import { isOfficialAcademicGroup } from './lib/api';
 import { firebaseAuth, persistenceReady, testConnection } from './lib/firebase';
 import {
   detectInAppBrowser,
@@ -44,7 +45,6 @@ import {
 import {
   subscribeToApprovedStudents,
   subscribeToDmThreads,
-  subscribeToEventConfig,
   subscribeToNewBatchMessagesSignal,
   subscribeToNewPostsSignal,
   subscribeToNotices,
@@ -52,7 +52,7 @@ import {
   syncAuthenticatedUser,
   updateLastSeenHeartbeat,
 } from './lib/store';
-import type { Notice, Poll, RagDayEventConfig, User } from './types';
+import type { Notice, Poll, User } from './types';
 
 const MessagingView = lazy(() =>
   import('./components/MessagingView').then((m) => ({ default: m.MessagingView }))
@@ -63,11 +63,11 @@ const NoticesView = lazy(() =>
 const PollsView = lazy(() =>
   import('./components/PollsView').then((m) => ({ default: m.PollsView }))
 );
-const MemoriesView = lazy(() =>
-  import('./components/MemoriesView').then((m) => ({ default: m.MemoriesView }))
+const ResourceLibraryView = lazy(() =>
+  import('./components/ResourceLibraryView').then((m) => ({ default: m.ResourceLibraryView }))
 );
-const RagDayHubView = lazy(() =>
-  import('./components/RagDayHubView').then((m) => ({ default: m.RagDayHubView }))
+const AcademicHubView = lazy(() =>
+  import('./components/AcademicHubView').then((m) => ({ default: m.AcademicHubView }))
 );
 const GamingZoneView = lazy(() =>
   import('./components/GamingZoneView').then((m) => ({ default: m.GamingZoneView }))
@@ -87,7 +87,7 @@ type NavTab =
   | 'messages'
   | 'notices'
   | 'polls'
-  | 'memories'
+  | 'resources'
   | 'hub'
   | 'games'
   | 'directory'
@@ -99,7 +99,7 @@ const VALID_TABS: ReadonlySet<NavTab> = new Set([
   'messages',
   'notices',
   'polls',
-  'memories',
+  'resources',
   'hub',
   'games',
   'directory',
@@ -110,10 +110,15 @@ const VALID_TABS: ReadonlySet<NavTab> = new Set([
 function readInitialRoute(): { tab: NavTab; peerId: string | null } {
   if (typeof window === 'undefined') return { tab: 'feed', peerId: null };
   const params = new URLSearchParams(window.location.search);
-  const rawTab = params.get('tab') as NavTab | null;
+  const rawTabParam = params.get('tab');
   const peer = params.get('peer');
-  const tab = rawTab && VALID_TABS.has(rawTab) ? rawTab : 'feed';
-  if (rawTab || peer) {
+  let tab: NavTab = 'feed';
+  if (rawTabParam === 'memories') {
+    tab = 'resources';
+  } else if (rawTabParam && VALID_TABS.has(rawTabParam as NavTab)) {
+    tab = rawTabParam as NavTab;
+  }
+  if (rawTabParam || peer) {
     window.history.replaceState({}, '', window.location.pathname);
   }
   return { tab, peerId: peer || null };
@@ -123,23 +128,20 @@ export default function App() {
   const [darkMode, setDarkMode] = useState(true);
   const [booting, setBooting] = useState(true);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [isOffline, setIsOffline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
 
   const initialRoute = useMemo(() => readInitialRoute(), []);
   const [activeTab, setActiveTab] = useState<NavTab>(initialRoute.tab);
   const [profileUserId, setProfileUserId] = useState<string | null>(null);
   const [dmPeerId, setDmPeerId] = useState<string | null>(initialRoute.peerId);
 
-  // Side rail summary data (real-time Firestore subscriptions)
   const [pinnedNotices, setPinnedNotices] = useState<Notice[]>([]);
   const [featuredPoll, setFeaturedPoll] = useState<Poll | null>(null);
   const [approvedPeers, setApprovedPeers] = useState<User[]>([]);
   const [onlineUserIds, setOnlineUserIds] = useState<string[]>([]);
-  const [eventConfig, setEventConfig] = useState<RagDayEventConfig>({
-    title: 'HSC Batch 27 Rag Day',
-    eventDate: '2026-12-18T09:00:00.000Z',
-  });
 
-  // Real-time & background Web Push notifications state
   const [toasts, setToasts] = useState<AppPopupNotification[]>([]);
   const [unreadDmCount, setUnreadDmCount] = useState(0);
   const [alertsSound, setAlertsSound] = useState(true);
@@ -150,7 +152,8 @@ export default function App() {
   const [testingPush, setTestingPush] = useState(false);
   const [pushNotice, setPushNotice] = useState<string | null>(null);
   const [bannerDismissed, setBannerDismissed] = useState<boolean>(() =>
-    typeof window !== 'undefined' && window.sessionStorage.getItem('rv27_push_banner_dismissed') === '1'
+    typeof window !== 'undefined' &&
+    window.sessionStorage.getItem('hsc_os_push_banner_dismissed') === '1'
   );
   const { canInstall, isInstalled, isIOS, promptInstall } = usePWAInstall();
   const inAppBrowser = useMemo(() => detectInAppBrowser(), []);
@@ -169,6 +172,17 @@ export default function App() {
     if (darkMode) root.classList.add('dark');
     else root.classList.remove('dark');
   }, [darkMode]);
+
+  useEffect(() => {
+    const onOnline = () => setIsOffline(false);
+    const onOffline = () => setIsOffline(true);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
 
   useEffect(() => {
     testConnection();
@@ -224,8 +238,7 @@ export default function App() {
     currentUser &&
       currentUser.status === 'approved' &&
       currentUser.profile_completed === 1 &&
-      BATCH_SECTIONS.includes(currentUser.section) &&
-      TSHIRT_SIZES.includes(currentUser.tshirt_size)
+      isOfficialAcademicGroup(currentUser.section)
   );
 
   const openProfile = useCallback((userId: string) => {
@@ -265,14 +278,13 @@ export default function App() {
     []
   );
 
-  // Register Service Worker, listen for OS notification clicks, & sync existing Push subscription
   useEffect(() => {
     registerPushServiceWorker();
     if (!('serviceWorker' in navigator)) return;
 
     const handleSwMessage = (event: MessageEvent) => {
       const data = event.data as { type?: string; tab?: string; peerId?: string } | undefined;
-      if (data?.type !== 'RAGVERSE_NOTIFICATION_CLICK') return;
+      if (data?.type !== 'HSC_OS_NOTIFICATION_CLICK') return;
       const targetTab = data.tab as NavTab | undefined;
       if (targetTab && VALID_TABS.has(targetTab)) {
         setDmPeerId(data.peerId || null);
@@ -294,7 +306,6 @@ export default function App() {
     syncExistingPushSubscription();
   }, [isFullyReady, currentUser?.id]);
 
-  // Subscribe to live Firestore collections once authenticated & approved
   useEffect(() => {
     if (!isFullyReady || !currentUser) return;
 
@@ -322,10 +333,12 @@ export default function App() {
         );
       }
     });
+
     const unsubPolls = subscribeToPolls(currentUser.id, (all) => {
       const openPoll = all.find((p) => !p.is_expired) || all[0] || null;
       setFeaturedPoll(openPoll);
     });
+
     const unsubStudents = subscribeToApprovedStudents((students) => {
       setApprovedPeers(students);
       const nextOnline = students
@@ -339,41 +352,41 @@ export default function App() {
         return nextOnline;
       });
     });
-    const unsubEvent = subscribeToEventConfig((cfg) => {
-      setEventConfig(cfg);
-    });
 
-    // Real-time pop-up alerts for newly published posts
     const unsubPostAlerts = subscribeToNewPostsSignal(currentUser.id, (post) => {
       const body =
         post.content.trim() ||
-        (post.hasImage ? 'Shared a new photo in the feed' : 'Shared a new voice note');
+        (post.hasImage ? 'Shared a study photo in the feed' : 'Shared a new voice note');
       pushPopupNotification(
         {
           id: `post_${post.id}`,
           kind: 'post',
-          title: `${post.authorName} posted in Batch 27`,
+          title: `${post.authorName} posted in HSC Study Feed`,
           body,
         },
         () => setActiveTab('feed')
       );
     });
 
-    // Real-time pop-up alerts for newly received Batch Chat messages
     const unsubBatchAlerts = subscribeToNewBatchMessagesSignal(currentUser.id, (msg) => {
-      const viewingBatchInFocus =
+      const viewingGroupInFocus =
         activeTabRef.current === 'messages' &&
         !dmPeerIdRef.current &&
         document.visibilityState === 'visible';
-      if (viewingBatchInFocus) return;
+      if (viewingGroupInFocus) return;
 
       const body =
-        msg.content.trim() || (msg.hasVoice ? 'Sent a voice message' : 'Sent a photo');
+        msg.content.trim() ||
+        (msg.attachmentName
+          ? `Shared file: ${msg.attachmentName}`
+          : msg.hasVoice
+            ? 'Sent a voice message'
+            : 'Sent a photo');
       pushPopupNotification(
         {
           id: `bmsg_${msg.id}`,
           kind: 'batch',
-          title: `${msg.senderName} · Batch Group Chat`,
+          title: `${msg.senderName} · HSC Group Chat`,
           body,
         },
         () => {
@@ -383,7 +396,6 @@ export default function App() {
       );
     });
 
-    // Real-time pop-up alerts & unread badge for 1:1 Direct Messages
     let dmInit = false;
     const prevDmTimestamps = new Map<string, string>();
     const unsubDmAlerts = subscribeToDmThreads(currentUser.id, (threads) => {
@@ -411,7 +423,11 @@ export default function App() {
                 approvedPeersRef.current.find((p) => p.id === peerId)?.full_name || 'Classmate';
               const body =
                 last.content.trim() ||
-                (last.voice_url ? 'Sent you a voice message' : 'Sent you a photo');
+                (last.attachment_name
+                  ? `Sent you a file: ${last.attachment_name}`
+                  : last.voice_url
+                    ? 'Sent you a voice message'
+                    : 'Sent you a photo');
               pushPopupNotification(
                 {
                   id: `dm_${peerId}_${lastAt}`,
@@ -430,7 +446,6 @@ export default function App() {
       setUnreadDmCount(totalUnread);
     });
 
-    // Presence heartbeat
     updateLastSeenHeartbeat(currentUser.id);
     const heartbeat = window.setInterval(() => {
       updateLastSeenHeartbeat(currentUser.id);
@@ -440,7 +455,6 @@ export default function App() {
       unsubNotices();
       unsubPolls();
       unsubStudents();
-      unsubEvent();
       unsubPostAlerts();
       unsubBatchAlerts();
       unsubDmAlerts();
@@ -501,11 +515,11 @@ export default function App() {
       <div className="min-h-screen bg-white dark:bg-zinc-950 flex items-center justify-center">
         <div className="flex items-center gap-3 text-sm text-zinc-500">
           <img
-            src="/src/assets/images/brand_emblem_1795273030826.jpg"
-            alt="RAGVERSE 27"
+            src="/hsc-logo.svg"
+            alt="HSC ULTIMATE OS"
             className="h-9 w-9 rounded-xl object-cover"
           />
-          <span className="font-display font-semibold">Loading RAGVERSE 27...</span>
+          <span className="font-display font-semibold">Loading HSC ULTIMATE OS...</span>
         </div>
       </div>
     );
@@ -525,23 +539,31 @@ export default function App() {
   }
 
   const navItems: Array<{ id: NavTab; label: string; icon: typeof Home; adminOnly?: boolean }> = [
-    { id: 'feed', label: 'Feed', icon: Home },
+    { id: 'feed', label: 'Study Feed', icon: Home },
     { id: 'messages', label: 'Messages', icon: MessageCircle },
+    { id: 'hub', label: 'Academic Hub', icon: GraduationCap },
+    { id: 'resources', label: 'Resources', icon: BookOpen },
     { id: 'notices', label: 'Notices', icon: Megaphone },
     { id: 'polls', label: 'Polls', icon: BarChart3 },
-    { id: 'memories', label: 'Memories', icon: Camera },
-    { id: 'hub', label: 'Rag Day Hub', icon: CalendarClock },
-    { id: 'games', label: 'Gaming Zone', icon: Gamepad2 },
-    { id: 'directory', label: 'Batchmates', icon: Users },
+    { id: 'games', label: 'Break Arena', icon: Gamepad2 },
+    { id: 'directory', label: 'Students', icon: Users },
     { id: 'profile', label: 'Profile', icon: UserIcon },
     ...(currentUser?.role === 'admin'
       ? [{ id: 'admin' as NavTab, label: 'Admin', icon: ShieldCheck, adminOnly: true }]
       : []),
   ];
 
-  const mobileTabs = navItems.slice(0, 5);
+  const mobileTabIds: readonly NavTab[] = ['feed', 'messages', 'hub', 'resources', 'notices'];
+  const mobileTabs = mobileTabIds
+    .map((id) => navItems.find((n) => n.id === id))
+    .filter((item): item is NonNullable<typeof item> => Boolean(item));
+
   const wideWorkspace =
-    activeTab === 'messages' || activeTab === 'admin' || activeTab === 'memories' || activeTab === 'games';
+    activeTab === 'messages' ||
+    activeTab === 'admin' ||
+    activeTab === 'resources' ||
+    activeTab === 'hub' ||
+    activeTab === 'games';
 
   const alertsLabel =
     notifPermission !== 'granted'
@@ -551,11 +573,24 @@ export default function App() {
         : 'Phone Bar (Muted)';
 
   const showDeviceAlertBanner =
-    Boolean(pushNotice) || (notifPermission !== 'granted' && notifPermission !== 'unsupported' && !bannerDismissed);
+    Boolean(pushNotice) ||
+    (notifPermission !== 'granted' && notifPermission !== 'unsupported' && !bannerDismissed);
+
+  const pageHeadingMap: Record<NavTab, string> = {
+    feed: 'Study Feed',
+    messages: 'Group Chat & Direct Messages',
+    hub: 'Academic Hub — Chapters, Tasks & Focus Timer',
+    resources: 'HSC Resource Library',
+    notices: 'Academic Notices',
+    polls: 'Student Polls',
+    games: 'Study Break Arena',
+    directory: 'HSC Student Directory',
+    profile: 'Student Profile',
+    admin: 'Admin Moderation Console',
+  };
 
   return (
     <div className="min-h-screen bg-white dark:bg-zinc-950 text-zinc-950 dark:text-zinc-50 flex flex-col md:flex-row">
-      {/* Real-Time Pop-Up Notifications Overlay */}
       <NotificationToasts
         items={toasts}
         onDismiss={dismissToast}
@@ -584,15 +619,17 @@ export default function App() {
               className="flex items-center gap-2.5 text-left"
             >
               <img
-                src="/src/assets/images/brand_emblem_1795273030826.jpg"
-                alt="RAGVERSE 27"
+                src="/hsc-logo.svg"
+                alt="HSC ULTIMATE OS"
                 className="h-9 w-9 rounded-xl object-cover border border-zinc-200 dark:border-zinc-800"
               />
               <div>
                 <span className="font-display text-base font-bold tracking-tight block leading-none">
-                  RAGVERSE 27
+                  HSC ULTIMATE OS
                 </span>
-                <span className="text-[11px] text-zinc-500 dark:text-zinc-400">HSC Batch 27</span>
+                <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  Bangladesh HSC Platform
+                </span>
               </div>
             </button>
 
@@ -605,17 +642,6 @@ export default function App() {
               {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
           </div>
-
-          {currentUser && (
-            <div className={wideWorkspace ? 'block' : 'xl:hidden'}>
-              <RagDayCountdown
-                compact
-                eventConfig={eventConfig}
-                currentUser={currentUser}
-                onUpdated={setEventConfig}
-              />
-            </div>
-          )}
 
           <nav className="space-y-1">
             {navItems.map((item) => {
@@ -717,28 +743,30 @@ export default function App() {
         )}
       </aside>
 
-      {/* Mobile Top App Bar (compact 52px) */}
-      <header className="md:hidden sticky top-0 z-30 h-13 px-4 border-b border-zinc-200 dark:border-zinc-800 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md flex items-center justify-between">
+      {/* Mobile Top App Bar */}
+      <header className="md:hidden sticky top-0 z-30 h-13 px-3 border-b border-zinc-200 dark:border-zinc-800 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={() => setActiveTab('feed')}
-          className="flex items-center gap-2"
+          className="flex items-center gap-2 min-w-0"
         >
           <img
-            src="/src/assets/images/brand_emblem_1795273030826.jpg"
-            alt="RAGVERSE 27"
-            className="h-7 w-7 rounded-lg object-cover"
+            src="/hsc-logo.svg"
+            alt="HSC ULTIMATE OS"
+            className="h-7 w-7 rounded-lg object-cover shrink-0"
           />
-          <span className="font-display text-sm font-bold tracking-tight">RAGVERSE 27</span>
+          <span className="font-display text-sm font-bold tracking-tight truncate">
+            HSC ULTIMATE OS
+          </span>
         </button>
 
-        <div className="flex items-center gap-0.5">
+        <div className="flex items-center gap-0.5 shrink-0">
           <button
             type="button"
             onClick={handleToggleNotifications}
             aria-label={alertsLabel}
             title={alertsLabel}
-            className="h-10 w-10 flex items-center justify-center rounded-xl text-zinc-600 dark:text-zinc-300"
+            className="h-9 w-9 flex items-center justify-center rounded-xl text-zinc-600 dark:text-zinc-300"
           >
             {alertsSound ? (
               <BellRing className="h-4 w-4 text-violet-500" />
@@ -748,25 +776,37 @@ export default function App() {
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('hub')}
-            aria-label="Rag Day Schedule & Farewell Wall"
-            className="h-10 w-10 flex items-center justify-center rounded-xl text-zinc-600 dark:text-zinc-300"
+            onClick={() => setActiveTab('polls')}
+            aria-label="Student Polls"
+            className={`h-9 w-9 flex items-center justify-center rounded-xl ${
+              activeTab === 'polls'
+                ? 'text-violet-600 dark:text-violet-400 bg-violet-50 dark:bg-violet-950/40'
+                : 'text-zinc-600 dark:text-zinc-300'
+            }`}
           >
-            <CalendarClock className="h-4 w-4" />
+            <BarChart3 className="h-4 w-4" />
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('games')}
-            aria-label="Gaming Zone"
-            className="h-10 w-10 flex items-center justify-center rounded-xl text-zinc-600 dark:text-zinc-300"
+            aria-label="Study Break Arena"
+            className={`h-9 w-9 flex items-center justify-center rounded-xl ${
+              activeTab === 'games'
+                ? 'text-violet-600 dark:text-violet-400 bg-violet-50 dark:bg-violet-950/40'
+                : 'text-zinc-600 dark:text-zinc-300'
+            }`}
           >
             <Gamepad2 className="h-4 w-4" />
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('directory')}
-            aria-label="Batchmates Directory"
-            className="h-10 w-10 flex items-center justify-center rounded-xl text-zinc-600 dark:text-zinc-300"
+            aria-label="HSC Student Directory"
+            className={`h-9 w-9 flex items-center justify-center rounded-xl ${
+              activeTab === 'directory'
+                ? 'text-violet-600 dark:text-violet-400 bg-violet-50 dark:bg-violet-950/40'
+                : 'text-zinc-600 dark:text-zinc-300'
+            }`}
           >
             <Users className="h-4 w-4" />
           </button>
@@ -775,7 +815,11 @@ export default function App() {
               type="button"
               onClick={() => setActiveTab('admin')}
               aria-label="Admin Console"
-              className="h-10 w-10 flex items-center justify-center rounded-xl text-violet-600 dark:text-violet-400"
+              className={`h-9 w-9 flex items-center justify-center rounded-xl ${
+                activeTab === 'admin'
+                  ? 'bg-violet-50 dark:bg-violet-950/40 text-violet-600 dark:text-violet-400'
+                  : 'text-violet-600 dark:text-violet-400'
+              }`}
             >
               <ShieldCheck className="h-4 w-4" />
             </button>
@@ -784,7 +828,7 @@ export default function App() {
             type="button"
             onClick={() => setDarkMode((d) => !d)}
             aria-label="Toggle theme"
-            className="h-10 w-10 flex items-center justify-center rounded-xl text-zinc-600 dark:text-zinc-300"
+            className="h-9 w-9 flex items-center justify-center rounded-xl text-zinc-600 dark:text-zinc-300"
           >
             {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>
@@ -808,17 +852,32 @@ export default function App() {
         >
           {/* Desktop Top Contextual Strip */}
           <div className="hidden md:flex items-center justify-between px-6 h-14 border-b border-zinc-200 dark:border-zinc-800 sticky top-0 z-20 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md">
-            <h1 className="font-display text-sm font-bold capitalize">
-              {activeTab === 'directory'
-                ? 'HSC Batch 27 Directory'
-                : activeTab === 'hub'
-                  ? 'Rag Day Schedule & Farewell Wall'
-                  : activeTab === 'games'
-                    ? 'Batch 27 Gaming Zone'
-                    : activeTab}
-            </h1>
-            <span className="text-xs text-zinc-500 dark:text-zinc-400">Cloud synced</span>
+            <h1 className="font-display text-sm font-bold">{pageHeadingMap[activeTab]}</h1>
+            <span
+              className={`text-xs inline-flex items-center gap-1.5 ${
+                isOffline ? 'text-amber-600 dark:text-amber-400 font-medium' : 'text-zinc-500 dark:text-zinc-400'
+              }`}
+            >
+              {isOffline ? (
+                <>
+                  <WifiOff className="h-3.5 w-3.5" />
+                  Offline — changes will not sync until reconnected
+                </>
+              ) : (
+                'Cloud synced'
+              )}
+            </span>
           </div>
+
+          {/* Offline Notice Banner */}
+          {isOffline && (
+            <div className="border-b border-amber-200 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/40 px-4 py-2.5 flex items-center gap-2 text-xs text-amber-800 dark:text-amber-200">
+              <WifiOff className="h-4 w-4 shrink-0" />
+              <span>
+                You are currently offline. Live feed, chat, and file uploads require an active internet connection.
+              </span>
+            </div>
+          )}
 
           {/* Device Notification Bar & PWA Install Banner */}
           {showDeviceAlertBanner && (
@@ -839,7 +898,7 @@ export default function App() {
                   )}
                   {isRunningInIframe() && notifPermission !== 'granted' && !pushNotice && (
                     <p className="text-[11px] text-zinc-600 dark:text-zinc-400 mt-0.5">
-                      If prompted inside preview doesn&apos;t stick, open RagVerse-27 directly in your phone browser tab and tap Allow.
+                      If prompted inside preview doesn&apos;t stick, open HSC ULTIMATE OS directly in your browser tab and tap Allow.
                     </p>
                   )}
                 </div>
@@ -881,7 +940,7 @@ export default function App() {
                   onClick={() => {
                     setPushNotice(null);
                     setBannerDismissed(true);
-                    window.sessionStorage.setItem('rv27_push_banner_dismissed', '1');
+                    window.sessionStorage.setItem('hsc_os_push_banner_dismissed', '1');
                   }}
                   className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-500 hover:bg-violet-100 dark:hover:bg-violet-900/40"
                 >
@@ -891,99 +950,112 @@ export default function App() {
             </div>
           )}
 
-          <Suspense
-            fallback={
-              <div className="p-10 text-center text-xs text-zinc-500">Loading view...</div>
-            }
-          >
-            {activeTab === 'feed' && currentUser && (
-              <FeedView
-                currentUser={currentUser}
-                onlineUserIds={onlineUserIds}
-                pinnedNotices={pinnedNotices}
-                onViewProfile={openProfile}
-                onOpenNotices={() => setActiveTab('notices')}
-              />
-            )}
-
-            {activeTab === 'messages' && currentUser && (
-              <MessagingView
-                currentUser={currentUser}
-                onlineUserIds={onlineUserIds}
-                initialPeerId={dmPeerId}
-                onViewProfile={openProfile}
-              />
-            )}
-
-            {activeTab === 'notices' && currentUser && <NoticesView currentUser={currentUser} />}
-
-            {activeTab === 'polls' && currentUser && <PollsView currentUser={currentUser} />}
-
-            {activeTab === 'memories' && currentUser && (
-              <MemoriesView currentUser={currentUser} onViewProfile={openProfile} />
-            )}
-
-            {activeTab === 'hub' && currentUser && (
-              <RagDayHubView currentUser={currentUser} onViewProfile={openProfile} />
-            )}
-
-            {activeTab === 'games' && currentUser && (
-              <GamingZoneView currentUser={currentUser} onViewProfile={openProfile} />
-            )}
-
-            {activeTab === 'directory' && currentUser && (
-              <DirectoryView
-                currentUser={currentUser}
-                onlineUserIds={onlineUserIds}
-                onViewProfile={openProfile}
-                onMessageUser={openDirectMessage}
-              />
-            )}
-
-            {activeTab === 'profile' && currentUser && (
-              <div className="space-y-4">
-                <ProfileView
-                  profileUserId={profileUserId ?? currentUser.id}
+          <ErrorBoundary>
+            <Suspense
+              fallback={
+                <div className="p-10 text-center text-xs text-zinc-500">Loading workspace...</div>
+              }
+            >
+              {activeTab === 'feed' && currentUser && (
+                <FeedView
                   currentUser={currentUser}
                   onlineUserIds={onlineUserIds}
-                  onProfileUpdated={(u) => setCurrentUser(u)}
+                  pinnedNotices={pinnedNotices}
+                  onViewProfile={openProfile}
+                  onOpenNotices={() => setActiveTab('notices')}
+                />
+              )}
+
+              {activeTab === 'messages' && currentUser && (
+                <MessagingView
+                  currentUser={currentUser}
+                  onlineUserIds={onlineUserIds}
+                  initialPeerId={dmPeerId}
+                  onViewProfile={openProfile}
+                />
+              )}
+
+              {activeTab === 'notices' && currentUser && <NoticesView currentUser={currentUser} />}
+
+              {activeTab === 'polls' && currentUser && <PollsView currentUser={currentUser} />}
+
+              {activeTab === 'resources' && <ResourceLibraryView />}
+
+              {activeTab === 'hub' && currentUser && <AcademicHubView currentUser={currentUser} />}
+
+              {activeTab === 'games' && currentUser && (
+                <GamingZoneView currentUser={currentUser} onViewProfile={openProfile} />
+              )}
+
+              {activeTab === 'directory' && currentUser && (
+                <DirectoryView
+                  currentUser={currentUser}
+                  onlineUserIds={onlineUserIds}
                   onViewProfile={openProfile}
                   onMessageUser={openDirectMessage}
                 />
-                {(profileUserId === null || profileUserId === currentUser.id) && (
-                  <div className="px-6 pb-8 md:hidden">
-                    <button
-                      type="button"
-                      onClick={handleLogout}
-                      className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 py-2.5 text-xs font-medium text-zinc-600 dark:text-zinc-400"
-                    >
-                      Sign Out of RAGVERSE 27
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
+              )}
 
-            {activeTab === 'admin' && currentUser?.role === 'admin' && (
-              <AdminDashboardView
-                currentUser={currentUser}
-                onNavigateTab={(t) => setActiveTab(t)}
-              />
-            )}
-          </Suspense>
+              {activeTab === 'profile' && currentUser && (
+                <div className="space-y-4">
+                  <ProfileView
+                    profileUserId={profileUserId ?? currentUser.id}
+                    currentUser={currentUser}
+                    onlineUserIds={onlineUserIds}
+                    onProfileUpdated={(u) => setCurrentUser(u)}
+                    onViewProfile={openProfile}
+                    onMessageUser={openDirectMessage}
+                  />
+                  {(profileUserId === null || profileUserId === currentUser.id) && (
+                    <div className="px-6 pb-8 md:hidden">
+                      <button
+                        type="button"
+                        onClick={handleLogout}
+                        className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 py-2.5 text-xs font-medium text-zinc-600 dark:text-zinc-400"
+                      >
+                        Sign Out of HSC ULTIMATE OS
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {activeTab === 'admin' && currentUser?.role === 'admin' && (
+                <AdminDashboardView
+                  currentUser={currentUser}
+                  onNavigateTab={(t) => setActiveTab(t)}
+                />
+              )}
+            </Suspense>
+          </ErrorBoundary>
         </div>
       </main>
 
       {/* Right Utility Rail (Desktop XL) */}
       {!wideWorkspace && (
         <aside className="hidden xl:block w-80 shrink-0 p-5 space-y-6 sticky top-0 h-screen overflow-y-auto">
-          {currentUser && (
-            <RagDayCountdown
-              eventConfig={eventConfig}
-              currentUser={currentUser}
-              onUpdated={setEventConfig}
-            />
-          )}
+          {/* Student Stream Badge Card */}
+          <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4 space-y-2 bg-zinc-50/70 dark:bg-zinc-900/40">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-violet-600 dark:text-violet-400">
+                Academic Track
+              </span>
+              <GraduationCap className="h-4 w-4 text-violet-500" />
+            </div>
+            <p className="font-display text-sm font-bold text-zinc-950 dark:text-zinc-50">
+              {currentUser?.section || 'Science'}
+            </p>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              Bangladesh HSC Student Workspace — Science, Arts / Humanities & Commerce.
+            </p>
+            <button
+              type="button"
+              onClick={() => setActiveTab('hub')}
+              className="mt-1 inline-flex items-center gap-1.5 text-xs font-semibold text-violet-600 dark:text-violet-400 hover:underline"
+            >
+              Open Academic Hub
+            </button>
+          </div>
 
           {/* Pinned Notices Summary */}
           <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4 space-y-3">
@@ -1028,7 +1100,7 @@ export default function App() {
             <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4 space-y-2.5">
               <div className="flex items-center justify-between">
                 <h2 className="font-display text-xs font-bold uppercase tracking-wide text-zinc-500">
-                  Batch Poll
+                  Student Poll
                 </h2>
                 <button
                   type="button"
@@ -1047,7 +1119,7 @@ export default function App() {
             </div>
           )}
 
-          {/* Online Batchmates */}
+          {/* Online Students */}
           <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4 space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="font-display text-xs font-bold uppercase tracking-wide text-zinc-500">
@@ -1062,7 +1134,7 @@ export default function App() {
               </button>
             </div>
             {onlinePeers.length === 0 ? (
-              <p className="text-xs text-zinc-500">No other batchmates online at this moment.</p>
+              <p className="text-xs text-zinc-500">No other classmates online right now.</p>
             ) : (
               <div className="space-y-2.5">
                 {onlinePeers.slice(0, 8).map((p) => (
@@ -1118,7 +1190,9 @@ export default function App() {
                     </span>
                   )}
                 </span>
-                <span className="text-[10px] font-medium tracking-tight">{item.label}</span>
+                <span className="text-[10px] font-medium tracking-tight truncate max-w-full px-1">
+                  {item.label}
+                </span>
               </button>
             );
           })}

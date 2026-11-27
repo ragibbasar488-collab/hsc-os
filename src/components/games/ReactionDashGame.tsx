@@ -183,7 +183,7 @@ export function ReactionDashGame({ muted, personalBest, onFinishScore }: Reactio
               {avgMs} ms avg
             </p>
             <p className="text-xs text-zinc-600 dark:text-zinc-400">
-              Batch Score: <strong className="font-mono tabular-nums">{finalPoints} pts</strong>
+              Round Score: <strong className="font-mono tabular-nums">{finalPoints} pts</strong>
             </p>
             <span className="inline-flex items-center gap-2 rounded-xl bg-violet-600 px-5 py-2.5 text-sm font-semibold text-white">
               <Play className="h-4 w-4" />

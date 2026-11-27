@@ -23,7 +23,7 @@ export function PhotoPreviewModal({
   authorName,
   authorAvatar,
   metaLabel,
-  filenameBase = 'ragverse27-photo',
+  filenameBase = 'hsc-ultimate-photo',
   onClose,
 }: PhotoPreviewModalProps) {
   const [downloading, setDownloading] = useState(false);
@@ -73,7 +73,7 @@ export function PhotoPreviewModal({
         <div className="flex items-center gap-2.5 min-w-0">
           {authorName && <Avatar name={authorName} src={authorAvatar} size="sm" />}
           <div className="min-w-0">
-            <p className="text-sm font-semibold truncate">{authorName || 'RAGVERSE 27'}</p>
+            <p className="text-sm font-semibold truncate">{authorName || 'HSC ULTIMATE OS'}</p>
             {metaLabel && <p className="text-xs text-zinc-400 truncate">{metaLabel}</p>}
           </div>
         </div>

@@ -1,10 +1,13 @@
 {
-  "name": "RAGVERSE 27",
-  "description": "Private social network for HSC Batch 27 Rag Day — feed, real-time messaging, official announcements, live polls, and shared Rag Day memories.",
-  "requestFramePermissions": [
-    "microphone"
-  ],
+  "name": "HSC ULTIMATE OS",
+  "description": "A student learning and collaboration platform for Bangladesh HSC learners across Science, Arts/Humanities and Commerce/Business Studies.",
+  "requestFramePermissions": ["microphone"],
   "majorCapabilities": [
-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+    "HSC_ACADEMIC_WORKSPACE",
+    "STUDENT_COMMUNITY_AND_FEED",
+    "REALTIME_GROUP_AND_PRIVATE_MESSAGING",
+    "PDF_AND_DOCUMENT_SHARING",
+    "ACADEMIC_RESOURCES",
+    "ADMINISTRATION_AND_MODERATION"
   ]
 }

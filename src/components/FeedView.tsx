@@ -137,7 +137,7 @@ export function FeedView({
               rows={2}
               value={content}
               onChange={(e) => setContent(e.target.value)}
-              placeholder={`Share a Rag Day update, ${currentUser.nickname || currentUser.full_name.split(' ')[0]}...`}
+              placeholder={`Share a study note, link, or question, ${currentUser.nickname || currentUser.full_name.split(' ')[0]}...`}
               className="w-full resize-none bg-transparent text-[15px] text-zinc-950 dark:text-zinc-50 placeholder:text-zinc-400 focus:outline-none"
             />
 
@@ -231,10 +231,10 @@ export function FeedView({
       ) : posts.length === 0 ? (
         <div className="p-10 text-center">
           <h3 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
-            The Batch 27 feed is quiet
+            The study feed is quiet
           </h3>
           <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1">
-            Be the first student to drop a Rag Day thread, photo, or voice note above.
+            Be the first HSC student to share a study note, helpful link, photo, or voice note above.
           </p>
         </div>
       ) : (
@@ -271,7 +271,7 @@ export function FeedView({
                 Load More Posts
               </button>
             ) : (
-              <p className="text-xs text-zinc-400">You have reached the start of Batch 27 threads.</p>
+              <p className="text-xs text-zinc-400">You have reached the start of HSC study threads.</p>
             )}
           </div>
         </div>
