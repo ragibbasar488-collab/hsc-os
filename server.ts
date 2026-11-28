@@ -1,5 +1,5 @@
 import 'dotenv/config';
-import { GoogleGenAI, Modality, Type, type LiveServerMessage } from '@google/genai';
+import { GoogleGenAI, Modality, ThinkingLevel, Type, type LiveServerMessage } from '@google/genai';
 import express, { type Request } from 'express';
 import fs from 'fs';
 import http from 'http';
@@ -82,13 +82,114 @@ function resolveBaseUrl(req: Request): string {
   return `${proto}://${host}`;
 }
 
-function getGeminiClient(): GoogleGenAI | null {
+function getGeminiClient(apiVersion: 'v1beta' | 'v1alpha' = 'v1beta'): GoogleGenAI | null {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) return null;
   return new GoogleGenAI({
     apiKey,
+    apiVersion,
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
   });
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isTransientGeminiError(err: unknown): boolean {
+  const msg = String((err as { message?: unknown })?.message ?? err ?? '');
+  return /\b(429|500|502|503|504)\b|UNAVAILABLE|RESOURCE_EXHAUSTED|DEADLINE_EXCEEDED|high demand|overloaded|ECONNRESET|ETIMEDOUT|fetch failed/i.test(
+    msg
+  );
+}
+
+function formatFriendlyAiError(err: unknown, fallback = 'AI tutor is temporarily busy. Please try again.'): string {
+  const raw = err instanceof Error ? err.message : String(err ?? '');
+  if (!raw) return fallback;
+  if (/API_KEY_INVALID|PERMISSION_DENIED|403|key not valid/i.test(raw)) {
+    return 'AI service key needs attention in Settings > Secrets.';
+  }
+  if (/503|UNAVAILABLE|high demand|overloaded/i.test(raw)) {
+    return 'AI servers are experiencing temporary high demand. Please retry in a few seconds.';
+  }
+  if (/429|RESOURCE_EXHAUSTED|quota/i.test(raw)) {
+    return 'AI rate limit reached briefly. Please wait a few seconds and try again.';
+  }
+  if (raw.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as { error?: { message?: string } };
+      if (parsed?.error?.message) return parsed.error.message;
+    } catch {
+      // keep fallback below
+    }
+  }
+  return raw.length > 260 ? `${raw.slice(0, 260)}...` : raw;
+}
+
+function latexToReadableSpeech(input: string): string {
+  return input
+    .replace(/```[\s\S]*?```/g, ' code snippet ')
+    .replace(/\$\$([\s\S]*?)\$\$/g, ' $1 ')
+    .replace(/\$([^$]+)\$/g, ' $1 ')
+    .replace(/\\frac\{([^}]+)\}\{([^}]+)\}/g, '$1 over $2')
+    .replace(/\\sqrt\{([^}]+)\}/g, 'square root of $1')
+    .replace(/\\implies/g, ' implies ')
+    .replace(/\\cdot/g, ' times ')
+    .replace(/\\theta/g, 'theta')
+    .replace(/\\pi/g, 'pi')
+    .replace(/\\alpha/g, 'alpha')
+    .replace(/\\beta/g, 'beta')
+    .replace(/\\[a-zA-Z]+/g, ' ')
+    .replace(/[*_#`~{}]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function generateContentWithFallback(
+  ai: GoogleGenAI,
+  params: {
+    contents: unknown;
+    systemInstruction?: string;
+    thinkingLevel?: ThinkingLevel;
+    responseMimeType?: string;
+    responseSchema?: unknown;
+  }
+) {
+  const attempts: Array<{ model: string; useThinking: boolean; delayMs: number }> = [
+    { model: 'gemini-4-hydrogen', useThinking: true, delayMs: 0 },
+    { model: 'gemini-4-hydrogen', useThinking: true, delayMs: 650 },
+    { model: 'gemini-3.1-flash-lite', useThinking: false, delayMs: 350 },
+  ];
+
+  let lastErr: unknown;
+  for (const attempt of attempts) {
+    if (attempt.delayMs > 0) {
+      await sleepMs(attempt.delayMs);
+    }
+    try {
+      const config: Record<string, unknown> = {};
+      if (params.systemInstruction) config.systemInstruction = params.systemInstruction;
+      if (params.responseMimeType) config.responseMimeType = params.responseMimeType;
+      if (params.responseSchema) config.responseSchema = params.responseSchema;
+      if (attempt.useThinking && params.thinkingLevel) {
+        config.thinkingConfig = { thinkingLevel: params.thinkingLevel };
+      }
+
+      const response = await ai.models.generateContent({
+        model: attempt.model,
+        contents: params.contents as Parameters<typeof ai.models.generateContent>[0]['contents'],
+        config: config as Parameters<typeof ai.models.generateContent>[0]['config'],
+      });
+      return { response, modelUsed: attempt.model };
+    } catch (err) {
+      lastErr = err;
+      if (!isTransientGeminiError(err)) {
+        throw err;
+      }
+      console.warn(`Gemini attempt failed on ${attempt.model}:`, formatFriendlyAiError(err));
+    }
+  }
+  throw lastErr;
 }
 
 function sanitizeSvgMarkup(rawSvg: string): string | null {
@@ -843,7 +944,7 @@ async function startServer(): Promise<void> {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
-    const ai = getGeminiClient();
+    const ai = getGeminiClient('v1beta');
     if (!ai) {
       res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
       return;
@@ -852,6 +953,9 @@ async function startServer(): Promise<void> {
     const prompt = String(req.body?.prompt || '').trim().slice(0, 4000);
     const subject = cleanPushText(req.body?.subject, 'HSC Science / General', 80);
     const language = req.body?.language === 'bn' ? 'bn' : req.body?.language === 'bi' ? 'bi' : 'en';
+    const rawMode = String(req.body?.mode || 'cq');
+    const mode = ['cq', 'mcq', 'similar', 'essay'].includes(rawMode) ? rawMode : 'cq';
+    const fastMode = Boolean(req.body?.fastMode);
     const saveToNotes = Boolean(req.body?.saveToNotes);
     const imageBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64.trim() : '';
     const imageMimeType = typeof req.body?.imageMimeType === 'string' ? req.body.imageMimeType.trim() : '';
@@ -874,25 +978,32 @@ async function startServer(): Promise<void> {
 
     const langDirective =
       language === 'bn'
-        ? 'Respond primarily in clear Bangla (বাংলা) with standard English technical/mathematical symbols.'
+        ? 'Respond in clear, easy-to-understand Bangla (বাংলা) with standard English/math notation inside LaTeX ($...$ or $$...$$).'
         : language === 'bi'
-          ? 'Respond bilingually: concise clear English plus Bangla (বাংলা) summary for board exam mastery.'
-          : 'Respond in clear English suitable for Bangladesh NCTB HSC exams.';
+          ? 'Respond bilingually: clear step-by-step explanation in English + crisp Bangla (বাংলা) summary & board tip.'
+          : 'Respond in clear, concise English suitable for Bangladesh NCTB HSC board exams.';
+
+    const modeDirective =
+      mode === 'mcq'
+        ? 'Mode: Admission & Board MCQ Shortcut. Give the fastest shortcut formula, plug in numbers cleanly, state the exact final answer clearly, and add a 1-line mental-check tip.'
+        : mode === 'similar'
+          ? 'Mode: Practice Board Question Generator. Based on the student problem/photo, create 2 new Bangladesh HSC Board-style practice questions (1 CQ গ/ঘ style + 1 tricky MCQ) WITH complete worked solutions.'
+          : mode === 'essay'
+            ? 'Mode: Bangla / English Writing & Grammar Coach. Evaluate, correct mistakes, upgrade vocabulary/structure, and provide a board-exam full-mark model answer.'
+            : 'Mode: Full Step-by-Step Board Solution (CQ সৃজনশীল style). Use clear headings: 1. Given / প্রদত্ত তথ্য, 2. Formula / সূত্র, 3. Step-by-Step Derivation, 4. Final Answer / নির্ণেয় উত্তর, 5. Quick Board Tip.';
 
     parts.push({
-      text: `Subject: ${subject}\n${langDirective}\n\nStudent Question:\n${
-        prompt || 'Solve the HSC problem shown in this image step by step.'
+      text: `Subject: ${subject}\n${langDirective}\n${modeDirective}\n\nStudent Question:\n${
+        prompt || 'Read and solve the HSC problem shown in this image accurately, step by step.'
       }`,
     });
 
     try {
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const { response, modelUsed } = await generateContentWithFallback(ai, {
         contents: [{ role: 'user', parts }],
-        config: {
-          systemInstruction:
-            'You are an expert Bangladesh NCTB HSC teacher across Science, Humanities, and Business Studies. Give accurate formulas, clear step-by-step derivations (CQ gha/ga style), SI units, and concise board exam tips. Never fabricate facts if an image is illegible.',
-        },
+        thinkingLevel: fastMode ? ThinkingLevel.LOW : ThinkingLevel.MEDIUM,
+        systemInstruction:
+          'You are an expert, friendly Bangladesh NCTB HSC teacher across Science, Humanities, and Business Studies. Always verify calculations step-by-step before stating the final answer. Format math cleanly with $...$ (inline) and $$...$$ (display equations) — never write unmatched $ signs, and never use $ for regular words. Never fabricate illegible parts of an image; if a crop is cut off, note it honestly.',
       });
 
       const answerText = (response.text || '').trim();
@@ -910,11 +1021,11 @@ async function startServer(): Promise<void> {
         });
       }
 
-      res.json({ text: answerText, savedNote });
+      res.json({ text: answerText, savedNote, modelUsed });
     } catch (err) {
       console.error('Gemini solve failed:', err);
       res.status(502).json({
-        error: err instanceof Error ? err.message : 'AI solver request failed.',
+        error: formatFriendlyAiError(err, 'AI solver request failed. Please try again.'),
       });
     }
   });
@@ -931,7 +1042,7 @@ async function startServer(): Promise<void> {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
-    const ai = getGeminiClient();
+    const ai = getGeminiClient('v1beta');
     if (!ai) {
       res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
       return;
@@ -939,33 +1050,42 @@ async function startServer(): Promise<void> {
 
     const topic = cleanPushText(req.body?.topic, '', 300);
     const subject = cleanPushText(req.body?.subject, 'Physics / Biology', 80);
+    const language = req.body?.language === 'bn' ? 'bn' : 'en';
     if (!topic) {
       res.status(400).json({ error: 'Please specify a diagram topic.' });
       return;
     }
 
+    const diagramLangInstruction =
+      language === 'bn'
+        ? 'Write title, caption, and labels in clear Bangla (বাংলা) while keeping standard math/physics symbols (e.g. v_x, H, R, g) readable.'
+        : 'Write title, caption, and labels in clear standard English.';
+
     try {
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const { response } = await generateContentWithFallback(ai, {
         contents: `Create an accurate, high-contrast dark-theme educational vector diagram (SVG) for Bangladesh HSC ${subject}: "${topic}".
+${diagramLangInstruction}
 Use viewBox="0 0 640 360", dark background #09090b, clean geometric shapes/arrows/vectors/circuits/cells/curves, crisp readable sans-serif labels (#f4f4f5), violet (#8b5cf6), cyan (#22d3ee), amber (#f59e0b), and emerald (#10b981) accents. Return ONLY valid JSON matching the schema.`,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: { type: Type.STRING },
-              caption: { type: Type.STRING },
-              keyFormula: { type: Type.STRING },
-              labels: { type: Type.ARRAY, items: { type: Type.STRING } },
-              svgMarkup: { type: Type.STRING },
-            },
-            required: ['title', 'caption', 'keyFormula', 'labels', 'svgMarkup'],
+        thinkingLevel: ThinkingLevel.LOW,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            title: { type: Type.STRING },
+            caption: { type: Type.STRING },
+            keyFormula: { type: Type.STRING },
+            labels: { type: Type.ARRAY, items: { type: Type.STRING } },
+            svgMarkup: { type: Type.STRING },
           },
+          required: ['title', 'caption', 'keyFormula', 'labels', 'svgMarkup'],
         },
       });
 
-      const parsed = JSON.parse(response.text || '{}') as {
+      const rawJson = (response.text || '{}')
+        .replace(/^```json\s*/i, '')
+        .replace(/```\s*$/, '')
+        .trim();
+      const parsed = JSON.parse(rawJson) as {
         title?: string;
         caption?: string;
         keyFormula?: string;
@@ -988,7 +1108,52 @@ Use viewBox="0 0 640 360", dark background #09090b, clean geometric shapes/arrow
     } catch (err) {
       console.error('Gemini diagram failed:', err);
       res.status(502).json({
-        error: err instanceof Error ? err.message : 'Diagram generation failed.',
+        error: formatFriendlyAiError(err, 'Diagram generation is temporarily busy. Please try again.'),
+      });
+    }
+  });
+
+  app.post('/api/ai/translate', async (req, res) => {
+    const ipLimit = aiLimiter(`ai_translate:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ error: 'AI rate limit reached. Please wait a moment.' });
+      return;
+    }
+    const authCtx = await verifyBearerAuth(req);
+    if (!authCtx) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const ai = getGeminiClient('v1beta');
+    if (!ai) {
+      res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+
+    const rawText = String(req.body?.text || '').trim().slice(0, 9000);
+    const targetLang = req.body?.targetLang === 'bn' ? 'bn' : 'en';
+    if (!rawText) {
+      res.status(400).json({ error: 'Text to translate is required.' });
+      return;
+    }
+
+    const targetName = targetLang === 'bn' ? 'Bangla (বাংলা)' : 'English';
+    try {
+      const { response } = await generateContentWithFallback(ai, {
+        contents: `Translate the following Bangladesh HSC study solution into natural, accurate ${targetName}.
+CRITICAL RULES:
+- Keep EVERY LaTeX math block ($...$ and $$...$$), variable name, number, SI unit, chemical formula, and Markdown structure verbatim.
+- Only translate the prose, explanations, headings, and tips into ${targetName}.
+- Do not add commentary or preambles; output ONLY the translated study text.\n\n---\n${rawText}`,
+        thinkingLevel: ThinkingLevel.LOW,
+      });
+      const translatedText = (response.text || '').trim() || rawText;
+      res.json({ translatedText });
+    } catch (err) {
+      console.error('Gemini translate failed:', err);
+      res.status(502).json({
+        error: formatFriendlyAiError(err, 'Translation is temporarily unavailable. Please try again.'),
       });
     }
   });
@@ -1005,13 +1170,14 @@ Use viewBox="0 0 640 360", dark background #09090b, clean geometric shapes/arrow
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
-    const ai = getGeminiClient();
+    const ai = getGeminiClient('v1beta');
     if (!ai) {
       res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
       return;
     }
 
-    const text = String(req.body?.text || '').trim().slice(0, 1800);
+    const rawText = String(req.body?.text || '').trim().slice(0, 1800);
+    const text = latexToReadableSpeech(rawText);
     const allowedVoices = new Set(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']);
     const voiceName = allowedVoices.has(String(req.body?.voiceName))
       ? String(req.body.voiceName)
@@ -1022,36 +1188,45 @@ Use viewBox="0 0 640 360", dark background #09090b, clean geometric shapes/arrow
       return;
     }
 
-    try {
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.8-flash-lite-tts',
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text }],
-          },
-        ],
-        config: {
+    const ttsAttempts: Array<{ model: string; withSpeechConfig: boolean }> = [
+      { model: 'gemini-3.8-flash-lite-tts', withSpeechConfig: true },
+      { model: 'gemini-3.8-flash-lite-tts', withSpeechConfig: false },
+      { model: 'gemini-3.8-flash-tts', withSpeechConfig: true },
+    ];
+
+    let lastErr: unknown;
+    for (const attempt of ttsAttempts) {
+      try {
+        const config: Record<string, unknown> = {
           responseModalities: ['AUDIO'],
-          speechConfig: {
+        };
+        if (attempt.withSpeechConfig) {
+          config.speechConfig = {
             voiceConfig: {
               prebuiltVoiceConfig: { voiceName },
             },
-          },
-        },
-      });
-      const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-      if (!base64Audio) {
-        res.status(502).json({ error: 'Speech synthesizer returned no audio.' });
-        return;
+          };
+        }
+        const response = await ai.models.generateContent({
+          model: attempt.model,
+          contents: [{ role: 'user', parts: [{ text }] }],
+          config: config as Parameters<typeof ai.models.generateContent>[0]['config'],
+        });
+        const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+        if (base64Audio) {
+          res.json({ audioDataUrl: `data:audio/wav;base64,${base64Audio}` });
+          return;
+        }
+      } catch (err) {
+        lastErr = err;
+        console.warn(`TTS attempt (${attempt.model}, speechConfig=${attempt.withSpeechConfig}) failed:`, formatFriendlyAiError(err));
       }
-      res.json({ audioDataUrl: `data:audio/wav;base64,${base64Audio}` });
-    } catch (err) {
-      console.error('Gemini TTS failed:', err);
-      res.status(502).json({
-        error: err instanceof Error ? err.message : 'Speech synthesis failed.',
-      });
     }
+
+    console.error('Gemini TTS failed:', lastErr);
+    res.status(502).json({
+      error: formatFriendlyAiError(lastErr, 'Speech synthesis could not complete right now.'),
+    });
   });
 
   app.get('/robots.txt', (req, res) => {
@@ -1147,9 +1322,10 @@ Use viewBox="0 0 640 360", dark background #09090b, clean geometric shapes/arrow
       const subject = cleanPushText(url.searchParams.get('subject'), 'HSC Science & Math', 80);
       const rawVoice = url.searchParams.get('voice') || 'Zephyr';
       const voiceName = allowedLiveVoices.has(rawVoice) ? rawVoice : 'Zephyr';
+      const lang = url.searchParams.get('lang') === 'bn' ? 'bn' : 'en';
 
       wss.handleUpgrade(req, socket, head, (ws: WebSocket) => {
-        wss.emit('connection', ws, req, { authCtx, subject, voiceName });
+        wss.emit('connection', ws, req, { authCtx, subject, voiceName, lang });
       });
     } catch {
       socket.destroy();
@@ -1161,9 +1337,9 @@ Use viewBox="0 0 640 360", dark background #09090b, clean geometric shapes/arrow
     async (
       clientWs: WebSocket,
       _req: http.IncomingMessage,
-      meta: { authCtx: { uid: string; name: string }; subject: string; voiceName: string }
+      meta: { authCtx: { uid: string; name: string }; subject: string; voiceName: string; lang: 'en' | 'bn' }
     ) => {
-      const ai = getGeminiClient();
+      const ai = getGeminiClient('v1beta');
       if (!ai) {
         clientWs.send(JSON.stringify({ error: 'GEMINI_API_KEY is not configured on the server.' }));
         clientWs.close();
@@ -1172,72 +1348,111 @@ Use viewBox="0 0 640 360", dark background #09090b, clean geometric shapes/arrow
 
       let session: Awaited<ReturnType<typeof ai.live.connect>> | null = null;
       let closed = false;
+      const keepAliveTimer = setInterval(() => {
+        if (clientWs.readyState === 1) {
+          try {
+            clientWs.ping();
+          } catch {
+            // ignore
+          }
+        }
+      }, 20_000);
+
+      const liveCallbacks = {
+        onmessage: (message: LiveServerMessage) => {
+          if (closed || clientWs.readyState !== 1) return;
+          const content = message.serverContent;
+          if (content?.inputTranscription?.text) {
+            clientWs.send(
+              JSON.stringify({ inputTranscript: content.inputTranscription.text })
+            );
+          }
+          if (content?.outputTranscription?.text) {
+            clientWs.send(
+              JSON.stringify({ outputTranscript: content.outputTranscription.text })
+            );
+          }
+          for (const part of content?.modelTurn?.parts ?? []) {
+            if (part.inlineData?.data) {
+              clientWs.send(JSON.stringify({ audio: part.inlineData.data }));
+            } else if (part.text && !content?.outputTranscription?.text) {
+              clientWs.send(JSON.stringify({ outputTranscript: part.text }));
+            }
+          }
+          if (content?.interrupted) {
+            clientWs.send(JSON.stringify({ interrupted: true }));
+          }
+          if (content?.turnComplete) {
+            clientWs.send(JSON.stringify({ turnComplete: true }));
+          }
+        },
+        onerror: (err: unknown) => {
+          console.error('Gemini Live stream error:', err);
+          if (!closed && clientWs.readyState === 1) {
+            clientWs.send(
+              JSON.stringify({
+                error: formatFriendlyAiError(err, 'Live tutor stream error.'),
+              })
+            );
+          }
+        },
+        onclose: () => {
+          clearInterval(keepAliveTimer);
+          if (!closed && clientWs.readyState === 1) {
+            clientWs.close();
+          }
+        },
+      };
+
+      const langNote =
+        meta.lang === 'bn'
+          ? 'Speak primarily in clear, natural Bangla (বাংলা) while pronouncing standard English scientific terms cleanly, unless the student speaks in English.'
+          : 'Speak primarily in clear English, and switch to Bangla if the student speaks or asks in Bangla.';
+
+      const systemInstruction = `You are an encouraging, concise Bangladesh HSC private tutor helping ${
+        meta.authCtx.name || 'a student'
+      } with ${meta.subject}. ${langNote} Explain formulas clearly and keep spoken replies crisp and interactive.`;
 
       try {
-        session = await ai.live.connect({
-          model: 'gemini-3.8-live',
-          config: {
-            responseModalities: [Modality.AUDIO],
-            inputAudioTranscription: {},
-            outputAudioTranscription: {},
-            speechConfig: {
-              voiceConfig: { prebuiltVoiceConfig: { voiceName: meta.voiceName } },
+        try {
+          session = await ai.live.connect({
+            model: 'gemini-3.8-live',
+            config: {
+              responseModalities: [Modality.AUDIO],
+              inputAudioTranscription: {},
+              outputAudioTranscription: {},
+              speechConfig: {
+                voiceConfig: { prebuiltVoiceConfig: { voiceName: meta.voiceName } },
+              },
+              systemInstruction,
             },
-            systemInstruction: `You are an encouraging, concise Bangladesh HSC private tutor helping ${
-              meta.authCtx.name || 'a student'
-            } with ${meta.subject}. Explain formulas clearly, switch smoothly between English and Bangla when asked, and keep spoken replies crisp and interactive.`,
-          },
-          callbacks: {
-            onmessage: (message: LiveServerMessage) => {
-              if (closed || clientWs.readyState !== 1) return;
-              const content = message.serverContent;
-              if (content?.inputTranscription?.text) {
-                clientWs.send(
-                  JSON.stringify({ inputTranscript: content.inputTranscription.text })
-                );
-              }
-              if (content?.outputTranscription?.text) {
-                clientWs.send(
-                  JSON.stringify({ outputTranscript: content.outputTranscription.text })
-                );
-              }
-              for (const part of content?.modelTurn?.parts ?? []) {
-                if (part.inlineData?.data) {
-                  clientWs.send(JSON.stringify({ audio: part.inlineData.data }));
-                }
-              }
-              if (content?.interrupted) {
-                clientWs.send(JSON.stringify({ interrupted: true }));
-              }
-              if (content?.turnComplete) {
-                clientWs.send(JSON.stringify({ turnComplete: true }));
-              }
+            callbacks: liveCallbacks,
+          });
+        } catch (primaryErr) {
+          console.warn('Live connect with transcription failed, retrying core audio config:', primaryErr);
+          session = await ai.live.connect({
+            model: 'gemini-3.8-live',
+            config: {
+              responseModalities: [Modality.AUDIO],
+              speechConfig: {
+                voiceConfig: { prebuiltVoiceConfig: { voiceName: meta.voiceName } },
+              },
+              systemInstruction,
             },
-            onerror: (err: unknown) => {
-              if (!closed && clientWs.readyState === 1) {
-                clientWs.send(
-                  JSON.stringify({
-                    error: err instanceof Error ? err.message : 'Live tutor stream error.',
-                  })
-                );
-              }
-            },
-            onclose: () => {
-              if (!closed && clientWs.readyState === 1) {
-                clientWs.close();
-              }
-            },
-          },
-        });
+            callbacks: liveCallbacks,
+          });
+        }
 
         if (clientWs.readyState === 1) {
           clientWs.send(JSON.stringify({ ready: true }));
         }
       } catch (err) {
+        clearInterval(keepAliveTimer);
+        console.error('Gemini Live connect failed:', err);
         if (clientWs.readyState === 1) {
           clientWs.send(
             JSON.stringify({
-              error: err instanceof Error ? err.message : 'Unable to connect Gemini Live Tutor.',
+              error: formatFriendlyAiError(err, 'Unable to connect Gemini Live Tutor right now.'),
             })
           );
           clientWs.close();
@@ -1263,6 +1478,7 @@ Use viewBox="0 0 640 360", dark background #09090b, clean geometric shapes/arrow
 
       clientWs.on('close', () => {
         closed = true;
+        clearInterval(keepAliveTimer);
         try {
           session?.close();
         } catch {

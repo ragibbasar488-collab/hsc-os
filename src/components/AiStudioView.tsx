@@ -1,10 +1,14 @@
 import {
   BookMarked,
+  Check,
   Clock,
+  Copy,
   Download,
   Eraser,
   Headphones,
   ImagePlus,
+  Languages,
+  Layers,
   Mic,
   MicOff,
   PenTool,
@@ -14,9 +18,19 @@ import {
   Square,
   Trash2,
   Volume2,
+  VolumeX,
   Waves,
+  Zap,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
+import {
+  containsBanglaScript,
+  tLabel,
+  translateAiResponse,
+  translateSubjectLabel,
+  type AppLanguage,
+} from '../lib/i18n';
+import { createFlashcardDeck } from '../lib/store';
 import {
   addStudyLogSql,
   askAiSolver,
@@ -24,13 +38,17 @@ import {
   generateAiDiagram,
   generateAiTts,
   getFreshIdToken,
+  type AiSolverMode,
   type SqlAiNote,
   type SqlStudyLog,
 } from '../lib/studyApi';
-import type { User } from '../types';
+import type { FlashcardItem, User } from '../types';
+import { RichMathText, stripLatexToPlainText } from './RichMathText';
 
 interface AiStudioViewProps {
   currentUser: User;
+  appLang?: AppLanguage;
+  onChangeLang?: (lang: AppLanguage) => void;
 }
 
 type StudioTab = 'tutor' | 'solver' | 'diagram' | 'soundscape';
@@ -45,6 +63,147 @@ const HSC_SUBJECTS = [
   'Economics, Civics & Humanities',
   'Bangla & English Grammar',
 ];
+
+const SOLVER_MODES: Array<{
+  id: AiSolverMode;
+  labelEn: string;
+  labelBn: string;
+  hintEn: string;
+  hintBn: string;
+}> = [
+  {
+    id: 'cq',
+    labelEn: 'Step-by-Step CQ',
+    labelBn: 'ধাপে ধাপে সৃজনশীল',
+    hintEn: 'Full board derivation',
+    hintBn: 'পূর্ণাঙ্গ বোর্ড সমাধান',
+  },
+  {
+    id: 'mcq',
+    labelEn: 'MCQ Shortcut',
+    labelBn: 'MCQ শর্টকাট',
+    hintEn: 'Fast admission trick',
+    hintBn: 'দ্রুত ভর্তি পরীক্ষার কৌশল',
+  },
+  {
+    id: 'similar',
+    labelEn: 'Practice Set',
+    labelBn: 'অনুশীলন সেট',
+    hintEn: 'Generate 2 new board Qs',
+    hintBn: 'নতুন ২টি বোর্ড প্রশ্ন',
+  },
+  {
+    id: 'essay',
+    labelEn: 'Writing Coach',
+    labelBn: 'রাইটিং কোচ',
+    hintEn: 'Grammar & paragraph polish',
+    hintBn: 'ব্যাকরণ ও অনুচ্ছেদ উন্নয়ন',
+  },
+];
+
+const QUICK_SAMPLE_PROBLEMS: Array<{
+  labelEn: string;
+  labelBn: string;
+  subject: string;
+  prompt: string;
+}> = [
+  {
+    labelEn: 'Calculus Tangent (DB)',
+    labelBn: 'স্পর্শক ও অন্তরীকরণ (ঢা.বো)',
+    subject: 'Higher Math 1st & 2nd Paper',
+    prompt:
+      'c এর মান কত হলে, y = cx(1 - x) বক্ররেখা এবং x-অক্ষের ছেদবিন্দুতে অঙ্কিত বক্ররেখার স্পর্শক x-অক্ষের সাথে 30° কোণ উৎপন্ন করবে?',
+  },
+  {
+    labelEn: 'Projectile Motion',
+    labelBn: 'প্রাসের গতি অঙ্ক',
+    subject: 'Physics 1st & 2nd Paper',
+    prompt:
+      'A cricket ball is thrown at 30 m/s at an angle of 35° with horizontal. Find Time of Flight T, Maximum Height H, and Horizontal Range R.',
+  },
+  {
+    labelEn: 'Buffer pH Mix',
+    labelBn: 'বাফার দ্রবণের pH',
+    subject: 'Chemistry 1st & 2nd Paper',
+    prompt:
+      '50 mL 0.1 M CH3COOH (Ka = 1.8 x 10^-5) is mixed with 20 mL 0.1 M NaOH. Calculate the resulting pH of the buffer mixture.',
+  },
+  {
+    labelEn: 'Quick Ratio Check',
+    labelBn: 'তারল্য অনুপাত হিসাব',
+    subject: 'Accounting & Finance',
+    prompt:
+      'Current Assets = 2,40,000 BDT, Closing Inventory = 60,000 BDT, Prepaid Expense = 20,000 BDT, Current Liabilities = 1,00,000 BDT. Find Current Ratio & Quick Ratio.',
+  },
+];
+
+const DIAGRAM_PRESETS: Array<{
+  labelEn: string;
+  labelBn: string;
+  subject: string;
+  topic: string;
+}> = [
+  {
+    labelEn: 'Projectile Trajectory',
+    labelBn: 'প্রাসের গতিপথ',
+    subject: 'Physics Optics / Mechanics',
+    topic: 'Projectile Motion Trajectory with vx, vy, angle theta and Maximum Height H',
+  },
+  {
+    labelEn: 'Wheatstone Bridge',
+    labelBn: 'হুইটস্টোন ব্রিজ',
+    subject: 'Physics Current Electricity',
+    topic: 'Balanced Wheatstone Bridge Circuit with P, Q, R, S resistors and Galvanometer G',
+  },
+  {
+    labelEn: 'Convex Lens Ray',
+    labelBn: 'উত্তল লেন্স রশ্মিচিত্র',
+    subject: 'Physics Optics',
+    topic: 'Convex Lens Ray Diagram for object beyond 2F forming inverted real image',
+  },
+  {
+    labelEn: 'Bohr Hydrogen Orbits',
+    labelBn: 'বোর হাইড্রোজেন পরমাণু',
+    subject: 'Chemistry Qualitative',
+    topic: 'Bohr Atomic Model n=1,2,3 energy shells with Lyman and Balmer electron transitions',
+  },
+  {
+    labelEn: 'Supply & Demand',
+    labelBn: 'চাহিদা ও জোগান লেখচিত্র',
+    subject: 'Economics',
+    topic: 'Market Equilibrium Curve showing Demand D, Supply S, and Equilibrium Point E(P*, Q*)',
+  },
+];
+
+function createAudioContextSafe(preferredRate: number): AudioContext {
+  try {
+    return new AudioContext({ sampleRate: preferredRate });
+  } catch {
+    return new AudioContext();
+  }
+}
+
+function downsampleBuffer(
+  buffer: Float32Array,
+  sampleRate: number,
+  outSampleRate = 16000
+): Float32Array {
+  if (sampleRate === outSampleRate || sampleRate <= 0) {
+    return buffer;
+  }
+  const ratio = sampleRate / outSampleRate;
+  const newLength = Math.max(1, Math.round(buffer.length / ratio));
+  const result = new Float32Array(newLength);
+  for (let i = 0; i < newLength; i++) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const s0 = buffer[idx] ?? 0;
+    const s1 = buffer[Math.min(idx + 1, buffer.length - 1)] ?? s0;
+    result[i] = s0 + (s1 - s0) * frac;
+  }
+  return result;
+}
 
 function floatTo16BitPcmBase64(float32: Float32Array): string {
   const bytes = new Uint8Array(float32.length * 2);
@@ -77,7 +236,24 @@ function base64Pcm24kToFloat32(base64: string): Float32Array {
   return float32;
 }
 
-export function AiStudioView({ currentUser }: AiStudioViewProps) {
+export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioViewProps) {
+  const [localLang, setLocalLang] = useState<AppLanguage>(() => {
+    if (typeof window === 'undefined') return 'en';
+    return window.localStorage.getItem('hsc_os_lang') === 'bn' ? 'bn' : 'en';
+  });
+  const lang: AppLanguage = appLang ?? localLang;
+  const t = (en: string, bnText: string) => tLabel(lang, en, bnText);
+
+  const setLanguage = (next: AppLanguage) => {
+    setLocalLang(next);
+    try {
+      window.localStorage.setItem('hsc_os_lang', next);
+    } catch {
+      // ignore storage errors
+    }
+    onChangeLang?.(next);
+  };
+
   const [activeTab, setActiveTab] = useState<StudioTab>('solver');
 
   // Shared Cloud SQL History
@@ -91,6 +267,8 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
   const [liveStatus, setLiveStatus] = useState<'idle' | 'connecting' | 'live'>('idle');
   const [liveError, setLiveError] = useState('');
   const [liveTextInput, setLiveTextInput] = useState('');
+  const [micMuted, setMicMuted] = useState(false);
+  const [micLevel, setMicLevel] = useState(0);
   const [transcripts, setTranscripts] = useState<Array<{ id: string; role: 'you' | 'tutor'; text: string }>>([]);
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -98,25 +276,44 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
   const outputCtxRef = useRef<AudioContext | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const zeroGainRef = useRef<GainNode | null>(null);
   const nextStartTimeRef = useRef<number>(0);
   const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
   const liveActiveRef = useRef<boolean>(false);
+  const micMutedRef = useRef<boolean>(false);
+  const hadExplicitLiveErrorRef = useRef<boolean>(false);
 
   // Tab 2: Multimodal STEM Solver & TTS
   const [solveSubject, setSolveSubject] = useState(HSC_SUBJECTS[0]);
-  const [solveLang, setSolveLang] = useState<'en' | 'bn' | 'bi'>('bi');
+  const [solveLang, setSolveLang] = useState<'en' | 'bn' | 'bi'>(() => lang);
+  const [solveMode, setSolveMode] = useState<AiSolverMode>('cq');
+  const [fastMode, setFastMode] = useState(false);
   const [solvePrompt, setSolvePrompt] = useState('');
   const [solveImage, setSolveImage] = useState<{ base64: string; mimeType: string; preview: string } | null>(null);
   const [saveToNotes, setSaveToNotes] = useState(true);
   const [solving, setSolving] = useState(false);
   const [solveError, setSolveError] = useState('');
   const [solveResult, setSolveResult] = useState('');
+  const [translatingResult, setTranslatingResult] = useState(false);
+  const [solvedModelUsed, setSolvedModelUsed] = useState('');
   const [ttsLoading, setTtsLoading] = useState(false);
   const [ttsAudioUrl, setTtsAudioUrl] = useState('');
+  const [browserSpeaking, setBrowserSpeaking] = useState(false);
+  const [ttsNotice, setTtsNotice] = useState('');
+  const [copiedAnswer, setCopiedAnswer] = useState(false);
+  const [savingFlashcard, setSavingFlashcard] = useState(false);
+  const [flashcardSavedMsg, setFlashcardSavedMsg] = useState('');
+
+  // Stores English/Bangla cached versions of the active solved solution for instant dynamic switching
+  const solveVersionsRef = useRef<{ en?: string; bn?: string; raw?: string }>({});
+  const translationSeqRef = useRef(0);
+  const prevAppLangRef = useRef<AppLanguage>(lang);
 
   // Tab 3: Diagram & Whiteboard
   const [diagramSubject, setDiagramSubject] = useState('Physics Optics / Mechanics');
-  const [diagramTopic, setDiagramTopic] = useState('Projectile Motion Trajectory with vx, vy and Maximum Height H');
+  const [diagramTopic, setDiagramTopic] = useState(
+    'Projectile Motion Trajectory with vx, vy and Maximum Height H'
+  );
   const [diagramLoading, setDiagramLoading] = useState(false);
   const [diagramError, setDiagramError] = useState('');
   const [diagramResult, setDiagramResult] = useState<{
@@ -157,9 +354,72 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
       .catch(() => {});
   }, []);
 
+  useEffect(() => {
+    micMutedRef.current = micMuted;
+  }, [micMuted]);
+
+  const stopBrowserSpeech = useCallback(() => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
+    }
+    setBrowserSpeaking(false);
+  }, []);
+
+  const translateActiveSolutionTo = useCallback(
+    async (targetLang: AppLanguage) => {
+      const versions = solveVersionsRef.current;
+      const existing = versions[targetLang];
+      if (existing) {
+        setSolveResult(existing);
+        return;
+      }
+      const source = versions.raw || versions.en || versions.bn;
+      if (!source || !source.trim()) return;
+
+      // If the source matches the target script already cleanly (and wasn't bilingual), skip extra call unless bilingual
+      const seq = ++translationSeqRef.current;
+      setTranslatingResult(true);
+      try {
+        const translated = await translateAiResponse(source, targetLang);
+        if (translationSeqRef.current !== seq) return;
+        solveVersionsRef.current = {
+          ...solveVersionsRef.current,
+          [targetLang]: translated,
+        };
+        setSolveResult(translated);
+        setTtsAudioUrl('');
+        stopBrowserSpeech();
+      } catch {
+        // Keep current readable text without breaking view if translation temporarily throttles
+      } finally {
+        if (translationSeqRef.current === seq) {
+          setTranslatingResult(false);
+        }
+      }
+    },
+    [stopBrowserSpeech]
+  );
+
+  // Dynamically sync solver output language & translate active AI solution when appLang switches
+  useEffect(() => {
+    if (prevAppLangRef.current === lang) return;
+    prevAppLangRef.current = lang;
+    setSolveLang(lang);
+
+    const hasResult = Boolean((solveVersionsRef.current.raw || '').trim());
+    if (hasResult) {
+      void translateActiveSolutionTo(lang);
+    }
+  }, [lang, translateActiveSolutionTo]);
+
   const stopLiveSession = useCallback(() => {
     liveActiveRef.current = false;
     setLiveStatus('idle');
+    setMicLevel(0);
     activeSourcesRef.current.forEach((src) => {
       try {
         src.stop();
@@ -176,6 +436,13 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
       // ignore
     }
     processorRef.current = null;
+
+    try {
+      zeroGainRef.current?.disconnect();
+    } catch {
+      // ignore
+    }
+    zeroGainRef.current = null;
 
     if (micStreamRef.current) {
       micStreamRef.current.getTracks().forEach((t) => t.stop());
@@ -210,12 +477,16 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
     return () => {
       stopLiveSession();
       stopSoundscape();
+      stopBrowserSpeech();
     };
-  }, [stopLiveSession, stopSoundscape]);
+  }, [stopLiveSession, stopSoundscape, stopBrowserSpeech]);
 
   const schedulePcmPlayback = useCallback((base64Pcm: string) => {
     const ctx = outputCtxRef.current;
     if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
     const samples = base64Pcm24kToFloat32(base64Pcm);
     if (samples.length === 0) return;
     const buffer = ctx.createBuffer(1, samples.length, 24000);
@@ -237,25 +508,46 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
 
   const startLiveSession = async () => {
     stopLiveSession();
+    hadExplicitLiveErrorRef.current = false;
     setLiveError('');
+    setMicMuted(false);
+    micMutedRef.current = false;
     setLiveStatus('connecting');
 
     try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error(
+          t(
+            'Microphone capture is not supported in this browser.',
+            'এই ব্রাউজারে মাইক্রোফোন সাপোর্ট নেই।'
+          )
+        );
+      }
+
       const token = await getFreshIdToken();
-      const inputCtx = new AudioContext({ sampleRate: 16000 });
-      const outputCtx = new AudioContext({ sampleRate: 24000 });
+      const inputCtx = createAudioContextSafe(16000);
+      const outputCtx = createAudioContextSafe(24000);
       await inputCtx.resume();
       await outputCtx.resume();
       inputCtxRef.current = inputCtx;
       outputCtxRef.current = outputCtx;
 
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
       micStreamRef.current = stream;
 
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const wsUrl = `${proto}//${window.location.host}/ws/live?token=${encodeURIComponent(
         token
-      )}&subject=${encodeURIComponent(liveSubject)}&voice=${encodeURIComponent(liveVoice)}`;
+      )}&subject=${encodeURIComponent(liveSubject)}&voice=${encodeURIComponent(
+        liveVoice
+      )}&lang=${encodeURIComponent(lang)}`;
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 
@@ -270,6 +562,7 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
             outputTranscript?: string;
           };
           if (msg.error) {
+            hadExplicitLiveErrorRef.current = true;
             setLiveError(msg.error);
             stopLiveSession();
             return;
@@ -310,58 +603,96 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
       };
 
       ws.onerror = () => {
-        setLiveError('Live Tutor WebSocket connection failed.');
+        if (!hadExplicitLiveErrorRef.current) {
+          setLiveError(
+            t(
+              'Live Tutor WebSocket connection failed. Please try again in a few seconds.',
+              'লাইভ টিউটর সংযোগ ব্যর্থ হয়েছে। কিছুক্ষণ পর আবার চেষ্টা করুন।'
+            )
+          );
+        }
         stopLiveSession();
       };
 
       ws.onclose = () => {
         if (liveActiveRef.current) {
           stopLiveSession();
+        } else {
+          setLiveStatus('idle');
         }
       };
 
       const source = inputCtx.createMediaStreamSource(stream);
       const processor = inputCtx.createScriptProcessor(4096, 1, 1);
+      const zeroGain = inputCtx.createGain();
+      zeroGain.gain.value = 0;
+
       processorRef.current = processor;
+      zeroGainRef.current = zeroGain;
       source.connect(processor);
-      processor.connect(inputCtx.destination);
+      processor.connect(zeroGain);
+      zeroGain.connect(inputCtx.destination);
 
       processor.onaudioprocess = (e) => {
-        if (!liveActiveRef.current) return;
+        if (!liveActiveRef.current || micMutedRef.current) {
+          setMicLevel(0);
+          return;
+        }
         const activeWs = wsRef.current;
         if (!activeWs || activeWs.readyState !== WebSocket.OPEN) return;
-        const pcmBase64 = floatTo16BitPcmBase64(e.inputBuffer.getChannelData(0));
+
+        const rawSamples = e.inputBuffer.getChannelData(0);
+        let sumSq = 0;
+        for (let i = 0; i < rawSamples.length; i += 8) {
+          sumSq += rawSamples[i] * rawSamples[i];
+        }
+        const rms = Math.sqrt(sumSq / Math.max(1, rawSamples.length / 8));
+        setMicLevel(Math.min(100, Math.round(rms * 420)));
+
+        const resampled = downsampleBuffer(rawSamples, inputCtx.sampleRate, 16000);
+        const pcmBase64 = floatTo16BitPcmBase64(resampled);
         activeWs.send(JSON.stringify({ audio: pcmBase64 }));
       };
     } catch (err) {
       setLiveError(
-        err instanceof Error ? err.message : 'Microphone access or Live Tutor initialization failed.'
+        err instanceof Error
+          ? err.message
+          : t(
+              'Microphone access or Live Tutor initialization failed.',
+              'মাইক্রোফোন অনুমতি বা লাইভ টিউটর চালু করা যায়নি।'
+            )
       );
       stopLiveSession();
     }
   };
 
-  const sendLiveTextNudge = () => {
-    const trimmed = liveTextInput.trim();
+  const sendLiveTextPrompt = (text: string) => {
+    const trimmed = text.trim();
     if (!trimmed || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
     wsRef.current.send(JSON.stringify({ text: trimmed }));
     setTranscripts((prev) => [
       ...prev.slice(-24),
-      { id: `u_${Date.now()}`, role: 'you', text: trimmed },
+      { id: `u_${Date.now()}_${Math.random()}`, role: 'you', text: trimmed },
     ]);
+  };
+
+  const sendLiveTextNudge = () => {
+    const trimmed = liveTextInput.trim();
+    if (!trimmed) return;
+    sendLiveTextPrompt(trimmed);
     setLiveTextInput('');
   };
 
-  // Tab 2: Photo upload + Solve + TTS
+  // Tab 2: Photo upload + Solve + TTS + Practice + Flashcard Export
   const handleSelectProblemImage = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
-      setSolveError('Please select a JPEG, PNG, or WebP image.');
+      setSolveError(t('Please select a JPEG, PNG, or WebP image.', 'অনুগ্রহ করে JPEG, PNG বা WebP ছবি নির্বাচন করুন।'));
       return;
     }
     if (file.size > 2_500_000) {
-      setSolveError('Image must be smaller than 2.5 MB.');
+      setSolveError(t('Image must be smaller than 2.5 MB.', 'ছবির সাইজ ২.৫ MB-এর কম হতে হবে।'));
       return;
     }
     const reader = new FileReader();
@@ -374,25 +705,42 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
     reader.readAsDataURL(file);
   };
 
-  const handleSolveQuestion = async () => {
+  const handleSolveQuestion = async (overrideMode?: AiSolverMode) => {
+    const modeToUse = overrideMode || solveMode;
+    translationSeqRef.current += 1;
+    setTranslatingResult(false);
     setSolveError('');
     setTtsAudioUrl('');
+    setTtsNotice('');
+    setFlashcardSavedMsg('');
+    stopBrowserSpeech();
     setSolving(true);
     try {
       const res = await askAiSolver({
         prompt: solvePrompt,
         subject: solveSubject,
         language: solveLang,
+        mode: modeToUse,
+        fastMode,
         imageBase64: solveImage?.base64,
         imageMimeType: solveImage?.mimeType,
         saveToNotes: saveToNotes && sqlConfigured,
       });
+      solveVersionsRef.current = {
+        raw: res.text,
+        ...(solveLang === 'en' ? { en: res.text } : solveLang === 'bn' ? { bn: res.text } : {}),
+      };
       setSolveResult(res.text);
+      setSolvedModelUsed(res.modelUsed || '');
       if (res.savedNote) {
         setAiNotes((prev) => [res.savedNote!, ...prev].slice(0, 20));
       }
     } catch (err) {
-      setSolveError(err instanceof Error ? err.message : 'AI solver request failed.');
+      setSolveError(
+        err instanceof Error
+          ? err.message
+          : t('AI solver request failed.', 'AI সমাধান অনুরোধ ব্যর্থ হয়েছে।')
+      );
     } finally {
       setSolving(false);
     }
@@ -400,15 +748,97 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
 
   const handleReadAloud = async () => {
     if (!solveResult.trim()) return;
+    stopBrowserSpeech();
     setTtsLoading(true);
     setSolveError('');
+    setTtsNotice('');
     try {
       const res = await generateAiTts({ text: solveResult.slice(0, 1800), voiceName: 'Kore' });
       setTtsAudioUrl(res.audioDataUrl);
-    } catch (err) {
-      setSolveError(err instanceof Error ? err.message : 'Speech synthesis failed.');
+    } catch {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        const cleanSpeech = stripLatexToPlainText(solveResult).slice(0, 1600);
+        const utter = new SpeechSynthesisUtterance(cleanSpeech);
+        utter.lang = containsBanglaScript(cleanSpeech) ? 'bn-BD' : 'en-US';
+        utter.rate = 0.98;
+        utter.onend = () => setBrowserSpeaking(false);
+        utter.onerror = () => setBrowserSpeaking(false);
+        window.speechSynthesis.cancel();
+        window.speechSynthesis.speak(utter);
+        setBrowserSpeaking(true);
+        setTtsNotice(
+          t(
+            'Playing via device voice fallback (Gemini TTS is temporarily busy).',
+            'ডিভাইসের নিজস্ব ভয়েসে শোনানো হচ্ছে (সার্ভার TTS সাময়িক ব্যস্ত)।'
+          )
+        );
+      } else {
+        setSolveError(
+          t(
+            'Speech synthesis could not start right now. Please try again.',
+            'ভয়েস চালু করা যায়নি। আবার চেষ্টা করুন।'
+          )
+        );
+      }
     } finally {
       setTtsLoading(false);
+    }
+  };
+
+  const handleCopyAnswer = async () => {
+    if (!solveResult.trim()) return;
+    try {
+      await navigator.clipboard.writeText(stripLatexToPlainText(solveResult));
+      setCopiedAnswer(true);
+      setTimeout(() => setCopiedAnswer(false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleSaveAsFlashcardDeck = async () => {
+    if (!solveResult.trim() || savingFlashcard) return;
+    setSavingFlashcard(true);
+    setFlashcardSavedMsg('');
+    try {
+      const now = new Date().toISOString();
+      const questionTitle = (solvePrompt.trim() || `${solveSubject} Photo Problem`).slice(0, 90);
+      const cleanAnswer = stripLatexToPlainText(solveResult);
+      const cards: FlashcardItem[] = [
+        {
+          id: `fc_${Date.now()}_1`,
+          front: solvePrompt.trim() || `Solve this ${solveSubject} problem step-by-step`,
+          back: cleanAnswer.slice(0, 1150),
+          hint: `Subject: ${solveSubject}`,
+          repetitions: 0,
+          intervalDays: 0,
+          easeFactor: 2.5,
+          lapses: 0,
+          dueAt: now,
+          lastReviewedAt: '',
+          createdAt: now,
+        },
+      ];
+      await createFlashcardDeck(currentUser.id, {
+        title: `AI Deck: ${questionTitle}`.slice(0, 110),
+        subject: solveSubject,
+        description: 'Created from AI Study Studio solution for spaced-repetition revision.',
+        cards,
+      });
+      setFlashcardSavedMsg(
+        t(
+          'Saved to Resource Library -> Flashcards!',
+          'রিসোর্স লাইব্রেরি -> ফ্ল্যাশকার্ডসে সংরক্ষিত হয়েছে!'
+        )
+      );
+    } catch (err) {
+      setSolveError(
+        err instanceof Error
+          ? err.message
+          : t('Could not save flashcard deck.', 'ফ্ল্যাশকার্ড ডেক সংরক্ষণ করা যায়নি।')
+      );
+    } finally {
+      setSavingFlashcard(false);
     }
   };
 
@@ -417,10 +847,18 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
     setDiagramError('');
     setDiagramLoading(true);
     try {
-      const res = await generateAiDiagram({ topic: diagramTopic, subject: diagramSubject });
+      const res = await generateAiDiagram({
+        topic: diagramTopic,
+        subject: diagramSubject,
+        language: lang,
+      });
       setDiagramResult(res);
     } catch (err) {
-      setDiagramError(err instanceof Error ? err.message : 'Diagram generation failed.');
+      setDiagramError(
+        err instanceof Error
+          ? err.message
+          : t('Diagram generation failed.', 'ডায়াগ্রাম তৈরি করা যায়নি।')
+      );
     } finally {
       setDiagramLoading(false);
     }
@@ -485,7 +923,6 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
     await ctx.resume();
     soundCtxRef.current = ctx;
 
-    // Pink noise buffer for soothing rain
     const bufferSize = ctx.sampleRate * 3;
     const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
     const data = noiseBuffer.getChannelData(0);
@@ -517,7 +954,6 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
     rainGain.connect(ctx.destination);
     noiseSrc.start();
 
-    // Binaural Focus Wave (200Hz L, 210Hz or 206Hz R)
     const merger = ctx.createChannelMerger(2);
     const oscL = ctx.createOscillator();
     const oscR = ctx.createOscillator();
@@ -560,7 +996,6 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
         if (prev <= 1) {
           window.clearInterval(id);
           setPomoRunning(false);
-          // Play crisp completion chime
           try {
             const c = new AudioContext();
             const o = c.createOscillator();
@@ -585,11 +1020,19 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
             })
               .then((res) => {
                 setStudyLogs((prevLogs) => [res.record, ...prevLogs].slice(0, 40));
-                setPomoMsg(`Completed ${pomoMinutes} min study block — saved to Cloud SQL!`);
+                setPomoMsg(
+                  lang === 'bn'
+                    ? `${pomoMinutes} মিনিটের স্টাডি সেশন সম্পন্ন — ক্লাউড SQL-এ সংরক্ষিত!`
+                    : `Completed ${pomoMinutes} min study block — saved to Cloud SQL!`
+                );
               })
               .catch(() => {});
           } else {
-            setPomoMsg(`Completed ${pomoMinutes} min study block!`);
+            setPomoMsg(
+              lang === 'bn'
+                ? `${pomoMinutes} মিনিটের স্টাডি সেশন সম্পন্ন!`
+                : `Completed ${pomoMinutes} min study block!`
+            );
           }
           return 0;
         }
@@ -597,47 +1040,93 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
       });
     }, 1000);
     return () => window.clearInterval(id);
-  }, [pomoRunning, pomoMinutes, pomoTopic, solveSubject, sqlConfigured]);
+  }, [pomoRunning, pomoMinutes, pomoTopic, solveSubject, sqlConfigured, lang]);
 
   return (
     <div className="p-4 sm:p-6 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="font-display text-xl font-bold tracking-tight">
-            AI Study Studio & Focus Lab
+            {t('AI Study Studio & Focus Lab', 'AI স্টাডি স্টুডিও ও ফোকাস ল্যাব')}
           </h2>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-            Live Voice Tutor, Photo STEM/CQ Solver with Bangla & English TTS, SVG Diagram Generator, Whiteboard & Binaural Focus Synth.
+            {t(
+              'Live Voice Tutor, Photo STEM & CQ Solver with KaTeX math rendering, Read Aloud TTS, Vector Diagrams & Focus Synth.',
+              'লাইভ ভয়েস টিউটর, ছবি ও সৃজনশীল (CQ) সমাধান, KaTeX গণিত ফরম্যাটিং, অডিও উচ্চারণ, ভেক্টর ডায়াগ্রাম ও ফোকাস সাউন্ড।'
+            )}
           </p>
         </div>
-        <span className="text-[11px] font-mono text-zinc-500 border border-zinc-200 dark:border-zinc-800 rounded-lg px-2.5 py-1">
-          Student: {currentUser.full_name}
-        </span>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <div
+            role="group"
+            aria-label={t('Select language', 'ভাষা নির্বাচন করুন')}
+            className="inline-flex rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 p-0.5 text-xs font-semibold"
+          >
+            <button
+              type="button"
+              onClick={() => setLanguage('en')}
+              className={`rounded-lg px-2.5 py-1 whitespace-nowrap transition-colors ${
+                lang === 'en'
+                  ? 'bg-violet-600 text-white'
+                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+              }`}
+            >
+              English
+            </button>
+            <button
+              type="button"
+              onClick={() => setLanguage('bn')}
+              className={`rounded-lg px-2.5 py-1 whitespace-nowrap transition-colors ${
+                lang === 'bn'
+                  ? 'bg-violet-600 text-white'
+                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+              }`}
+            >
+              বাংলা
+            </button>
+          </div>
+          <span className="text-xs font-mono text-zinc-500">
+            {t('Student:', 'শিক্ষার্থী:')} {currentUser.full_name}
+          </span>
+        </div>
       </div>
 
       {/* Studio Tabs */}
       <div className="flex flex-wrap gap-2 border-b border-zinc-200 dark:border-zinc-800 pb-3">
         {[
-          { id: 'solver' as StudioTab, label: 'STEM & Photo Solver', icon: Sparkles },
-          { id: 'tutor' as StudioTab, label: 'Live Voice Tutor', icon: Mic },
-          { id: 'diagram' as StudioTab, label: 'Diagram & Whiteboard', icon: PenTool },
-          { id: 'soundscape' as StudioTab, label: 'Focus Synth & Pomodoro', icon: Headphones },
-        ].map((t) => {
-          const Icon = t.icon;
-          const active = activeTab === t.id;
+          {
+            id: 'solver' as StudioTab,
+            label: t('STEM & Photo Solver', 'STEM ও ফটো সলভার'),
+            icon: Sparkles,
+          },
+          { id: 'tutor' as StudioTab, label: t('Live Voice Tutor', 'লাইভ ভয়েস টিউটর'), icon: Mic },
+          {
+            id: 'diagram' as StudioTab,
+            label: t('Diagram & Whiteboard', 'ডায়াগ্রাম ও হোয়াইটবোর্ড'),
+            icon: PenTool,
+          },
+          {
+            id: 'soundscape' as StudioTab,
+            label: t('Focus Synth & Pomodoro', 'ফোকাস সাউন্ড ও পোমোডোরো'),
+            icon: Headphones,
+          },
+        ].map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.id;
           return (
             <button
-              key={t.id}
+              key={tab.id}
               type="button"
-              onClick={() => setActiveTab(t.id)}
-              className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors ${
+              onClick={() => setActiveTab(tab.id)}
+              className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold whitespace-nowrap transition-colors ${
                 active
                   ? 'bg-violet-600 text-white'
                   : 'border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-900'
               }`}
             >
               <Icon className="h-3.5 w-3.5" />
-              {t.label}
+              {tab.label}
             </button>
           );
         })}
@@ -647,13 +1136,18 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
       {activeTab === 'tutor' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-5 rounded-2xl border border-zinc-200 dark:border-zinc-800 p-5 space-y-4 bg-zinc-50/70 dark:bg-zinc-900/40">
-            <h3 className="font-display text-base font-bold">Real-Time Voice Tutor</h3>
+            <h3 className="font-display text-base font-bold">
+              {t('Real-Time Voice Tutor', 'রিয়েল-টাইম ভয়েস টিউটর')}
+            </h3>
             <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              Speak directly with your HSC tutor over 16kHz/24kHz low-latency audio. Ask derivations, Bangla explanations, or oral viva practice.
+              {t(
+                'Speak directly with your HSC tutor over real-time 16kHz / 24kHz audio. Ask physics derivations, Bangla explanations, or oral board viva practice.',
+                'সরাসরি আপনার HSC টিউটরের সাথে বাংলায় বা ইংরেজিতে কথা বলুন। পদার্থবিজ্ঞানের প্রমাণ, সূত্রের ব্যাখ্যা বা মৌখিক ভাইভা অনুশীলন করুন।'
+              )}
             </p>
 
             <label className="block space-y-1 text-xs">
-              <span className="font-medium">Subject Context</span>
+              <span className="font-medium">{t('Subject Context', 'বিষয় নির্বাচন')}</span>
               <select
                 value={liveSubject}
                 disabled={liveStatus !== 'idle'}
@@ -662,14 +1156,14 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
               >
                 {HSC_SUBJECTS.map((s) => (
                   <option key={s} value={s}>
-                    {s}
+                    {translateSubjectLabel(s, lang)}
                   </option>
                 ))}
               </select>
             </label>
 
             <label className="block space-y-1 text-xs">
-              <span className="font-medium">Tutor Voice</span>
+              <span className="font-medium">{t('Tutor Voice', 'টিউটরের কণ্ঠস্বর')}</span>
               <select
                 value={liveVoice}
                 disabled={liveStatus !== 'idle'}
@@ -698,58 +1192,111 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
                   className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-violet-600 hover:bg-violet-500 px-4 py-2.5 text-xs font-semibold text-white"
                 >
                   <Mic className="h-4 w-4" />
-                  Start Live Voice Session
+                  {t('Start Live Voice Session', 'লাইভ ভয়েস সেশন শুরু করুন')}
                 </button>
               ) : (
-                <button
-                  type="button"
-                  onClick={stopLiveSession}
-                  className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-rose-600 hover:bg-rose-500 px-4 py-2.5 text-xs font-semibold text-white"
-                >
-                  <MicOff className="h-4 w-4" />
-                  {liveStatus === 'connecting' ? 'Connecting...' : 'End Voice Session'}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    disabled={liveStatus !== 'live'}
+                    onClick={() => setMicMuted((m) => !m)}
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2.5 text-xs font-semibold ${
+                      micMuted
+                        ? 'border-amber-500/50 bg-amber-500/10 text-amber-600 dark:text-amber-300'
+                        : 'border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200'
+                    }`}
+                  >
+                    {micMuted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4 text-emerald-500" />}
+                    {micMuted ? t('Unmute', 'আনমিউট') : t('Mute', 'মিউট')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={stopLiveSession}
+                    className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-rose-600 hover:bg-rose-500 px-4 py-2.5 text-xs font-semibold text-white"
+                  >
+                    <Square className="h-3.5 w-3.5" />
+                    {liveStatus === 'connecting'
+                      ? t('Connecting...', 'সংযোগ হচ্ছে...')
+                      : t('End Session', 'সেশন শেষ করুন')}
+                  </button>
+                </>
               )}
             </div>
 
+            {liveStatus === 'live' && (
+              <div className="space-y-2 pt-1">
+                <div className="flex items-center justify-between text-[11px] font-mono text-zinc-500">
+                  <span>{t('Mic Input Signal', 'মাইক্রোফোন সিগন্যাল')}</span>
+                  <span>{micMuted ? t('MUTED', 'মিউট') : `${micLevel}%`}</span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+                  <div
+                    className="h-full bg-emerald-500 transition-transform duration-75 origin-left"
+                    style={{ transform: `scaleX(${micLevel / 100})` }}
+                  />
+                </div>
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {[
+                    t('Quiz me on 3 HSC formulas', '৩টি HSC সূত্র নিয়ে কুইজ নিন'),
+                    t('Explain today’s topic in easy Bangla', 'সহজ বাংলায় আজকের বিষয়টি বুঝিয়ে দিন'),
+                    t('Give me 1 viva question', '১টি বোর্ড ভাইভা প্রশ্ন জিজ্ঞাসা করুন'),
+                  ].map((starter) => (
+                    <button
+                      key={starter}
+                      type="button"
+                      onClick={() => sendLiveTextPrompt(starter)}
+                      className="rounded-lg border border-zinc-200 dark:border-zinc-700 px-2.5 py-1 text-[11px] font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    >
+                      {starter}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="text-[11px] font-mono text-zinc-500 flex items-center justify-between pt-1">
-              <span>Status: {liveStatus.toUpperCase()}</span>
+              <span>
+                {t('Status:', 'অবস্থা:')} {liveStatus.toUpperCase()}
+              </span>
               <span>16kHz PCM In / 24kHz PCM Out</span>
             </div>
           </div>
 
-          <div className="lg:col-span-7 rounded-2xl border border-zinc-200 dark:border-zinc-800 flex flex-col h-[420px]">
+          <div className="lg:col-span-7 rounded-2xl border border-zinc-200 dark:border-zinc-800 flex flex-col h-[440px]">
             <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 flex items-center justify-between">
               <span className="font-display text-xs font-bold uppercase tracking-wide text-zinc-500">
-                Live Session Transcript
+                {t('Live Session Transcript', 'লাইভ কথোপকথনের বিবরণ')}
               </span>
               <button
                 type="button"
                 onClick={() => setTranscripts([])}
                 className="text-[11px] text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"
               >
-                Clear
+                {t('Clear', 'মুছুন')}
               </button>
             </div>
             <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
               {transcripts.length === 0 ? (
                 <p className="text-xs text-zinc-500 text-center mt-16">
-                  Start the voice session and ask any HSC Physics, Chemistry, Math, Biology, ICT, or Commerce question.
+                  {t(
+                    'Start the voice session and ask any HSC Physics, Chemistry, Math, Biology, ICT, or Commerce question.',
+                    'ভয়েস সেশন চালু করে পদার্থ, রসায়ন, গণিত, জীববিজ্ঞান, ICT বা বাণিজ্যের যেকোনো প্রশ্ন করুন।'
+                  )}
                 </p>
               ) : (
-                transcripts.map((t) => (
+                transcripts.map((msg) => (
                   <div
-                    key={t.id}
-                    className={`rounded-xl px-3.5 py-2 text-xs max-w-[85%] ${
-                      t.role === 'you'
-                        ? 'ml-auto bg-violet-600 text-white'
-                        : 'bg-zinc-100 dark:bg-zinc-900 text-zinc-800 dark:text-zinc-200'
+                    key={msg.id}
+                    className={`rounded-xl px-3.5 py-2.5 text-xs max-w-[85%] border ${
+                      msg.role === 'you'
+                        ? 'ml-auto bg-violet-600/10 border-violet-500/30'
+                        : 'bg-zinc-100 dark:bg-zinc-900 border-zinc-200 dark:border-zinc-800'
                     }`}
                   >
-                    <span className="block text-[10px] opacity-75 font-semibold mb-0.5">
-                      {t.role === 'you' ? 'You' : 'HSC Tutor'}
+                    <span className="block text-[10px] font-semibold text-violet-600 dark:text-violet-400 mb-1">
+                      {msg.role === 'you' ? t('You', 'আপনি') : t('HSC Tutor', 'HSC টিউটর')}
                     </span>
-                    {t.text}
+                    <RichMathText text={msg.text} compact />
                   </div>
                 ))
               )}
@@ -760,7 +1307,11 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
                 value={liveTextInput}
                 onChange={(e) => setLiveTextInput(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && sendLiveTextNudge()}
-                placeholder={liveStatus === 'live' ? 'Send a quick equation or hint to the tutor...' : 'Connect voice session first...'}
+                placeholder={
+                  liveStatus === 'live'
+                    ? t('Send a quick equation or hint to the tutor...', 'টিউটরকে একটি সমীকরণ বা প্রশ্ন পাঠান...')
+                    : t('Connect voice session first...', 'প্রথমে ভয়েস সেশন সংযুক্ত করুন...')
+                }
                 disabled={liveStatus !== 'live'}
                 className="flex-1 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-3 py-2 text-xs disabled:opacity-50"
               />
@@ -784,7 +1335,7 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
             <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-5 space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 <label className="space-y-1">
-                  <span className="font-medium">HSC Subject</span>
+                  <span className="font-medium">{t('HSC Subject', 'HSC বিষয়')}</span>
                   <select
                     value={solveSubject}
                     onChange={(e) => setSolveSubject(e.target.value)}
@@ -792,38 +1343,114 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
                   >
                     {HSC_SUBJECTS.map((s) => (
                       <option key={s} value={s}>
-                        {s}
+                        {translateSubjectLabel(s, lang)}
                       </option>
                     ))}
                   </select>
                 </label>
                 <label className="space-y-1">
-                  <span className="font-medium">Explanation Language</span>
+                  <span className="font-medium">{t('Explanation Language', 'ব্যাখ্যার ভাষা')}</span>
                   <select
                     value={solveLang}
-                    onChange={(e) => setSolveLang(e.target.value as typeof solveLang)}
+                    onChange={(e) => {
+                      const nextVal = e.target.value as typeof solveLang;
+                      setSolveLang(nextVal);
+                      if ((solveVersionsRef.current.raw || '').trim() && (nextVal === 'en' || nextVal === 'bn')) {
+                        void translateActiveSolutionTo(nextVal);
+                      }
+                    }}
                     className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-3 py-2"
                   >
-                    <option value="bi">Bilingual (English + বাংলা)</option>
-                    <option value="en">English (Board Standard)</option>
-                    <option value="bn">Bangla (বাংলা)</option>
+                    <option value="en">{t('English (Board Standard)', 'ইংরেজি (বোর্ড স্ট্যান্ডার্ড)')}</option>
+                    <option value="bn">{t('Bangla (বাংলা)', 'বাংলা')}</option>
+                    <option value="bi">{t('Bilingual (English + বাংলা)', 'দ্বিভাষিক (ইংরেজি + বাংলা)')}</option>
                   </select>
                 </label>
+              </div>
+
+              {/* Solver Mode Selector */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-medium text-zinc-700 dark:text-zinc-300">
+                    {t('Solve Format', 'সমাধানের ধরন')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setFastMode((v) => !v)}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                      fastMode
+                        ? 'border-amber-500/60 bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                        : 'border-zinc-200 dark:border-zinc-800 text-zinc-500'
+                    }`}
+                  >
+                    <Zap className="h-3 w-3" />
+                    {t(`Fast Mode ${fastMode ? 'ON' : 'OFF'}`, `দ্রুত মোড ${fastMode ? 'চালু' : 'বন্ধ'}`)}
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {SOLVER_MODES.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setSolveMode(m.id)}
+                      className={`rounded-xl border px-3 py-2 text-left transition-colors ${
+                        solveMode === m.id
+                          ? 'border-violet-600 bg-violet-600/10 text-violet-700 dark:text-violet-300'
+                          : 'border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-50 dark:hover:bg-zinc-900'
+                      }`}
+                    >
+                      <span className="block text-xs font-semibold truncate">
+                        {t(m.labelEn, m.labelBn)}
+                      </span>
+                      <span className="block text-[10px] opacity-75 truncate">
+                        {t(m.hintEn, m.hintBn)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
               </div>
 
               <textarea
                 rows={4}
                 value={solvePrompt}
                 onChange={(e) => setSolvePrompt(e.target.value)}
-                placeholder="Paste any HSC CQ (সৃজনশীল), math derivation, organic reaction, accounting ledger, or physics problem..."
+                placeholder={t(
+                  'Paste any HSC CQ (সৃজনশীল), math derivation, organic reaction, accounting ledger, or physics problem...',
+                  'যেকোনো HSC সৃজনশীল (CQ), গণিত প্রমাণ, জৈব রসায়ন বিক্রিয়া, হিসাববিজ্ঞান বা পদার্থবিজ্ঞানের সমস্যা লিখুন...'
+                )}
                 className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 p-3 text-xs focus:outline-none focus:ring-2 focus:ring-violet-500"
               />
+
+              {/* Quick Sample Problems */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-zinc-500 mr-1">
+                  {t('Try sample:', 'নমুনা প্রশ্ন:')}
+                </span>
+                {QUICK_SAMPLE_PROBLEMS.map((sample) => (
+                  <button
+                    key={sample.labelEn}
+                    type="button"
+                    onClick={() => {
+                      setSolveSubject(sample.subject);
+                      setSolvePrompt(sample.prompt);
+                      setSolveError('');
+                    }}
+                    className="rounded-lg border border-zinc-200 dark:border-zinc-800 px-2.5 py-1 text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:border-violet-500/50"
+                  >
+                    {t(sample.labelEn, sample.labelBn)}
+                  </button>
+                ))}
+              </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <label className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-2 text-xs font-medium cursor-pointer hover:bg-zinc-100 dark:hover:bg-zinc-900">
                     <ImagePlus className="h-3.5 w-3.5 text-violet-500" />
-                    <span>{solveImage ? 'Change Photo' : 'Attach Question Photo'}</span>
+                    <span>
+                      {solveImage
+                        ? t('Change Photo', 'ছবি পরিবর্তন')
+                        : t('Attach Question Photo', 'প্রশ্নের ছবি যুক্ত করুন')}
+                    </span>
                     <input
                       type="file"
                       accept="image/jpeg,image/png,image/webp"
@@ -837,7 +1464,7 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
                       onClick={() => setSolveImage(null)}
                       className="text-xs text-rose-500 hover:underline"
                     >
-                      Remove image
+                      {t('Remove image', 'ছবি সরান')}
                     </button>
                   )}
                 </div>
@@ -850,7 +1477,7 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
                       onChange={(e) => setSaveToNotes(e.target.checked)}
                       className="rounded accent-violet-600"
                     />
-                    Save to Cloud SQL Notes
+                    {t('Save to Cloud SQL Notes', 'ক্লাউড SQL নোটে সংরক্ষণ করুন')}
                   </label>
                 )}
               </div>
@@ -858,7 +1485,7 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
               {solveImage && (
                 <img
                   src={solveImage.preview}
-                  alt="Uploaded question preview"
+                  alt={t('Uploaded question preview', 'আপলোড করা প্রশ্নের ছবি')}
                   className="max-h-48 rounded-xl border border-zinc-200 dark:border-zinc-800 object-contain"
                 />
               )}
@@ -876,32 +1503,109 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
                 className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 py-2.5 text-xs font-semibold text-white"
               >
                 <Sparkles className="h-4 w-4" />
-                {solving ? 'Solving step by step...' : 'Solve with AI HSC Tutor'}
+                {solving
+                  ? t('Solving step by step...', 'ধাপে ধাপে সমাধান করা হচ্ছে...')
+                  : t('Solve with AI HSC Tutor', 'AI HSC টিউটর দিয়ে সমাধান করুন')}
               </button>
             </div>
 
             {solveResult && (
               <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-5 space-y-3 bg-zinc-50/70 dark:bg-zinc-900/40">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="font-display text-sm font-bold">Step-by-Step Solution</h3>
-                  <button
-                    type="button"
-                    disabled={ttsLoading}
-                    onClick={() => void handleReadAloud()}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-1.5 text-xs font-semibold hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50"
-                  >
-                    <Volume2 className="h-3.5 w-3.5 text-violet-500" />
-                    {ttsLoading ? 'Generating Voice...' : 'Read Aloud'}
-                  </button>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 dark:border-zinc-800 pb-3">
+                  <div>
+                    <h3 className="font-display text-sm font-bold">
+                      {t('Worked Solution', 'বিস্তারিত সমাধান')}
+                    </h3>
+                    <p className="text-[11px] text-zinc-500">
+                      {translateSubjectLabel(solveSubject, lang)}
+                      {solvedModelUsed ? ` · ${solvedModelUsed}` : ''}
+                      {translatingResult
+                        ? ` · ${t('Translating to English...', 'বাংলায় অনুবাদ হচ্ছে...')}`
+                        : ''}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={translatingResult}
+                      onClick={() => {
+                        const nextTarget: AppLanguage = lang === 'bn' ? 'en' : 'bn';
+                        setLanguage(nextTarget);
+                        void translateActiveSolutionTo(nextTarget);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-1.5 text-xs font-semibold hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50"
+                    >
+                      <Languages className="h-3.5 w-3.5 text-violet-500" />
+                      {lang === 'bn' ? 'View in English' : 'বাংলায় অনুবাদ'}
+                    </button>
+                    {browserSpeaking ? (
+                      <button
+                        type="button"
+                        onClick={stopBrowserSpeech}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-semibold text-rose-600 dark:text-rose-300"
+                      >
+                        <VolumeX className="h-3.5 w-3.5" />
+                        {t('Stop Voice', 'ভয়েস বন্ধ')}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={ttsLoading}
+                        onClick={() => void handleReadAloud()}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-1.5 text-xs font-semibold hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50"
+                      >
+                        <Volume2 className="h-3.5 w-3.5 text-violet-500" />
+                        {ttsLoading
+                          ? t('Generating Audio...', 'অডিও তৈরি হচ্ছে...')
+                          : t('Read Aloud', 'শুনুন')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyAnswer()}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-1.5 text-xs font-semibold hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    >
+                      {copiedAnswer ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+                      {copiedAnswer ? t('Copied', 'কপি হয়েছে') : t('Copy', 'কপি')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={solving}
+                      onClick={() => void handleSolveQuestion('similar')}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-1.5 text-xs font-semibold hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50"
+                    >
+                      <Sparkles className="h-3.5 w-3.5 text-amber-500" />
+                      {t('Practice Similar', 'অনুরূপ অনুশীলন')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingFlashcard}
+                      onClick={() => void handleSaveAsFlashcardDeck()}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-1.5 text-xs font-semibold hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50"
+                    >
+                      <Layers className="h-3.5 w-3.5 text-emerald-500" />
+                      {savingFlashcard
+                        ? t('Saving...', 'সংরক্ষণ হচ্ছে...')
+                        : t('Save Flashcard', 'ফ্ল্যাশকার্ড সেভ')}
+                    </button>
+                  </div>
                 </div>
+
+                {ttsNotice && (
+                  <p className="text-[11px] text-amber-600 dark:text-amber-300">{ttsNotice}</p>
+                )}
+
+                {flashcardSavedMsg && (
+                  <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                    {flashcardSavedMsg}
+                  </p>
+                )}
 
                 {ttsAudioUrl && (
                   <audio controls autoPlay src={ttsAudioUrl} className="w-full h-9" />
                 )}
 
-                <div className="whitespace-pre-wrap text-xs leading-relaxed text-zinc-800 dark:text-zinc-200 font-sans">
-                  {solveResult}
-                </div>
+                <RichMathText text={solveResult} />
               </div>
             )}
           </div>
@@ -910,23 +1614,51 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
           <aside className="lg:col-span-5 rounded-2xl border border-zinc-200 dark:border-zinc-800 overflow-hidden">
             <div className="px-4 py-3 bg-zinc-50 dark:bg-zinc-900/60 border-b border-zinc-200 dark:border-zinc-800 flex items-center gap-2">
               <BookMarked className="h-4 w-4 text-violet-500" />
-              <h3 className="font-display text-sm font-bold">Cloud SQL Saved AI Notes</h3>
+              <h3 className="font-display text-sm font-bold">
+                {t('Cloud SQL Saved AI Notes', 'ক্লাউড SQL-এ সংরক্ষিত AI নোটস')}
+              </h3>
             </div>
             {aiNotes.length === 0 ? (
               <p className="p-6 text-center text-xs text-zinc-500">
-                Solved questions saved to your notes will appear here across devices.
+                {t(
+                  'Solved questions saved to your notes will appear here across devices.',
+                  'সমাধান করা প্রশ্নগুলো সংরক্ষণ করলে সব ডিভাইস থেকেই এখানে দেখতে পাবেন।'
+                )}
               </p>
             ) : (
-              <div className="divide-y divide-zinc-200 dark:divide-zinc-800 max-h-[34rem] overflow-y-auto">
+              <div className="divide-y divide-zinc-200 dark:divide-zinc-800 max-h-[38rem] overflow-y-auto">
                 {aiNotes.map((note) => (
-                  <div key={note.id} className="p-4 space-y-1.5">
-                    <span className="text-[10px] font-semibold text-violet-600 dark:text-violet-400">
-                      {note.subject}
-                    </span>
+                  <div key={note.id} className="p-4 space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-semibold text-violet-600 dark:text-violet-400">
+                        {translateSubjectLabel(note.subject, lang)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          translationSeqRef.current += 1;
+                          setTranslatingResult(false);
+                          setSolveSubject(note.subject);
+                          setSolvePrompt(note.prompt === '[Image Question]' ? '' : note.prompt);
+                          const isNoteBn = containsBanglaScript(note.responseText);
+                          solveVersionsRef.current = {
+                            raw: note.responseText,
+                            ...(isNoteBn ? { bn: note.responseText } : { en: note.responseText }),
+                          };
+                          setSolveResult(note.responseText);
+                          if ((lang === 'bn' && !isNoteBn) || (lang === 'en' && isNoteBn)) {
+                            void translateActiveSolutionTo(lang);
+                          }
+                        }}
+                        className="text-zinc-500 hover:text-violet-600 dark:hover:text-violet-300 font-medium"
+                      >
+                        {t('Open full view', 'সম্পূর্ণ দেখুন')}
+                      </button>
+                    </div>
                     <p className="text-xs font-semibold line-clamp-2">{note.prompt}</p>
-                    <p className="text-[11px] text-zinc-600 dark:text-zinc-400 whitespace-pre-wrap line-clamp-4">
-                      {note.responseText}
-                    </p>
+                    <div className="max-h-32 overflow-hidden">
+                      <RichMathText text={note.responseText.slice(0, 420)} compact />
+                    </div>
                   </div>
                 ))}
               </div>
@@ -940,13 +1672,15 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
           {/* AI Vector Diagram Generator */}
           <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-5 space-y-4">
-            <h3 className="font-display text-sm font-bold">HSC Vector Diagram Generator</h3>
+            <h3 className="font-display text-sm font-bold">
+              {t('HSC Vector Diagram Generator', 'HSC ভেক্টর ডায়াগ্রাম জেনারেটর')}
+            </h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
               <input
                 type="text"
                 value={diagramSubject}
                 onChange={(e) => setDiagramSubject(e.target.value)}
-                placeholder="Subject (e.g. Physics, Biology)"
+                placeholder={t('Subject (e.g. Physics, Biology)', 'বিষয় (যেমন: পদার্থ, জীববিজ্ঞান)')}
                 className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-3 py-2"
               />
               <button
@@ -955,18 +1689,41 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
                 onClick={() => void handleGenerateDiagram()}
                 className="rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 px-4 py-2 font-semibold text-white"
               >
-                {diagramLoading ? 'Drawing Vector...' : 'Generate Study Diagram'}
+                {diagramLoading
+                  ? t('Drawing Vector...', 'চিত্র অঙ্কন হচ্ছে...')
+                  : t('Generate Study Diagram', 'স্টাডি ডায়াগ্রাম তৈরি করুন')}
               </button>
             </div>
             <input
               type="text"
               value={diagramTopic}
               onChange={(e) => setDiagramTopic(e.target.value)}
-              placeholder="Diagram prompt (e.g. Wheatstone Bridge Circuit, Plant Chloroplast, Concave Lens Ray Diagram)"
+              placeholder={t(
+                'Diagram prompt (e.g. Wheatstone Bridge Circuit, Plant Chloroplast, Concave Lens Ray Diagram)',
+                'ডায়াগ্রামের বিষয় লিখুন (যেমন: হুইটস্টোন ব্রিজ, ক্লোরোপ্লাস্ট, অবতল লেন্সের রশ্মিচিত্র)'
+              )}
               className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-3 py-2 text-xs"
             />
+            <div className="flex flex-wrap gap-1.5">
+              {DIAGRAM_PRESETS.map((preset) => (
+                <button
+                  key={preset.labelEn}
+                  type="button"
+                  onClick={() => {
+                    setDiagramSubject(preset.subject);
+                    setDiagramTopic(preset.topic);
+                    setDiagramError('');
+                  }}
+                  className="rounded-lg border border-zinc-200 dark:border-zinc-800 px-2.5 py-1 text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:border-violet-500/50"
+                >
+                  {t(preset.labelEn, preset.labelBn)}
+                </button>
+              ))}
+            </div>
             {diagramError && (
-              <p className="text-xs text-rose-500">{diagramError}</p>
+              <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-300">
+                {diagramError}
+              </div>
             )}
             {diagramResult ? (
               <div className="space-y-3">
@@ -978,13 +1735,18 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
                   />
                 </div>
                 <div className="flex items-start justify-between gap-2 text-xs">
-                  <div>
+                  <div className="space-y-1 min-w-0">
                     <p className="font-bold">{diagramResult.title}</p>
-                    <p className="text-zinc-500 mt-0.5">{diagramResult.caption}</p>
+                    <p className="text-zinc-500">{diagramResult.caption}</p>
                     {diagramResult.keyFormula && (
-                      <p className="font-mono text-emerald-600 dark:text-emerald-400 mt-1">
-                        {diagramResult.keyFormula}
-                      </p>
+                      <RichMathText
+                        text={
+                          diagramResult.keyFormula.includes('$')
+                            ? diagramResult.keyFormula
+                            : `$${diagramResult.keyFormula}$`
+                        }
+                        compact
+                      />
                     )}
                   </div>
                   <a
@@ -999,7 +1761,10 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
               </div>
             ) : (
               <div className="rounded-xl border border-dashed border-zinc-300 dark:border-zinc-700 p-10 text-center text-xs text-zinc-500">
-                Generate clean labeled diagrams for Physics circuits, ray optics, Biology structures, or Conic sections.
+                {t(
+                  'Pick a preset above or type any Physics circuit, ray optics diagram, Chemistry shell, Biology cell, or Economics graph.',
+                  'উপরের প্রিসেট বাছাই করুন অথবা পদার্থের বর্তনী, আলোকচিত্র, রসায়নের অরবিটাল, জীববিজ্ঞান কোষ বা অর্থনীতির লেখচিত্র লিখুন।'
+                )}
               </div>
             )}
           </div>
@@ -1007,7 +1772,9 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
           {/* Interactive Study Whiteboard */}
           <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="font-display text-sm font-bold">Rough Sketch & Formula Whiteboard</h3>
+              <h3 className="font-display text-sm font-bold">
+                {t('Rough Sketch & Formula Whiteboard', 'খসড়া ও সূত্র লেখার হোয়াইটবোর্ড')}
+              </h3>
               <div className="flex items-center gap-1.5">
                 {['#a78bfa', '#22d3ee', '#34d399', '#fbbf24', '#f4f4f5'].map((c) => (
                   <button
@@ -1077,12 +1844,13 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
       {/* TAB 4: FOCUS SOUNDSCAPE & POMODORO */}
       {activeTab === 'soundscape' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Procedural Web Audio Focus Synth */}
           <div className="lg:col-span-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 p-5 space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Waves className="h-4 w-4 text-violet-500" />
-                <h3 className="font-display text-sm font-bold">Procedural Study Soundscape</h3>
+                <h3 className="font-display text-sm font-bold">
+                  {t('Procedural Study Soundscape', 'মনোযোগ বাড়ানোর স্টাডি সাউন্ড')}
+                </h3>
               </div>
               <button
                 type="button"
@@ -1092,18 +1860,23 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
                 }`}
               >
                 {soundPlaying ? <Square className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-                {soundPlaying ? 'Stop Audio' : 'Start Focus Audio'}
+                {soundPlaying
+                  ? t('Stop Audio', 'অডিও বন্ধ')
+                  : t('Start Focus Audio', 'ফোকাস অডিও চালু')}
               </button>
             </div>
             <p className="text-xs text-zinc-500">
-              100% browser-synthesized Web Audio API pink-noise rain and binaural focus waves (use headphones for binaural effect).
+              {t(
+                'Browser-synthesized Web Audio pink-noise rain and binaural focus waves (use headphones for binaural effect).',
+                'বৃষ্টির শান্ত শব্দ ও বাইনোরাল ফোকাস ওয়েভ (বাইনোরাল অনুভূতির জন্য হেডফোন ব্যবহার করুন)।'
+              )}
             </p>
 
             <div className="space-y-3 text-xs">
               <label className="block space-y-1">
                 <span className="flex justify-between">
-                  <span>Soft Rain Ambient</span>
-                  <span className="font-mono">{Math.round(rainGainVal * 100)}%</span>
+                  <span>{t('Soft Rain Ambient', 'মৃদু বৃষ্টির শব্দ')}</span>
+                  <span className="font-mono tabular-nums">{Math.round(rainGainVal * 100)}%</span>
                 </span>
                 <input
                   type="range"
@@ -1118,8 +1891,8 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
 
               <label className="block space-y-1">
                 <span className="flex justify-between">
-                  <span>Binaural Focus Wave</span>
-                  <span className="font-mono">{Math.round(binauralGainVal * 100)}%</span>
+                  <span>{t('Binaural Focus Wave', 'বাইনোরাল ফোকাস তরঙ্গ')}</span>
+                  <span className="font-mono tabular-nums">{Math.round(binauralGainVal * 100)}%</span>
                 </span>
                 <input
                   type="range"
@@ -1142,7 +1915,7 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
                       : 'border-zinc-200 dark:border-zinc-800'
                   }`}
                 >
-                  Alpha 10 Hz (Active Study)
+                  {t('Alpha 10 Hz (Active Study)', 'আলফা 10 Hz (সক্রিয় পড়া)')}
                 </button>
                 <button
                   type="button"
@@ -1153,18 +1926,19 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
                       : 'border-zinc-200 dark:border-zinc-800'
                   }`}
                 >
-                  Theta 6 Hz (Deep Memorization)
+                  {t('Theta 6 Hz (Deep Memorization)', 'থিটা 6 Hz (গভীর মুখস্থ)')}
                 </button>
               </div>
             </div>
           </div>
 
-          {/* Cloud SQL Pomodoro Study Logger */}
           <div className="lg:col-span-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 p-5 space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Clock className="h-4 w-4 text-emerald-500" />
-                <h3 className="font-display text-sm font-bold">Pomodoro Focus Block</h3>
+                <h3 className="font-display text-sm font-bold">
+                  {t('Pomodoro Focus Block', 'পোমোডোরো ফোকাস টাইমার')}
+                </h3>
               </div>
               <div className="flex gap-1.5 text-xs">
                 {[15, 25, 50].map((m) => (
@@ -1197,7 +1971,7 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
                 type="text"
                 value={pomoTopic}
                 onChange={(e) => setPomoTopic(e.target.value)}
-                placeholder="Study topic..."
+                placeholder={t('Study topic...', 'পড়ার বিষয়...')}
                 className="mt-3 w-4/5 max-w-xs rounded-xl bg-zinc-900 border border-zinc-800 px-3 py-1.5 text-xs text-center text-zinc-200"
               />
               <div className="mt-3 flex justify-center gap-2">
@@ -1209,7 +1983,7 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
                   }}
                   className="rounded-xl bg-emerald-600 hover:bg-emerald-500 px-5 py-2 text-xs font-semibold text-white"
                 >
-                  {pomoRunning ? 'Pause' : 'Start Focus'}
+                  {pomoRunning ? t('Pause', 'বিরতি') : t('Start Focus', 'শুরু করুন')}
                 </button>
                 <button
                   type="button"
@@ -1219,7 +1993,7 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
                   }}
                   className="rounded-xl border border-zinc-700 px-4 py-2 text-xs font-medium text-zinc-300"
                 >
-                  Reset
+                  {t('Reset', 'রিসেট')}
                 </button>
               </div>
             </div>
@@ -1230,7 +2004,7 @@ export function AiStudioView({ currentUser }: AiStudioViewProps) {
 
             <div className="space-y-1.5 max-h-44 overflow-y-auto">
               <p className="text-[11px] font-bold uppercase tracking-wider text-zinc-500">
-                Recent Study Logs ({studyLogs.length})
+                {t(`Recent Study Logs (${studyLogs.length})`, `সাম্প্রতিক স্টাডি লগ (${studyLogs.length})`)}
               </p>
               {studyLogs.slice(0, 6).map((log) => (
                 <div

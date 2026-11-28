@@ -37,6 +37,7 @@ import {
 } from './components/NotificationCenter';
 import { ReadingProgressBar } from './components/ReadingProgressBar';
 import { usePWAInstall } from './hooks/usePWAInstall';
+import type { AppLanguage } from './data/hscBanglaTranslations';
 import { isOfficialAcademicGroup } from './lib/api';
 import { firebaseAuth, persistenceReady, testConnection } from './lib/firebase';
 import {
@@ -152,6 +153,19 @@ function readInitialRoute(): { tab: NavTab; peerId: string | null } {
 
 export default function App() {
   const [darkMode, setDarkMode] = useState(true);
+  const [appLang, setAppLang] = useState<AppLanguage>(() => {
+    if (typeof window === 'undefined') return 'en';
+    return window.localStorage.getItem('hsc_os_lang') === 'bn' ? 'bn' : 'en';
+  });
+  const handleChangeLang = useCallback((next: AppLanguage) => {
+    setAppLang(next);
+    try {
+      window.localStorage.setItem('hsc_os_lang', next);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+  const bn = appLang === 'bn';
   const [booting, setBooting] = useState(true);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [isOffline, setIsOffline] = useState<boolean>(
@@ -589,21 +603,21 @@ export default function App() {
   }
 
   const navItems: Array<{ id: NavTab; label: string; icon: typeof Home; adminOnly?: boolean }> = [
-    { id: 'feed', label: 'Study Feed', icon: Home },
-    { id: 'messages', label: 'Messages', icon: MessageCircle },
-    { id: 'hub', label: 'Academic Hub', icon: GraduationCap },
-    { id: 'formulas', label: 'Formula Vault', icon: Atom },
-    { id: 'ai-studio', label: 'AI Study Studio', icon: Sparkles },
-    { id: 'lab3d', label: '3D Science Lab', icon: Box },
-    { id: 'campus-map', label: 'Campus Map', icon: MapPin },
-    { id: 'resources', label: 'Resources', icon: BookOpen },
-    { id: 'notices', label: 'Notices', icon: Megaphone },
-    { id: 'polls', label: 'Polls', icon: BarChart3 },
-    { id: 'games', label: 'Break Arena', icon: Gamepad2 },
-    { id: 'directory', label: 'Students', icon: Users },
-    { id: 'profile', label: 'Profile', icon: UserIcon },
+    { id: 'feed', label: bn ? 'স্টাডি ফিড' : 'Study Feed', icon: Home },
+    { id: 'messages', label: bn ? 'মেসেজ' : 'Messages', icon: MessageCircle },
+    { id: 'hub', label: bn ? 'একাডেমিক হাব' : 'Academic Hub', icon: GraduationCap },
+    { id: 'formulas', label: bn ? 'সূত্র ভাণ্ডার' : 'Formula Vault', icon: Atom },
+    { id: 'ai-studio', label: bn ? 'AI স্টাডি স্টুডিও' : 'AI Study Studio', icon: Sparkles },
+    { id: 'lab3d', label: bn ? '3D বিজ্ঞান ল্যাব' : '3D Science Lab', icon: Box },
+    { id: 'campus-map', label: bn ? 'ক্যাম্পাস ম্যাপ' : 'Campus Map', icon: MapPin },
+    { id: 'resources', label: bn ? 'রিসোর্স লাইব্রেরি' : 'Resources', icon: BookOpen },
+    { id: 'notices', label: bn ? 'নোটিশ বোর্ড' : 'Notices', icon: Megaphone },
+    { id: 'polls', label: bn ? 'পোলস' : 'Polls', icon: BarChart3 },
+    { id: 'games', label: bn ? 'ব্রেক এরিনা' : 'Break Arena', icon: Gamepad2 },
+    { id: 'directory', label: bn ? 'শিক্ষার্থী তালিকা' : 'Students', icon: Users },
+    { id: 'profile', label: bn ? 'প্রোফাইল' : 'Profile', icon: UserIcon },
     ...(currentUser?.role === 'admin'
-      ? [{ id: 'admin' as NavTab, label: 'Admin', icon: ShieldCheck, adminOnly: true }]
+      ? [{ id: 'admin' as NavTab, label: bn ? 'অ্যাডমিন' : 'Admin', icon: ShieldCheck, adminOnly: true }]
       : []),
   ];
 
@@ -613,13 +627,13 @@ export default function App() {
     .filter((item): item is NonNullable<typeof item> => Boolean(item));
 
   const mobileQuickLinks: Array<{ id: NavTab; label: string; icon: typeof Home }> = [
-    { id: 'resources', label: 'Resources', icon: BookOpen },
-    { id: 'lab3d', label: '3D Lab', icon: Box },
-    { id: 'campus-map', label: 'Campus Map', icon: MapPin },
-    { id: 'notices', label: 'Notices', icon: Megaphone },
-    { id: 'polls', label: 'Polls', icon: BarChart3 },
-    { id: 'games', label: 'Games', icon: Gamepad2 },
-    { id: 'directory', label: 'Students', icon: Users },
+    { id: 'resources', label: bn ? 'রিসোর্স' : 'Resources', icon: BookOpen },
+    { id: 'lab3d', label: bn ? '3D ল্যাব' : '3D Lab', icon: Box },
+    { id: 'campus-map', label: bn ? 'ম্যাপ' : 'Campus Map', icon: MapPin },
+    { id: 'notices', label: bn ? 'নোটিশ' : 'Notices', icon: Megaphone },
+    { id: 'polls', label: bn ? 'পোল' : 'Polls', icon: BarChart3 },
+    { id: 'games', label: bn ? 'গেমস' : 'Games', icon: Gamepad2 },
+    { id: 'directory', label: bn ? 'শিক্ষার্থী' : 'Students', icon: Users },
   ];
 
   const wideWorkspace =
@@ -635,30 +649,38 @@ export default function App() {
 
   const alertsLabel =
     notifPermission !== 'granted'
-      ? 'Enable Phone Bar Alerts'
+      ? bn
+        ? 'নোটিফিকেশন চালু করুন'
+        : 'Enable Phone Bar Alerts'
       : alertsSound
-        ? 'Phone Bar Alerts On'
-        : 'Phone Bar (Muted)';
+        ? bn
+          ? 'নোটিফিকেশন চালু'
+          : 'Phone Bar Alerts On'
+        : bn
+          ? 'নোটিফিকেশন মিউট'
+          : 'Phone Bar (Muted)';
 
   const showDeviceAlertBanner =
     Boolean(pushNotice) ||
     (notifPermission !== 'granted' && notifPermission !== 'unsupported' && !bannerDismissed);
 
   const pageHeadingMap: Record<NavTab, string> = {
-    feed: 'Study Feed',
-    messages: 'Group Chat & Direct Messages',
-    hub: 'Academic Hub — Chapters, Tasks & Focus Timer',
-    formulas: 'Formula Vault, Periodic Table & GPA Calculator',
-    'ai-studio': 'AI Study Studio — Live Tutor, Solver & Focus',
-    lab3d: '3D Science & Vector Lab',
-    'campus-map': 'Bangladesh Campus, Library & Exam Center Map',
-    resources: 'HSC Resource Library',
-    notices: 'Academic Notices',
-    polls: 'Student Polls',
-    games: 'Study Break Arena',
-    directory: 'HSC Student Directory',
-    profile: 'Student Profile',
-    admin: 'Admin Moderation Console',
+    feed: bn ? 'স্টাডি ফিড' : 'Study Feed',
+    messages: bn ? 'গ্রুপ চ্যাট ও ডাইরেক্ট মেসেজ' : 'Group Chat & Direct Messages',
+    hub: bn ? 'একাডেমিক হাব — অধ্যায়, টাস্ক ও ফোকাস টাইমার' : 'Academic Hub — Chapters, Tasks & Focus Timer',
+    formulas: bn
+      ? 'সূত্র ভাণ্ডার, বিজ্ঞান ক্যালকুলেটর, পর্যায় সারণি ও GPA'
+      : 'Formula Vault, Periodic Table & GPA Calculator',
+    'ai-studio': bn ? 'AI স্টাডি স্টুডিও — লাইভ টিউটর ও সলভার' : 'AI Study Studio — Live Tutor, Solver & Focus',
+    lab3d: bn ? '3D বিজ্ঞান ও ভেক্টর ল্যাব' : '3D Science & Vector Lab',
+    'campus-map': bn ? 'বাংলাদেশ ক্যাম্পাস, লাইব্রেরি ও কেন্দ্র ম্যাপ' : 'Bangladesh Campus, Library & Exam Center Map',
+    resources: bn ? 'HSC রিসোর্স ও ফ্ল্যাশকার্ড লাইব্রেরি' : 'HSC Resource Library',
+    notices: bn ? 'একাডেমিক নোটিশ' : 'Academic Notices',
+    polls: bn ? 'শিক্ষার্থী পোলস' : 'Student Polls',
+    games: bn ? 'স্টাডি ব্রেক এরিনা' : 'Study Break Arena',
+    directory: bn ? 'HSC শিক্ষার্থী তালিকা' : 'HSC Student Directory',
+    profile: bn ? 'শিক্ষার্থী প্রোফাইল' : 'Student Profile',
+    admin: bn ? 'অ্যাডমিন মডারেশন কনসোল' : 'Admin Moderation Console',
   };
 
   return (
@@ -721,7 +743,7 @@ export default function App() {
                   HSC ULTIMATE OS
                 </span>
                 <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                  Bangladesh HSC Platform
+                  {bn ? 'বাংলাদেশ HSC প্ল্যাটফর্ম' : 'Bangladesh HSC Platform'}
                 </span>
               </div>
             </button>
@@ -830,7 +852,7 @@ export default function App() {
               className="w-full flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-900 transition-colors"
             >
               <LogOut className="h-3.5 w-3.5" />
-              <span>Sign Out</span>
+              <span>{bn ? 'সাইন আউট' : 'Sign Out'}</span>
             </button>
           </div>
         )}
@@ -854,6 +876,14 @@ export default function App() {
         </button>
 
         <div className="flex items-center gap-0.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => handleChangeLang(bn ? 'en' : 'bn')}
+            aria-label={bn ? 'Switch to English' : 'বাংলা মোডে পরিবর্তন করুন'}
+            className="h-8 px-2 rounded-lg border border-zinc-200 dark:border-zinc-800 text-[11px] font-semibold text-violet-600 dark:text-violet-400 hover:bg-zinc-100 dark:hover:bg-zinc-900"
+          >
+            {bn ? 'EN' : 'বাংলা'}
+          </button>
           <button
             type="button"
             onClick={handleToggleNotifications}
@@ -967,22 +997,53 @@ export default function App() {
           </div>
 
           {/* Desktop Top Contextual Strip */}
-          <div className="hidden md:flex items-center justify-between px-6 h-14 border-b border-zinc-200 dark:border-zinc-800 sticky top-0 z-20 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md">
-            <h1 className="font-display text-sm font-bold">{pageHeadingMap[activeTab]}</h1>
-            <span
-              className={`text-xs inline-flex items-center gap-1.5 ${
-                isOffline ? 'text-amber-600 dark:text-amber-400 font-medium' : 'text-zinc-500 dark:text-zinc-400'
-              }`}
-            >
-              {isOffline ? (
-                <>
-                  <WifiOff className="h-3.5 w-3.5" />
-                  Offline — changes will not sync until reconnected
-                </>
-              ) : (
-                'Cloud synced'
-              )}
-            </span>
+          <div className="hidden md:flex items-center justify-between gap-3 px-6 h-14 border-b border-zinc-200 dark:border-zinc-800 sticky top-0 z-20 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md">
+            <h1 className="font-display text-sm font-bold truncate">{pageHeadingMap[activeTab]}</h1>
+            <div className="flex items-center gap-3 shrink-0">
+              <div
+                role="group"
+                aria-label={bn ? 'ভাষা মোড' : 'Language mode'}
+                className="inline-flex rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-100 dark:bg-zinc-900 p-0.5 text-[11px] font-semibold"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleChangeLang('en')}
+                  className={`rounded-md px-2 py-0.5 whitespace-nowrap transition-colors ${
+                    !bn ? 'bg-violet-600 text-white' : 'text-zinc-600 dark:text-zinc-400'
+                  }`}
+                >
+                  EN
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleChangeLang('bn')}
+                  className={`rounded-md px-2 py-0.5 whitespace-nowrap transition-colors ${
+                    bn ? 'bg-violet-600 text-white' : 'text-zinc-600 dark:text-zinc-400'
+                  }`}
+                >
+                  বাংলা
+                </button>
+              </div>
+
+              <span
+                className={`text-xs inline-flex items-center gap-1.5 whitespace-nowrap ${
+                  isOffline
+                    ? 'text-amber-600 dark:text-amber-400 font-medium'
+                    : 'text-zinc-500 dark:text-zinc-400'
+                }`}
+              >
+                {isOffline ? (
+                  <>
+                    <WifiOff className="h-3.5 w-3.5" />
+                    {bn ? 'অফলাইন — ইন্টারনেট নেই' : 'Offline — changes will not sync until reconnected'}
+                  </>
+                ) : bn ? (
+                  'ক্লাউড সিঙ্কড'
+                ) : (
+                  'Cloud synced'
+                )}
+              </span>
+            </div>
           </div>
 
           {/* Offline Notice Banner */}
@@ -1106,11 +1167,19 @@ export default function App() {
               {activeTab === 'hub' && currentUser && <AcademicHubView currentUser={currentUser} />}
 
               {activeTab === 'formulas' && currentUser && (
-                <FormulaVaultView currentUser={currentUser} />
+                <FormulaVaultView
+                  currentUser={currentUser}
+                  appLang={appLang}
+                  onChangeLang={handleChangeLang}
+                />
               )}
 
               {activeTab === 'ai-studio' && currentUser && (
-                <AiStudioView currentUser={currentUser} />
+                <AiStudioView
+                  currentUser={currentUser}
+                  appLang={appLang}
+                  onChangeLang={handleChangeLang}
+                />
               )}
 
               {activeTab === 'lab3d' && <ThreeLabView />}
@@ -1174,7 +1243,7 @@ export default function App() {
           <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4 space-y-2 bg-zinc-50/70 dark:bg-zinc-900/40">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold uppercase tracking-wider text-violet-600 dark:text-violet-400">
-                Academic Track
+                {bn ? 'একাডেমিক বিভাগ' : 'Academic Track'}
               </span>
               <GraduationCap className="h-4 w-4 text-violet-500" />
             </div>
@@ -1182,14 +1251,16 @@ export default function App() {
               {currentUser?.section || 'Science'}
             </p>
             <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              Bangladesh HSC Student Workspace — Science, Arts / Humanities & Commerce.
+              {bn
+                ? 'বাংলাদেশ HSC স্টুডেন্ট ওয়ার্কস্পেস — বিজ্ঞান, মানবিক ও ব্যবসায় শিক্ষা।'
+                : 'Bangladesh HSC Student Workspace — Science, Arts / Humanities & Commerce.'}
             </p>
             <button
               type="button"
               onClick={() => setActiveTab('hub')}
               className="mt-1 inline-flex items-center gap-1.5 text-xs font-semibold text-violet-600 dark:text-violet-400 hover:underline"
             >
-              Open Academic Hub
+              {bn ? 'একাডেমিক হাব খুলুন' : 'Open Academic Hub'}
             </button>
           </div>
 
@@ -1197,18 +1268,20 @@ export default function App() {
           <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4 space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="font-display text-xs font-bold uppercase tracking-wide text-zinc-500">
-                Pinned Notices
+                {bn ? 'গুরুত্বপূর্ণ নোটিশ' : 'Pinned Notices'}
               </h2>
               <button
                 type="button"
                 onClick={() => setActiveTab('notices')}
                 className="text-xs font-medium text-violet-600 dark:text-violet-400 hover:underline"
               >
-                All
+                {bn ? 'সব দেখুন' : 'All'}
               </button>
             </div>
             {pinnedNotices.length === 0 ? (
-              <p className="text-xs text-zinc-500">No pinned announcements right now.</p>
+              <p className="text-xs text-zinc-500">
+                {bn ? 'এই মুহূর্তে পিন করা কোনো নোটিশ নেই।' : 'No pinned announcements right now.'}
+              </p>
             ) : (
               <div className="space-y-3">
                 {pinnedNotices.slice(0, 2).map((n) => (
@@ -1236,21 +1309,21 @@ export default function App() {
             <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4 space-y-2.5">
               <div className="flex items-center justify-between">
                 <h2 className="font-display text-xs font-bold uppercase tracking-wide text-zinc-500">
-                  Student Poll
+                  {bn ? 'শিক্ষার্থী পোল' : 'Student Poll'}
                 </h2>
                 <button
                   type="button"
                   onClick={() => setActiveTab('polls')}
                   className="text-xs font-medium text-violet-600 dark:text-violet-400 hover:underline"
                 >
-                  Vote
+                  {bn ? 'ভোট দিন' : 'Vote'}
                 </button>
               </div>
               <p className="text-xs font-semibold text-zinc-950 dark:text-zinc-50">
                 {featuredPoll.question}
               </p>
               <p className="font-mono text-[11px] text-zinc-500 tabular-nums">
-                {featuredPoll.total_votes} votes cast
+                {featuredPoll.total_votes} {bn ? 'ভোট পড়েছে' : 'votes cast'}
               </p>
             </div>
           )}
@@ -1259,14 +1332,14 @@ export default function App() {
           <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4 space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="font-display text-xs font-bold uppercase tracking-wide text-zinc-500">
-                Online Now ({onlinePeers.length})
+                {bn ? `অনলাইনে আছেন (${onlinePeers.length})` : `Online Now (${onlinePeers.length})`}
               </h2>
               <button
                 type="button"
                 onClick={() => setActiveTab('directory')}
                 className="text-xs font-medium text-violet-600 dark:text-violet-400 hover:underline"
               >
-                Directory
+                {bn ? 'তালিকা' : 'Directory'}
               </button>
             </div>
             {onlinePeers.length === 0 ? (

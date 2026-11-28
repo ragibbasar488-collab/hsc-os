@@ -112,14 +112,18 @@ export function addStudyLogSql(payload: {
   });
 }
 
+export type AiSolverMode = 'cq' | 'mcq' | 'similar' | 'essay';
+
 export function askAiSolver(payload: {
   prompt: string;
   subject: string;
   language: 'en' | 'bn' | 'bi';
+  mode?: AiSolverMode;
+  fastMode?: boolean;
   imageBase64?: string;
   imageMimeType?: string;
   saveToNotes?: boolean;
-}): Promise<{ text: string; savedNote: SqlAiNote | null }> {
+}): Promise<{ text: string; savedNote: SqlAiNote | null; modelUsed?: string }> {
   return authedJsonFetch('/api/ai/solve', {
     method: 'POST',
     body: JSON.stringify(payload),
@@ -129,6 +133,7 @@ export function askAiSolver(payload: {
 export function generateAiDiagram(payload: {
   topic: string;
   subject: string;
+  language?: 'en' | 'bn';
 }): Promise<{
   title: string;
   caption: string;
@@ -137,6 +142,16 @@ export function generateAiDiagram(payload: {
   svgDataUrl: string;
 }> {
   return authedJsonFetch('/api/ai/diagram', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function translateAiContentSql(payload: {
+  text: string;
+  targetLang: 'en' | 'bn';
+}): Promise<{ translatedText: string }> {
+  return authedJsonFetch('/api/ai/translate', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
