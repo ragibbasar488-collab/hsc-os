@@ -1,8 +1,28 @@
-import { BookOpen, ExternalLink, FileText, Globe, Youtube } from 'lucide-react';
-import { useState } from 'react';
-import { validateSafeExternalUrl } from '../lib/api';
+import {
+  BookOpen,
+  Bookmark,
+  Download,
+  ExternalLink,
+  FileText,
+  Globe,
+  Layers,
+  Paperclip,
+  Youtube,
+} from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { formatFileSize, formatRelativeTime, validateSafeExternalUrl } from '../lib/api';
+import { getDeckStats } from '../lib/flashcards';
+import { downloadCloudMedia, getFileTypeBadge, isInlinePreviewableFile } from '../lib/media';
+import {
+  subscribeToSharedResourceDocuments,
+  subscribeToUserFlashcardDecks,
+  toggleResourceBookmark,
+} from '../lib/store';
+import type { FlashcardDeck, SharedStudyDocument, User } from '../types';
+import { FlashcardsTool } from './FlashcardsTool';
 
 interface EducationResource {
+  id: string;
   title: string;
   detail: string;
   url: string;
@@ -12,6 +32,7 @@ interface EducationResource {
 
 const RAW_RESOURCES: EducationResource[] = [
   {
+    id: 'res_nctb',
     title: 'National Curriculum & Textbook Board (NCTB)',
     detail: 'Official national curriculum, HSC textbooks, and curriculum circulars.',
     url: 'https://nctb.gov.bd/',
@@ -19,6 +40,7 @@ const RAW_RESOURCES: EducationResource[] = [
     icon: BookOpen,
   },
   {
+    id: 'res_educationboard',
     title: 'Education Board Bangladesh',
     detail: 'Board exam results, official notices, and central board portal.',
     url: 'https://educationboard.gov.bd/',
@@ -26,6 +48,7 @@ const RAW_RESOURCES: EducationResource[] = [
     icon: Globe,
   },
   {
+    id: 'res_moedu',
     title: 'Ministry of Education (SHED)',
     detail: 'Secondary & Higher Education Division circulars and academic calendar updates.',
     url: 'https://moedu.gov.bd/',
@@ -33,6 +56,7 @@ const RAW_RESOURCES: EducationResource[] = [
     icon: FileText,
   },
   {
+    id: 'res_khan_academy',
     title: 'Khan Academy',
     detail: 'Free interactive practice and concept videos across Physics, Chemistry, Math, Biology, and Economics.',
     url: 'https://www.khanacademy.org/',
@@ -41,8 +65,58 @@ const RAW_RESOURCES: EducationResource[] = [
   },
 ];
 
-export function ResourceLibraryView() {
-  const [filter, setFilter] = useState<'All' | 'Official Bangladesh' | 'Learning'>('All');
+type ResourceFilter = 'All' | 'Official Bangladesh' | 'Learning' | 'Shared Documents' | 'Flashcards';
+
+interface ResourceLibraryViewProps {
+  currentUser: User;
+  bookmarkedResourceIds: Set<string>;
+}
+
+export function ResourceLibraryView({ currentUser, bookmarkedResourceIds }: ResourceLibraryViewProps) {
+  const [filter, setFilter] = useState<ResourceFilter>('All');
+  const [sharedDocs, setSharedDocs] = useState<SharedStudyDocument[]>([]);
+  const [loadingDocs, setLoadingDocs] = useState(true);
+  const [decks, setDecks] = useState<FlashcardDeck[]>([]);
+  const [loadingDecks, setLoadingDecks] = useState(true);
+  const [error, setError] = useState('');
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setLoadingDocs(true);
+    const unsub = subscribeToSharedResourceDocuments(
+      (docs) => {
+        setSharedDocs(docs);
+        setLoadingDocs(false);
+      },
+      (err) => {
+        setError(err.message || 'Could not load shared study documents.');
+        setLoadingDocs(false);
+      }
+    );
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    setLoadingDecks(true);
+    const unsub = subscribeToUserFlashcardDecks(
+      currentUser.id,
+      (list) => {
+        setDecks(list);
+        setLoadingDecks(false);
+      },
+      (err) => {
+        setError(err.message || 'Could not load flashcard decks.');
+        setLoadingDecks(false);
+      }
+    );
+    return () => unsub();
+  }, [currentUser.id]);
+
+  const totalDueFlashcards = useMemo(
+    () => decks.reduce((sum, deck) => sum + getDeckStats(deck).due, 0),
+    [decks]
+  );
 
   const safeResources = RAW_RESOURCES.map((item) => ({
     ...item,
@@ -52,64 +126,302 @@ export function ResourceLibraryView() {
       Boolean(item.safeUrl) && (filter === 'All' || item.category === filter)
   );
 
+  const showFlashcards = filter === 'Flashcards';
+  const showCurated = filter !== 'Shared Documents' && filter !== 'Flashcards';
+  const showSharedDocs = filter === 'All' || filter === 'Shared Documents';
+
+  const handleBookmarkResource = async (res: {
+    id: string;
+    title: string;
+    subtitle: string;
+    snippet: string;
+    url: string;
+    attachmentName?: string;
+    attachmentType?: string;
+    attachmentSize?: number;
+  }) => {
+    if (togglingId === res.id) return;
+    setTogglingId(res.id);
+    setError('');
+    try {
+      await toggleResourceBookmark(currentUser.id, res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update bookmark.');
+    } finally {
+      setTogglingId(null);
+    }
+  };
+
+  const handleDownloadDocument = async (docItem: SharedStudyDocument) => {
+    if (downloadingId === docItem.id) return;
+    setDownloadingId(docItem.id);
+    setError('');
+    try {
+      await downloadCloudMedia(docItem.url, docItem.name, docItem.name);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to download document.');
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
   return (
-    <div className="p-4 sm:p-6 space-y-5">
+    <div className="p-4 sm:p-6 space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <p className="text-xs font-bold uppercase tracking-widest text-violet-500">Learn and explore</p>
           <h1 className="mt-1 font-display text-2xl font-bold">Resource Library</h1>
           <p className="mt-1.5 text-sm text-zinc-500 max-w-2xl">
-            Verified starting links to official Bangladesh education portals and open study platforms. You can also share PDF notes, DOCX/PPTX slides, and links directly inside Study Chat or the Feed.
+            Verified starting links to official Bangladesh education portals, open study platforms, and PDF/DOCX/PPTX documents shared by classmates. Save favorites to your Profile bookmarks.
           </p>
         </div>
 
-        <div className="inline-flex rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 p-1 text-xs">
-          {(['All', 'Official Bangladesh', 'Learning'] as const).map((tab) => (
+        <div className="inline-flex flex-wrap rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 p-1 text-xs">
+          {(['All', 'Official Bangladesh', 'Learning', 'Shared Documents', 'Flashcards'] as const).map((tab) => (
             <button
               key={tab}
               type="button"
               onClick={() => setFilter(tab)}
-              className={`rounded-lg px-3 py-1.5 font-medium transition-colors ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition-colors whitespace-nowrap ${
                 filter === tab
                   ? 'bg-white dark:bg-zinc-950 text-zinc-950 dark:text-zinc-50 shadow-sm'
                   : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
               }`}
             >
-              {tab}
+              <span>{tab}</span>
+              {tab === 'Flashcards' && totalDueFlashcards > 0 && (
+                <span className="rounded-md bg-violet-600 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white tabular-nums">
+                  {totalDueFlashcards}
+                </span>
+              )}
             </button>
           ))}
         </div>
       </div>
 
-      {safeResources.length === 0 ? (
-        <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-8 text-center text-xs text-zinc-500">
-          No verified resources match this filter.
+      {error && (
+        <div className="rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 px-4 py-2.5 text-xs text-red-700 dark:text-red-300">
+          {error}
         </div>
-      ) : (
-        <div className="grid gap-3 sm:grid-cols-2">
-          {safeResources.map(({ title, detail, safeUrl, category, icon: Icon }) => (
-            <a
-              key={title}
-              href={safeUrl}
-              target="_blank"
-              rel="noopener noreferrer nofollow"
-              className="group rounded-2xl border border-zinc-200 dark:border-zinc-800 p-5 hover:border-violet-400 transition-colors"
-            >
-              <div className="flex items-center justify-between">
-                <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-violet-500/10 text-violet-500">
-                  <Icon className="h-5 w-5" />
-                </span>
-                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-400 group-hover:text-violet-500">
-                  {category}
-                  <ExternalLink className="h-3.5 w-3.5" />
-                </span>
-              </div>
-              <h2 className="mt-4 font-display font-bold text-zinc-950 dark:text-zinc-50">{title}</h2>
-              <p className="mt-1 text-xs leading-5 text-zinc-500 dark:text-zinc-400">{detail}</p>
-              <span className="mt-3 block break-all text-xs text-sky-600 dark:text-sky-400">{safeUrl}</span>
-            </a>
-          ))}
-        </div>
+      )}
+
+      {filter === 'All' && (
+        <section className="rounded-2xl border border-violet-200 dark:border-violet-800/60 bg-violet-50/60 dark:bg-violet-950/20 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-600 text-white">
+              <Layers className="h-5 w-5" />
+            </span>
+            <div className="min-w-0">
+              <h2 className="font-display text-sm font-bold text-zinc-950 dark:text-zinc-50">
+                Study Flashcards & Spaced Repetition
+              </h2>
+              <p className="text-xs text-zinc-600 dark:text-zinc-400 mt-0.5">
+                {decks.length === 0
+                  ? 'Create custom card decks with 3D flip animations and SM-2 spaced repetition scheduling.'
+                  : `${decks.length} custom ${decks.length === 1 ? 'deck' : 'decks'} · ${totalDueFlashcards} card${totalDueFlashcards === 1 ? '' : 's'} due for review.`}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setFilter('Flashcards')}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-500 transition-colors shrink-0"
+          >
+            <Layers className="h-3.5 w-3.5" />
+            <span>Open Flashcards</span>
+          </button>
+        </section>
+      )}
+
+      {showFlashcards && (
+        <FlashcardsTool currentUser={currentUser} decks={decks} loading={loadingDecks} />
+      )}
+
+      {showCurated && (
+        <section className="space-y-3">
+          {safeResources.length === 0 ? (
+            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-8 text-center text-xs text-zinc-500">
+              No verified resources match this filter.
+            </div>
+          ) : (
+            <div className="grid gap-3 sm:grid-cols-2">
+              {safeResources.map(({ id, title, detail, safeUrl, category, icon: Icon }) => {
+                const isSaved = bookmarkedResourceIds.has(id);
+                return (
+                  <article
+                    key={id}
+                    className="group rounded-2xl border border-zinc-200 dark:border-zinc-800 p-5 hover:border-violet-400 transition-colors flex flex-col justify-between gap-4"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-violet-500/10 text-violet-500">
+                          <Icon className="h-5 w-5" />
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] font-medium text-zinc-400">{category}</span>
+                          <button
+                            type="button"
+                            disabled={togglingId === id}
+                            onClick={() =>
+                              void handleBookmarkResource({
+                                id,
+                                title,
+                                subtitle: category,
+                                snippet: detail,
+                                url: safeUrl,
+                              })
+                            }
+                            aria-label={isSaved ? `Remove ${title} bookmark` : `Bookmark ${title}`}
+                            aria-pressed={isSaved}
+                            title={isSaved ? 'Saved in Profile Bookmarks' : 'Save to Profile Bookmarks'}
+                            className={`flex h-9 w-9 items-center justify-center rounded-xl border transition-colors disabled:opacity-50 ${
+                              isSaved
+                                ? 'border-violet-500/40 bg-violet-500/10 text-violet-600 dark:text-violet-400'
+                                : 'border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:border-violet-400 hover:text-violet-600 dark:hover:text-violet-400'
+                            }`}
+                          >
+                            <Bookmark className={`h-4 w-4 ${isSaved ? 'fill-current' : ''}`} />
+                          </button>
+                        </div>
+                      </div>
+
+                      <h2 className="mt-4 font-display font-bold text-zinc-950 dark:text-zinc-50">{title}</h2>
+                      <p className="mt-1 text-xs leading-5 text-zinc-500 dark:text-zinc-400">{detail}</p>
+                    </div>
+
+                    <a
+                      href={safeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer nofollow"
+                      className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-600 dark:text-sky-400 hover:underline break-all"
+                    >
+                      <span>{safeUrl}</span>
+                      <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                    </a>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {showSharedDocs && (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-base font-bold text-zinc-950 dark:text-zinc-50">
+                Shared Study Documents
+              </h2>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                PDFs, slides, spreadsheets, and notes uploaded by approved students in Study Group Chat.
+              </p>
+            </div>
+            <span className="font-mono text-xs text-zinc-500 tabular-nums">
+              {sharedDocs.length} {sharedDocs.length === 1 ? 'file' : 'files'}
+            </span>
+          </div>
+
+          {loadingDocs ? (
+            <p className="text-xs text-zinc-500 py-6 text-center">Loading shared documents...</p>
+          ) : sharedDocs.length === 0 ? (
+            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-8 text-center">
+              <Paperclip className="h-5 w-5 text-zinc-400 mx-auto mb-2" />
+              <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">No shared documents yet</p>
+              <p className="text-xs text-zinc-500 mt-1">
+                Upload PDF, DOCX, PPTX, XLSX, or TXT files in Group Chat to appear here for bookmarking.
+              </p>
+            </div>
+          ) : (
+            <div className="grid gap-3 sm:grid-cols-2">
+              {sharedDocs.map((docItem) => {
+                const isSaved = bookmarkedResourceIds.has(docItem.id);
+                const badge = getFileTypeBadge(docItem.mimeType, docItem.name);
+                const canPreview = isInlinePreviewableFile(docItem.mimeType, docItem.name);
+                return (
+                  <article
+                    key={docItem.id}
+                    className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4 flex flex-col justify-between gap-3 hover:border-violet-400 transition-colors"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-start gap-3 min-w-0">
+                        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-500/10 font-mono text-[10px] font-bold text-violet-600 dark:text-violet-400">
+                          {badge}
+                        </span>
+                        <div className="min-w-0">
+                          <h3 className="text-sm font-semibold text-zinc-950 dark:text-zinc-50 truncate">
+                            {docItem.name}
+                          </h3>
+                          <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 truncate">
+                            Shared by {docItem.sender_name}
+                            {docItem.sender_section ? ` · ${docItem.sender_section}` : ''}
+                          </p>
+                          <p className="text-[11px] font-mono text-zinc-400 tabular-nums mt-0.5">
+                            {formatFileSize(docItem.size)}
+                            {docItem.created_at ? ` · ${formatRelativeTime(docItem.created_at)}` : ''}
+                          </p>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={togglingId === docItem.id}
+                        onClick={() =>
+                          void handleBookmarkResource({
+                            id: docItem.id,
+                            title: docItem.name,
+                            subtitle: `${badge} Document · ${docItem.sender_name}`,
+                            snippet: docItem.sender_section
+                              ? `Shared in ${docItem.sender_section} study chat`
+                              : 'Shared study document',
+                            url: docItem.url,
+                            attachmentName: docItem.name,
+                            attachmentType: docItem.mimeType,
+                            attachmentSize: docItem.size,
+                          })
+                        }
+                        aria-label={isSaved ? `Remove ${docItem.name} bookmark` : `Bookmark ${docItem.name}`}
+                        aria-pressed={isSaved}
+                        title={isSaved ? 'Saved in Profile Bookmarks' : 'Save to Profile Bookmarks'}
+                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition-colors disabled:opacity-50 ${
+                          isSaved
+                            ? 'border-violet-500/40 bg-violet-500/10 text-violet-600 dark:text-violet-400'
+                            : 'border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:border-violet-400 hover:text-violet-600 dark:hover:text-violet-400'
+                        }`}
+                      >
+                        <Bookmark className={`h-4 w-4 ${isSaved ? 'fill-current' : ''}`} />
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-2 pt-1">
+                      {canPreview && (
+                        <a
+                          href={docItem.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:border-violet-400"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          <span>Open</span>
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        disabled={downloadingId === docItem.id}
+                        onClick={() => void handleDownloadDocument(docItem)}
+                        className="inline-flex items-center gap-1 rounded-xl bg-violet-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-50"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        <span>{downloadingId === docItem.id ? 'Saving...' : 'Download'}</span>
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
       )}
     </div>
   );

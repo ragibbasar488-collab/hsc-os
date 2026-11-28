@@ -1,4 +1,4 @@
-import { Check, Download, Flag, Heart, Maximize2, MessageCircle, Send, Share2, Trash2 } from 'lucide-react';
+import { Bookmark, Check, Download, Flag, Heart, Maximize2, MessageCircle, Send, Share2, Trash2 } from 'lucide-react';
 import { memo, useState } from 'react';
 import { formatRelativeTime } from '../lib/api';
 import { downloadCloudMedia } from '../lib/media';
@@ -8,6 +8,7 @@ import {
   deletePostComment,
   fetchPostComments,
   incrementPostShare,
+  togglePostBookmark,
   togglePostLike,
 } from '../lib/store';
 import type { Post, PostComment, User } from '../types';
@@ -22,6 +23,7 @@ interface PostCardProps {
   post: Post;
   currentUser: User;
   onlineUserIds: string[];
+  bookmarked?: boolean;
   onViewProfile: (userId: string) => void;
   onPostDeleted: (postId: string) => void;
   onLikeUpdated: (postId: string, liked: boolean, likesCount: number) => void;
@@ -33,6 +35,7 @@ export const PostCard = memo(function PostCard({
   post,
   currentUser,
   onlineUserIds,
+  bookmarked = false,
   onViewProfile,
   onPostDeleted,
   onLikeUpdated,
@@ -56,6 +59,7 @@ export const PostCard = memo(function PostCard({
   } | null>(null);
   const [reportBanner, setReportBanner] = useState('');
   const [actionError, setActionError] = useState('');
+  const [togglingBookmark, setTogglingBookmark] = useState(false);
 
   const canDeletePost = post.user_id === currentUser.id || currentUser.role === 'admin';
   const isOnline = onlineUserIds.includes(post.user_id);
@@ -98,6 +102,19 @@ export const PostCard = memo(function PostCard({
       onLikeUpdated(post.id, res.liked, res.likes_count);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to update like.');
+    }
+  };
+
+  const handleToggleBookmark = async () => {
+    if (togglingBookmark) return;
+    setTogglingBookmark(true);
+    setActionError('');
+    try {
+      await togglePostBookmark(currentUser.id, post);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to update bookmark.');
+    } finally {
+      setTogglingBookmark(false);
     }
   };
 
@@ -338,6 +355,23 @@ export const PostCard = memo(function PostCard({
                   <span className="font-mono tabular-nums">{post.shares_count}</span>
                 </>
               )}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleToggleBookmark}
+              disabled={togglingBookmark}
+              title={bookmarked ? 'Remove bookmark' : 'Save to bookmarks'}
+              aria-label={bookmarked ? 'Remove bookmark' : 'Save post to bookmarks'}
+              aria-pressed={bookmarked}
+              className={`ml-auto inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+                bookmarked
+                  ? 'text-violet-600 dark:text-violet-400 bg-violet-500/10'
+                  : 'text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-900 hover:text-zinc-900 dark:hover:text-zinc-100'
+              }`}
+            >
+              <Bookmark className={`h-4 w-4 ${bookmarked ? 'fill-current' : ''}`} />
+              <span className="hidden sm:inline">{bookmarked ? 'Saved' : 'Save'}</span>
             </button>
           </div>
 

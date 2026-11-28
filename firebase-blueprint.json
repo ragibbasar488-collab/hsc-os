@@ -279,7 +279,7 @@
       "description": "Student personal best score per mini-game for HSC ULTIMATE OS leaderboards",
       "type": "object",
       "properties": {
-        "game_id": { "type": "string", "enum": ["snake", "2048", "memory", "reaction"] },
+        "game_id": { "type": "string", "enum": ["snake", "2048", "memory", "reaction", "formula_rush"] },
         "user_id": { "type": "string" },
         "player_name": { "type": "string" },
         "player_section": { "type": "string" },
@@ -304,6 +304,41 @@
         "updated_at": { "type": "string" }
       },
       "required": ["uid", "endpoint", "p256dh", "auth", "vapid_key", "updated_at"]
+    },
+    "Bookmark": {
+      "title": "Student Saved Bookmark",
+      "description": "Per-student saved bookmark referencing a Study Feed post or Resource Library document",
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "string" },
+        "item_type": { "type": "string", "enum": ["post", "resource"] },
+        "item_id": { "type": "string" },
+        "title": { "type": "string" },
+        "subtitle": { "type": "string" },
+        "snippet": { "type": "string" },
+        "url": { "type": "string" },
+        "media_url": { "type": "string" },
+        "attachment_name": { "type": "string" },
+        "attachment_type": { "type": "string" },
+        "attachment_size": { "type": "number" },
+        "created_at": { "type": "string" }
+      },
+      "required": ["user_id", "item_type", "item_id", "title", "created_at"]
+    },
+    "FlashcardDeck": {
+      "title": "Student Flashcard Deck",
+      "description": "Custom student flashcard deck with embedded cards and SM-2 spaced-repetition metadata",
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "string" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "subject": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 300 },
+        "cards": { "type": "array" },
+        "created_at": { "type": "string" },
+        "updated_at": { "type": "string" }
+      },
+      "required": ["user_id", "title", "subject", "description", "cards", "created_at", "updated_at"]
     }
   },
   "firestore": {
@@ -324,6 +359,8 @@
     "/reports/{reportId}": { "schema": "Report", "description": "Student content reports" },
     "/audit_logs/{logId}": { "schema": "AuditLog", "description": "Admin audit trail" },
     "/game_scores/{scoreId}": { "schema": "GameScore", "description": "Study Break Arena leaderboards" },
-    "/push_devices/{deviceId}": { "schema": "PushDevice", "description": "Persisted Web Push subscriptions for background notifications" }
+    "/push_devices/{deviceId}": { "schema": "PushDevice", "description": "Persisted Web Push subscriptions for background notifications" },
+    "/profiles/{uid}/bookmarks/{bookmarkId}": { "schema": "Bookmark", "description": "Personal saved Study Feed posts and Resource Library documents" },
+    "/profiles/{uid}/flashcard_decks/{deckId}": { "schema": "FlashcardDeck", "description": "Personal HSC study flashcard decks with SM-2 spaced-repetition progress" }
   }
 }

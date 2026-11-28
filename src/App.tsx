@@ -1,19 +1,23 @@
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import {
+  Atom,
   BarChart3,
   Bell,
   BellRing,
   BookOpen,
+  Box,
   Download,
   Gamepad2,
   GraduationCap,
   Home,
   LogOut,
+  MapPin,
   Megaphone,
   MessageCircle,
   Moon,
   Pin,
   ShieldCheck,
+  Sparkles,
   Sun,
   User as UserIcon,
   Users,
@@ -31,6 +35,7 @@ import {
   showDeviceNotification,
   type AppPopupNotification,
 } from './components/NotificationCenter';
+import { ReadingProgressBar } from './components/ReadingProgressBar';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import { isOfficialAcademicGroup } from './lib/api';
 import { firebaseAuth, persistenceReady, testConnection } from './lib/firebase';
@@ -49,10 +54,11 @@ import {
   subscribeToNewPostsSignal,
   subscribeToNotices,
   subscribeToPolls,
+  subscribeToUserBookmarks,
   syncAuthenticatedUser,
   updateLastSeenHeartbeat,
 } from './lib/store';
-import type { Notice, Poll, User } from './types';
+import type { BookmarkItem, Notice, Poll, User } from './types';
 
 const MessagingView = lazy(() =>
   import('./components/MessagingView').then((m) => ({ default: m.MessagingView }))
@@ -81,6 +87,18 @@ const ProfileView = lazy(() =>
 const AdminDashboardView = lazy(() =>
   import('./components/AdminDashboardView').then((m) => ({ default: m.AdminDashboardView }))
 );
+const FormulaVaultView = lazy(() =>
+  import('./components/FormulaVaultView').then((m) => ({ default: m.FormulaVaultView }))
+);
+const AiStudioView = lazy(() =>
+  import('./components/AiStudioView').then((m) => ({ default: m.AiStudioView }))
+);
+const ThreeLabView = lazy(() =>
+  import('./components/ThreeLabView').then((m) => ({ default: m.ThreeLabView }))
+);
+const CampusMapView = lazy(() =>
+  import('./components/CampusMapView').then((m) => ({ default: m.CampusMapView }))
+);
 
 type NavTab =
   | 'feed'
@@ -89,6 +107,10 @@ type NavTab =
   | 'polls'
   | 'resources'
   | 'hub'
+  | 'formulas'
+  | 'ai-studio'
+  | 'lab3d'
+  | 'campus-map'
   | 'games'
   | 'directory'
   | 'profile'
@@ -101,6 +123,10 @@ const VALID_TABS: ReadonlySet<NavTab> = new Set([
   'polls',
   'resources',
   'hub',
+  'formulas',
+  'ai-studio',
+  'lab3d',
+  'campus-map',
   'games',
   'directory',
   'profile',
@@ -141,6 +167,7 @@ export default function App() {
   const [featuredPoll, setFeaturedPoll] = useState<Poll | null>(null);
   const [approvedPeers, setApprovedPeers] = useState<User[]>([]);
   const [onlineUserIds, setOnlineUserIds] = useState<string[]>([]);
+  const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
 
   const [toasts, setToasts] = useState<AppPopupNotification[]>([]);
   const [unreadDmCount, setUnreadDmCount] = useState(0);
@@ -155,6 +182,7 @@ export default function App() {
     typeof window !== 'undefined' &&
     window.sessionStorage.getItem('hsc_os_push_banner_dismissed') === '1'
   );
+  const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
   const { canInstall, isInstalled, isIOS, promptInstall } = usePWAInstall();
   const inAppBrowser = useMemo(() => detectInAppBrowser(), []);
 
@@ -181,6 +209,14 @@ export default function App() {
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  useEffect(() => {
+    const onQuotaExceeded = () => setMapsQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
+    return () => {
+      window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
     };
   }, []);
 
@@ -446,6 +482,8 @@ export default function App() {
       setUnreadDmCount(totalUnread);
     });
 
+    const unsubBookmarks = subscribeToUserBookmarks(currentUser.id, setBookmarks);
+
     updateLastSeenHeartbeat(currentUser.id);
     const heartbeat = window.setInterval(() => {
       updateLastSeenHeartbeat(currentUser.id);
@@ -458,6 +496,7 @@ export default function App() {
       unsubPostAlerts();
       unsubBatchAlerts();
       unsubDmAlerts();
+      unsubBookmarks();
       window.clearInterval(heartbeat);
     };
   }, [isFullyReady, currentUser?.id, openDirectMessage, pushPopupNotification]);
@@ -503,11 +542,22 @@ export default function App() {
     setDmPeerId(null);
     setToasts([]);
     setUnreadDmCount(0);
+    setBookmarks([]);
   };
 
   const onlinePeers = useMemo(
     () => approvedPeers.filter((p) => onlineUserIds.includes(p.id)),
     [approvedPeers, onlineUserIds]
+  );
+
+  const bookmarkedPostIds = useMemo(
+    () => new Set(bookmarks.filter((b) => b.item_type === 'post').map((b) => b.item_id)),
+    [bookmarks]
+  );
+
+  const bookmarkedResourceIds = useMemo(
+    () => new Set(bookmarks.filter((b) => b.item_type === 'resource').map((b) => b.item_id)),
+    [bookmarks]
   );
 
   if (booting) {
@@ -542,6 +592,10 @@ export default function App() {
     { id: 'feed', label: 'Study Feed', icon: Home },
     { id: 'messages', label: 'Messages', icon: MessageCircle },
     { id: 'hub', label: 'Academic Hub', icon: GraduationCap },
+    { id: 'formulas', label: 'Formula Vault', icon: Atom },
+    { id: 'ai-studio', label: 'AI Study Studio', icon: Sparkles },
+    { id: 'lab3d', label: '3D Science Lab', icon: Box },
+    { id: 'campus-map', label: 'Campus Map', icon: MapPin },
     { id: 'resources', label: 'Resources', icon: BookOpen },
     { id: 'notices', label: 'Notices', icon: Megaphone },
     { id: 'polls', label: 'Polls', icon: BarChart3 },
@@ -553,16 +607,30 @@ export default function App() {
       : []),
   ];
 
-  const mobileTabIds: readonly NavTab[] = ['feed', 'messages', 'hub', 'resources', 'notices'];
+  const mobileTabIds: readonly NavTab[] = ['feed', 'messages', 'hub', 'formulas', 'ai-studio'];
   const mobileTabs = mobileTabIds
     .map((id) => navItems.find((n) => n.id === id))
     .filter((item): item is NonNullable<typeof item> => Boolean(item));
+
+  const mobileQuickLinks: Array<{ id: NavTab; label: string; icon: typeof Home }> = [
+    { id: 'resources', label: 'Resources', icon: BookOpen },
+    { id: 'lab3d', label: '3D Lab', icon: Box },
+    { id: 'campus-map', label: 'Campus Map', icon: MapPin },
+    { id: 'notices', label: 'Notices', icon: Megaphone },
+    { id: 'polls', label: 'Polls', icon: BarChart3 },
+    { id: 'games', label: 'Games', icon: Gamepad2 },
+    { id: 'directory', label: 'Students', icon: Users },
+  ];
 
   const wideWorkspace =
     activeTab === 'messages' ||
     activeTab === 'admin' ||
     activeTab === 'resources' ||
     activeTab === 'hub' ||
+    activeTab === 'formulas' ||
+    activeTab === 'ai-studio' ||
+    activeTab === 'lab3d' ||
+    activeTab === 'campus-map' ||
     activeTab === 'games';
 
   const alertsLabel =
@@ -580,6 +648,10 @@ export default function App() {
     feed: 'Study Feed',
     messages: 'Group Chat & Direct Messages',
     hub: 'Academic Hub — Chapters, Tasks & Focus Timer',
+    formulas: 'Formula Vault, Periodic Table & GPA Calculator',
+    'ai-studio': 'AI Study Studio — Live Tutor, Solver & Focus',
+    lab3d: '3D Science & Vector Lab',
+    'campus-map': 'Bangladesh Campus, Library & Exam Center Map',
     resources: 'HSC Resource Library',
     notices: 'Academic Notices',
     polls: 'Student Polls',
@@ -590,7 +662,28 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-white dark:bg-zinc-950 text-zinc-950 dark:text-zinc-50 flex flex-col md:flex-row">
+    <div className="min-h-screen bg-white dark:bg-zinc-950 text-zinc-950 dark:text-zinc-50 flex flex-col">
+      {mapsQuotaExceeded && (
+        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+          <span>
+            Google Maps Platform quota reached. If you are the app owner, visit{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-950 hover:text-amber-800"
+            >
+              maps developer site
+            </a>{' '}
+            for instructions to update your account.
+          </span>
+        </div>
+      )}
+      <div className="flex-1 flex flex-col md:flex-row">
+      <ReadingProgressBar
+        active={activeTab === 'notices' || activeTab === 'hub'}
+        viewKey={activeTab}
+      />
       <NotificationToasts
         items={toasts}
         onDismiss={dismissToast}
@@ -850,6 +943,29 @@ export default function App() {
             wideWorkspace ? 'max-w-5xl' : 'max-w-2xl'
           }`}
         >
+          {/* Mobile Scrollable Tool Strip (non-sticky) */}
+          <div className="md:hidden flex items-center gap-1.5 overflow-x-auto px-3 py-2 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/40">
+            {mobileQuickLinks.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                    isActive
+                      ? 'bg-violet-600 text-white'
+                      : 'bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5 shrink-0" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
           {/* Desktop Top Contextual Strip */}
           <div className="hidden md:flex items-center justify-between px-6 h-14 border-b border-zinc-200 dark:border-zinc-800 sticky top-0 z-20 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md">
             <h1 className="font-display text-sm font-bold">{pageHeadingMap[activeTab]}</h1>
@@ -961,6 +1077,7 @@ export default function App() {
                   currentUser={currentUser}
                   onlineUserIds={onlineUserIds}
                   pinnedNotices={pinnedNotices}
+                  bookmarkedPostIds={bookmarkedPostIds}
                   onViewProfile={openProfile}
                   onOpenNotices={() => setActiveTab('notices')}
                 />
@@ -979,9 +1096,26 @@ export default function App() {
 
               {activeTab === 'polls' && currentUser && <PollsView currentUser={currentUser} />}
 
-              {activeTab === 'resources' && <ResourceLibraryView />}
+              {activeTab === 'resources' && currentUser && (
+                <ResourceLibraryView
+                  currentUser={currentUser}
+                  bookmarkedResourceIds={bookmarkedResourceIds}
+                />
+              )}
 
               {activeTab === 'hub' && currentUser && <AcademicHubView currentUser={currentUser} />}
+
+              {activeTab === 'formulas' && currentUser && (
+                <FormulaVaultView currentUser={currentUser} />
+              )}
+
+              {activeTab === 'ai-studio' && currentUser && (
+                <AiStudioView currentUser={currentUser} />
+              )}
+
+              {activeTab === 'lab3d' && <ThreeLabView />}
+
+              {activeTab === 'campus-map' && <CampusMapView />}
 
               {activeTab === 'games' && currentUser && (
                 <GamingZoneView currentUser={currentUser} onViewProfile={openProfile} />
@@ -1002,6 +1136,8 @@ export default function App() {
                     profileUserId={profileUserId ?? currentUser.id}
                     currentUser={currentUser}
                     onlineUserIds={onlineUserIds}
+                    bookmarks={bookmarks}
+                    bookmarkedPostIds={bookmarkedPostIds}
                     onProfileUpdated={(u) => setCurrentUser(u)}
                     onViewProfile={openProfile}
                     onMessageUser={openDirectMessage}
@@ -1198,6 +1334,7 @@ export default function App() {
           })}
         </div>
       </nav>
+      </div>
     </div>
   );
 }

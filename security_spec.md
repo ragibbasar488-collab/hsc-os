@@ -13,3 +13,6 @@
 8. Strict one-vote-per-student enforcement on `polls/{pollId}/votes/{uid}` and append-only `audit_logs`.
 9. Legacy Rag Day archive collections (`memories`, `memory_albums`, `farewell_notes`, `schedule_items`, `event_settings`) are locked to admin-read-only with client writes disabled.
 10. Push server endpoints (`/api/push/*`) enforce per-IP and per-UID rate limits (`429`), security response headers, scheme/length sanitization, and zero token/DM content logging.
+11. Student bookmarks (`/profiles/{uid}/bookmarks/{bookmarkId}`) are strictly owner-only (`isOwner(uid) && existing().user_id == request.auth.uid`) with deterministic IDs (`{item_type}__{item_id}`) and URL/attachment-type validation.
+12. Student flashcard decks (`/profiles/{uid}/flashcard_decks/{deckId}`) are strictly owner-only (`isApprovedMember() && isOwner(uid) && existing().user_id == request.auth.uid`), bounded to 150 cards per deck, with immutable `user_id`/`created_at` and allowlisted updates (`title`, `subject`, `description`, `cards`, `updated_at`).
+

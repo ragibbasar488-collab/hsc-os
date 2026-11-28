@@ -1,0 +1,153 @@
+import { firebaseAuth } from './firebase';
+
+export interface SqlSavedFormula {
+  id: number;
+  formulaId: string;
+  subject: string;
+  title: string;
+  note: string;
+  createdAt: string;
+}
+
+export interface SqlExamAttempt {
+  id: number;
+  subject: string;
+  stream: string;
+  totalQuestions: number;
+  correctCount: number;
+  scorePercent: number;
+  durationSec: number;
+  createdAt: string;
+}
+
+export interface SqlStudyLog {
+  id: number;
+  subject: string;
+  topic: string;
+  minutes: number;
+  studyDate: string;
+  createdAt: string;
+}
+
+export interface SqlAiNote {
+  id: number;
+  subject: string;
+  prompt: string;
+  responseText: string;
+  createdAt: string;
+}
+
+export interface StudySummaryResponse {
+  sqlConfigured: boolean;
+  savedFormulas: SqlSavedFormula[];
+  examAttempts: SqlExamAttempt[];
+  studyLogs: SqlStudyLog[];
+  aiNotes: SqlAiNote[];
+}
+
+export async function getFreshIdToken(): Promise<string> {
+  const user = firebaseAuth.currentUser;
+  if (!user) {
+    throw new Error('Sign in with your verified student account first.');
+  }
+  return user.getIdToken();
+}
+
+async function authedJsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const token = await getFreshIdToken();
+  const res = await fetch(url, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+      ...(init?.headers || {}),
+    },
+  });
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+export function fetchStudySummary(): Promise<StudySummaryResponse> {
+  return authedJsonFetch<StudySummaryResponse>('/api/study/summary');
+}
+
+export function toggleSavedFormulaSql(payload: {
+  formulaId: string;
+  subject: string;
+  title: string;
+  note?: string;
+}): Promise<{ saved: boolean; record?: SqlSavedFormula }> {
+  return authedJsonFetch('/api/study/formulas/toggle', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function recordExamAttemptSql(payload: {
+  subject: string;
+  stream: string;
+  totalQuestions: number;
+  correctCount: number;
+  scorePercent: number;
+  durationSec: number;
+}): Promise<{ record: SqlExamAttempt }> {
+  return authedJsonFetch('/api/study/exams', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function addStudyLogSql(payload: {
+  subject: string;
+  topic: string;
+  minutes: number;
+  studyDate: string;
+}): Promise<{ record: SqlStudyLog }> {
+  return authedJsonFetch('/api/study/logs', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function askAiSolver(payload: {
+  prompt: string;
+  subject: string;
+  language: 'en' | 'bn' | 'bi';
+  imageBase64?: string;
+  imageMimeType?: string;
+  saveToNotes?: boolean;
+}): Promise<{ text: string; savedNote: SqlAiNote | null }> {
+  return authedJsonFetch('/api/ai/solve', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function generateAiDiagram(payload: {
+  topic: string;
+  subject: string;
+}): Promise<{
+  title: string;
+  caption: string;
+  keyFormula: string;
+  labels: string[];
+  svgDataUrl: string;
+}> {
+  return authedJsonFetch('/api/ai/diagram', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function generateAiTts(payload: {
+  text: string;
+  voiceName?: 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr';
+}): Promise<{ audioDataUrl: string }> {
+  return authedJsonFetch('/api/ai/tts', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}

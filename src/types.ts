@@ -238,7 +238,7 @@ export interface ModerationBundle {
   }>;
 }
 
-export type GameId = 'snake' | '2048' | 'memory' | 'reaction';
+export type GameId = 'snake' | '2048' | 'memory' | 'reaction' | 'formula_rush';
 
 export interface GameScore {
   id: string;
@@ -251,3 +251,61 @@ export interface GameScore {
   metric_label: string;
   updated_at: string;
 }
+
+export type BookmarkItemType = 'post' | 'resource';
+
+export interface BookmarkItem {
+  id: string;
+  user_id: string;
+  item_type: BookmarkItemType;
+  item_id: string;
+  title: string;
+  subtitle: string;
+  snippet: string;
+  url: string;
+  media_url: string;
+  attachment_name: string;
+  attachment_type: string;
+  attachment_size: number;
+  created_at: string;
+}
+
+export interface SharedStudyDocument {
+  id: string;
+  title: string;
+  url: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  sender_name: string;
+  sender_section: string;
+  created_at: string;
+}
+
+export type FlashcardRating = 'again' | 'hard' | 'good' | 'easy';
+
+export interface FlashcardItem {
+  id: string;
+  front: string;
+  back: string;
+  hint: string;
+  repetitions: number;
+  intervalDays: number;
+  easeFactor: number;
+  lapses: number;
+  dueAt: string;
+  lastReviewedAt: string;
+  createdAt: string;
+}
+
+export interface FlashcardDeck {
+  id: string;
+  user_id: string;
+  title: string;
+  subject: string;
+  description: string;
+  cards: FlashcardItem[];
+  created_at: string;
+  updated_at: string;
+}
+

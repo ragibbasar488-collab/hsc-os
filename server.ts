@@ -1,13 +1,25 @@
 import 'dotenv/config';
+import { GoogleGenAI, Modality, Type, type LiveServerMessage } from '@google/genai';
 import express, { type Request } from 'express';
-import { getApp, getApps, initializeApp } from 'firebase-admin/app';
-import { getAuth, type Auth } from 'firebase-admin/auth';
 import fs from 'fs';
 import http from 'http';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import * as webpush from 'web-push';
+import { WebSocketServer, type WebSocket } from 'ws';
+import { isSqlConfigured } from './src/db/index.ts';
+import {
+  addStudyLogForUid,
+  listAiNotesForUid,
+  listExamAttemptsForUid,
+  listSavedFormulasForUid,
+  listStudyLogsForUid,
+  recordExamAttemptForUid,
+  saveAiNoteForUid,
+  toggleSavedFormulaForUid,
+} from './src/db/studyRepo.ts';
+import { adminAuth, firebaseAppletConfig } from './src/lib/firebase-admin.ts';
 
 interface FirebaseAppletConfig {
   projectId: string;
@@ -54,26 +66,10 @@ function resolveAppPath(...segments: string[]): string {
 }
 
 function loadFirebaseAppletConfig(): FirebaseAppletConfig {
-  const configPath = resolveAppPath('firebase-applet-config.json');
-  let projectId = process.env.GOOGLE_CLOUD_PROJECT || '';
-  let firestoreDatabaseId = '(default)';
-  if (fs.existsSync(configPath)) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as {
-        projectId?: string;
-        firestoreDatabaseId?: string;
-      };
-      if (parsed.projectId && parsed.projectId !== 'remixed-project-id') {
-        projectId = parsed.projectId;
-      }
-      if (parsed.firestoreDatabaseId) {
-        firestoreDatabaseId = parsed.firestoreDatabaseId;
-      }
-    } catch {
-      // ignore parse fallback
-    }
-  }
-  return { projectId, firestoreDatabaseId };
+  return {
+    projectId: process.env.GOOGLE_CLOUD_PROJECT || firebaseAppletConfig.projectId || '',
+    firestoreDatabaseId: firebaseAppletConfig.firestoreDatabaseId || '(default)',
+  };
 }
 
 function resolveBaseUrl(req: Request): string {
@@ -86,19 +82,28 @@ function resolveBaseUrl(req: Request): string {
   return `${proto}://${host}`;
 }
 
-function initFirebaseTokenVerifier(projectId: string): Auth | null {
-  try {
-    const adminApp = getApps().length
-      ? getApp()
-      : initializeApp(projectId ? { projectId } : undefined);
-    return getAuth(adminApp);
-  } catch (err) {
-    console.warn(
-      'Firebase Admin Auth verifier initialization warning:',
-      err instanceof Error ? err.message : 'unknown'
-    );
-    return null;
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+}
+
+function sanitizeSvgMarkup(rawSvg: string): string | null {
+  const match = rawSvg.match(/<svg[\s\S]*<\/svg>/i);
+  if (!match) return null;
+  const cleaned = match[0]
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(['"])[\s\S]*?\1/gi, '')
+    .replace(/\son[a-z]+\s*=[^\s>]+/gi, '')
+    .replace(/javascript:/gi, '');
+  if (!cleaned.toLowerCase().includes('xmlns=')) {
+    return cleaned.replace(/<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"');
   }
+  return cleaned;
 }
 
 function configureVapid(publicKey: string, privateKey: string): boolean {
@@ -388,46 +393,59 @@ async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
+  app.use('/api/ai', express.json({ limit: '4mb' }));
   app.use(express.json({ limit: '64kb' }));
 
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=(self)');
     next();
   });
 
   app.get(['/api/health', '/healthz'], (_req, res) => {
-    res.status(200).json({ ok: true });
+    res.status(200).json({ ok: true, sqlConfigured: isSqlConfigured() });
   });
 
   const fbConfig = loadFirebaseAppletConfig();
-  const adminAuth = initFirebaseTokenVerifier(fbConfig.projectId);
   const pushStore = await initPushStore();
   const vapidPublicKey = pushStore.publicKey;
 
   const vapidKeyLimiter = createRateLimiter(60_000, 60);
   const subLimiter = createRateLimiter(60_000, 20);
   const notifyLimiter = createRateLimiter(60_000, 30);
+  const sqlLimiter = createRateLimiter(60_000, 60);
+  const aiLimiter = createRateLimiter(60_000, 20);
 
   const clientIp = (req: Request): string =>
     (req.ip || req.socket.remoteAddress || 'unknown').slice(0, 80);
 
-  const verifyBearerAuth = async (req: Request): Promise<{ uid: string; token: string } | null> => {
-    if (!adminAuth) return null;
-    const header = req.headers.authorization || '';
-    const match = header.match(/^Bearer\s+(.+)$/i);
-    if (!match) return null;
-    const token = match[1].trim();
-    if (!token || token.length > 4096) return null;
+  const verifyRawIdToken = async (
+    token: string
+  ): Promise<{ uid: string; email: string; name: string; token: string } | null> => {
+    if (!adminAuth || !token || token.length > 4096) return null;
     try {
       const decoded = await adminAuth.verifyIdToken(token);
       if (!decoded.uid || decoded.email_verified !== true) return null;
-      return { uid: decoded.uid, token };
+      return {
+        uid: decoded.uid,
+        email: typeof decoded.email === 'string' ? decoded.email : '',
+        name: typeof decoded.name === 'string' ? decoded.name : '',
+        token,
+      };
     } catch {
       return null;
     }
+  };
+
+  const verifyBearerAuth = async (
+    req: Request
+  ): Promise<{ uid: string; email: string; name: string; token: string } | null> => {
+    const header = req.headers.authorization || '';
+    const match = header.match(/^Bearer\s+(.+)$/i);
+    if (!match) return null;
+    return verifyRawIdToken(match[1].trim());
   };
 
   app.get('/api/push/vapid-key', (req, res) => {
@@ -651,6 +669,391 @@ async function startServer(): Promise<void> {
     res.json(result);
   });
 
+  // ---------------------------------------------------------------------------
+  // Cloud SQL (PostgreSQL) — Student Study Analytics, Saved Formulas & Exams
+  // ---------------------------------------------------------------------------
+  app.get('/api/study/summary', async (req, res) => {
+    const ipLimit = sqlLimiter(`sql_get:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ error: 'Too many requests.' });
+      return;
+    }
+    const authCtx = await verifyBearerAuth(req);
+    if (!authCtx) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!isSqlConfigured()) {
+      res.json({
+        sqlConfigured: false,
+        savedFormulas: [],
+        examAttempts: [],
+        studyLogs: [],
+        aiNotes: [],
+      });
+      return;
+    }
+    try {
+      const [savedFormulas, examAttempts, studyLogs, aiNotes] = await Promise.all([
+        listSavedFormulasForUid(authCtx.uid, authCtx.email),
+        listExamAttemptsForUid(authCtx.uid, authCtx.email),
+        listStudyLogsForUid(authCtx.uid, authCtx.email),
+        listAiNotesForUid(authCtx.uid, authCtx.email),
+      ]);
+      res.json({
+        sqlConfigured: true,
+        savedFormulas,
+        examAttempts,
+        studyLogs,
+        aiNotes,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to load Cloud SQL study data.',
+      });
+    }
+  });
+
+  app.post('/api/study/formulas/toggle', async (req, res) => {
+    const ipLimit = sqlLimiter(`sql_post:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ error: 'Too many requests.' });
+      return;
+    }
+    const authCtx = await verifyBearerAuth(req);
+    if (!authCtx) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!isSqlConfigured()) {
+      res.status(503).json({ error: 'Cloud SQL database is not configured in this environment.' });
+      return;
+    }
+    const formulaId = cleanPushText(req.body?.formulaId, '', 120);
+    const subject = cleanPushText(req.body?.subject, 'General', 80);
+    const title = cleanPushText(req.body?.title, '', 200);
+    const note = cleanPushText(req.body?.note, '', 400);
+    if (!formulaId || !title) {
+      res.status(400).json({ error: 'formulaId and title are required.' });
+      return;
+    }
+    try {
+      const result = await toggleSavedFormulaForUid(authCtx.uid, authCtx.email, {
+        formulaId,
+        subject,
+        title,
+        note,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to toggle saved formula.',
+      });
+    }
+  });
+
+  app.post('/api/study/exams', async (req, res) => {
+    const ipLimit = sqlLimiter(`sql_post:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ error: 'Too many requests.' });
+      return;
+    }
+    const authCtx = await verifyBearerAuth(req);
+    if (!authCtx) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!isSqlConfigured()) {
+      res.status(503).json({ error: 'Cloud SQL database is not configured in this environment.' });
+      return;
+    }
+    const subject = cleanPushText(req.body?.subject, 'HSC Mixed', 80);
+    const stream = cleanPushText(req.body?.stream, 'Science', 60);
+    const totalQuestions = Math.max(1, Math.min(200, Math.round(Number(req.body?.totalQuestions || 0))));
+    const correctCount = Math.max(0, Math.min(totalQuestions, Math.round(Number(req.body?.correctCount || 0))));
+    const scorePercent = Math.max(0, Math.min(100, Math.round(Number(req.body?.scorePercent || 0))));
+    const durationSec = Math.max(1, Math.min(14_400, Math.round(Number(req.body?.durationSec || 1))));
+    try {
+      const record = await recordExamAttemptForUid(authCtx.uid, authCtx.email, {
+        subject,
+        stream,
+        totalQuestions,
+        correctCount,
+        scorePercent,
+        durationSec,
+      });
+      res.json({ record });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to record mock exam attempt.',
+      });
+    }
+  });
+
+  app.post('/api/study/logs', async (req, res) => {
+    const ipLimit = sqlLimiter(`sql_post:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ error: 'Too many requests.' });
+      return;
+    }
+    const authCtx = await verifyBearerAuth(req);
+    if (!authCtx) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!isSqlConfigured()) {
+      res.status(503).json({ error: 'Cloud SQL database is not configured in this environment.' });
+      return;
+    }
+    const subject = cleanPushText(req.body?.subject, 'General', 80);
+    const topic = cleanPushText(req.body?.topic, 'Focus Study Block', 160);
+    const minutes = Math.max(1, Math.min(600, Math.round(Number(req.body?.minutes || 25))));
+    const studyDate = cleanPushText(req.body?.studyDate, new Date().toISOString().slice(0, 10), 24);
+    try {
+      const record = await addStudyLogForUid(authCtx.uid, authCtx.email, {
+        subject,
+        topic,
+        minutes,
+        studyDate,
+      });
+      res.json({ record });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to save study log.',
+      });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Server-Side Gemini AI Study Studio (Free/Standard Models Only)
+  // ---------------------------------------------------------------------------
+  app.post('/api/ai/solve', async (req, res) => {
+    const ipLimit = aiLimiter(`ai_solve:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ error: 'AI rate limit reached. Please wait a moment.' });
+      return;
+    }
+    const authCtx = await verifyBearerAuth(req);
+    if (!authCtx) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+
+    const prompt = String(req.body?.prompt || '').trim().slice(0, 4000);
+    const subject = cleanPushText(req.body?.subject, 'HSC Science / General', 80);
+    const language = req.body?.language === 'bn' ? 'bn' : req.body?.language === 'bi' ? 'bi' : 'en';
+    const saveToNotes = Boolean(req.body?.saveToNotes);
+    const imageBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64.trim() : '';
+    const imageMimeType = typeof req.body?.imageMimeType === 'string' ? req.body.imageMimeType.trim() : '';
+
+    if (!prompt && !imageBase64) {
+      res.status(400).json({ error: 'Enter a question or upload an image problem.' });
+      return;
+    }
+
+    const allowedImageMimes = new Set(['image/jpeg', 'image/png', 'image/webp']);
+    const parts: Array<{ text: string } | { inlineData: { data: string; mimeType: string } }> = [];
+
+    if (imageBase64) {
+      if (!allowedImageMimes.has(imageMimeType) || imageBase64.length > 3_500_000) {
+        res.status(400).json({ error: 'Image must be JPEG, PNG, or WebP under 2.5 MB.' });
+        return;
+      }
+      parts.push({ inlineData: { data: imageBase64, mimeType: imageMimeType } });
+    }
+
+    const langDirective =
+      language === 'bn'
+        ? 'Respond primarily in clear Bangla (বাংলা) with standard English technical/mathematical symbols.'
+        : language === 'bi'
+          ? 'Respond bilingually: concise clear English plus Bangla (বাংলা) summary for board exam mastery.'
+          : 'Respond in clear English suitable for Bangladesh NCTB HSC exams.';
+
+    parts.push({
+      text: `Subject: ${subject}\n${langDirective}\n\nStudent Question:\n${
+        prompt || 'Solve the HSC problem shown in this image step by step.'
+      }`,
+    });
+
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: [{ role: 'user', parts }],
+        config: {
+          systemInstruction:
+            'You are an expert Bangladesh NCTB HSC teacher across Science, Humanities, and Business Studies. Give accurate formulas, clear step-by-step derivations (CQ gha/ga style), SI units, and concise board exam tips. Never fabricate facts if an image is illegible.',
+        },
+      });
+
+      const answerText = (response.text || '').trim();
+      if (!answerText) {
+        res.status(502).json({ error: 'AI returned an empty answer. Please try rephrasing.' });
+        return;
+      }
+
+      let savedNote = null;
+      if (saveToNotes && isSqlConfigured()) {
+        savedNote = await saveAiNoteForUid(authCtx.uid, authCtx.email, {
+          subject,
+          prompt: prompt || '[Image Question]',
+          responseText: answerText.slice(0, 12000),
+        });
+      }
+
+      res.json({ text: answerText, savedNote });
+    } catch (err) {
+      console.error('Gemini solve failed:', err);
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'AI solver request failed.',
+      });
+    }
+  });
+
+  app.post('/api/ai/diagram', async (req, res) => {
+    const ipLimit = aiLimiter(`ai_diagram:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ error: 'AI rate limit reached. Please wait a moment.' });
+      return;
+    }
+    const authCtx = await verifyBearerAuth(req);
+    if (!authCtx) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+
+    const topic = cleanPushText(req.body?.topic, '', 300);
+    const subject = cleanPushText(req.body?.subject, 'Physics / Biology', 80);
+    if (!topic) {
+      res.status(400).json({ error: 'Please specify a diagram topic.' });
+      return;
+    }
+
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `Create an accurate, high-contrast dark-theme educational vector diagram (SVG) for Bangladesh HSC ${subject}: "${topic}".
+Use viewBox="0 0 640 360", dark background #09090b, clean geometric shapes/arrows/vectors/circuits/cells/curves, crisp readable sans-serif labels (#f4f4f5), violet (#8b5cf6), cyan (#22d3ee), amber (#f59e0b), and emerald (#10b981) accents. Return ONLY valid JSON matching the schema.`,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              caption: { type: Type.STRING },
+              keyFormula: { type: Type.STRING },
+              labels: { type: Type.ARRAY, items: { type: Type.STRING } },
+              svgMarkup: { type: Type.STRING },
+            },
+            required: ['title', 'caption', 'keyFormula', 'labels', 'svgMarkup'],
+          },
+        },
+      });
+
+      const parsed = JSON.parse(response.text || '{}') as {
+        title?: string;
+        caption?: string;
+        keyFormula?: string;
+        labels?: string[];
+        svgMarkup?: string;
+      };
+      const cleanSvg = sanitizeSvgMarkup(parsed.svgMarkup || '');
+      if (!cleanSvg) {
+        res.status(502).json({ error: 'Generated diagram did not contain valid vector SVG.' });
+        return;
+      }
+      const svgDataUrl = `data:image/svg+xml;base64,${Buffer.from(cleanSvg, 'utf-8').toString('base64')}`;
+      res.json({
+        title: parsed.title || topic,
+        caption: parsed.caption || '',
+        keyFormula: parsed.keyFormula || '',
+        labels: Array.isArray(parsed.labels) ? parsed.labels.slice(0, 12) : [],
+        svgDataUrl,
+      });
+    } catch (err) {
+      console.error('Gemini diagram failed:', err);
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Diagram generation failed.',
+      });
+    }
+  });
+
+  app.post('/api/ai/tts', async (req, res) => {
+    const ipLimit = aiLimiter(`ai_tts:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ error: 'TTS rate limit reached. Please wait a moment.' });
+      return;
+    }
+    const authCtx = await verifyBearerAuth(req);
+    if (!authCtx) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+
+    const text = String(req.body?.text || '').trim().slice(0, 1800);
+    const allowedVoices = new Set(['Kore', 'Puck', 'Charon', 'Fenrir', 'Zephyr']);
+    const voiceName = allowedVoices.has(String(req.body?.voiceName))
+      ? String(req.body.voiceName)
+      : 'Kore';
+
+    if (!text) {
+      res.status(400).json({ error: 'Text to read aloud is required.' });
+      return;
+    }
+
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-3.8-flash-lite-tts',
+        contents: [
+          {
+            role: 'user',
+            parts: [{ text }],
+          },
+        ],
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName },
+            },
+          },
+        },
+      });
+      const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+      if (!base64Audio) {
+        res.status(502).json({ error: 'Speech synthesizer returned no audio.' });
+        return;
+      }
+      res.json({ audioDataUrl: `data:audio/wav;base64,${base64Audio}` });
+    } catch (err) {
+      console.error('Gemini TTS failed:', err);
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Speech synthesis failed.',
+      });
+    }
+  });
+
   app.get('/robots.txt', (req, res) => {
     const baseUrl = resolveBaseUrl(req);
     res.type('text/plain').send(`User-agent: *\nAllow: /\nSitemap: ${baseUrl}/sitemap.xml\n`);
@@ -723,6 +1126,152 @@ async function startServer(): Promise<void> {
   }
 
   const server = http.createServer(app);
+
+  // Real-Time Gemini Live Voice Tutor WebSocket (/ws/live)
+  const wss = new WebSocketServer({ noServer: true });
+  const allowedLiveVoices = new Set(['Zephyr', 'Kore', 'Puck', 'Charon', 'Fenrir']);
+
+  server.on('upgrade', async (req, socket, head) => {
+    try {
+      const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+      if (url.pathname !== '/ws/live') {
+        return;
+      }
+      const token = url.searchParams.get('token') || '';
+      const authCtx = await verifyRawIdToken(token);
+      if (!authCtx) {
+        socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      const subject = cleanPushText(url.searchParams.get('subject'), 'HSC Science & Math', 80);
+      const rawVoice = url.searchParams.get('voice') || 'Zephyr';
+      const voiceName = allowedLiveVoices.has(rawVoice) ? rawVoice : 'Zephyr';
+
+      wss.handleUpgrade(req, socket, head, (ws: WebSocket) => {
+        wss.emit('connection', ws, req, { authCtx, subject, voiceName });
+      });
+    } catch {
+      socket.destroy();
+    }
+  });
+
+  wss.on(
+    'connection',
+    async (
+      clientWs: WebSocket,
+      _req: http.IncomingMessage,
+      meta: { authCtx: { uid: string; name: string }; subject: string; voiceName: string }
+    ) => {
+      const ai = getGeminiClient();
+      if (!ai) {
+        clientWs.send(JSON.stringify({ error: 'GEMINI_API_KEY is not configured on the server.' }));
+        clientWs.close();
+        return;
+      }
+
+      let session: Awaited<ReturnType<typeof ai.live.connect>> | null = null;
+      let closed = false;
+
+      try {
+        session = await ai.live.connect({
+          model: 'gemini-3.8-live',
+          config: {
+            responseModalities: [Modality.AUDIO],
+            inputAudioTranscription: {},
+            outputAudioTranscription: {},
+            speechConfig: {
+              voiceConfig: { prebuiltVoiceConfig: { voiceName: meta.voiceName } },
+            },
+            systemInstruction: `You are an encouraging, concise Bangladesh HSC private tutor helping ${
+              meta.authCtx.name || 'a student'
+            } with ${meta.subject}. Explain formulas clearly, switch smoothly between English and Bangla when asked, and keep spoken replies crisp and interactive.`,
+          },
+          callbacks: {
+            onmessage: (message: LiveServerMessage) => {
+              if (closed || clientWs.readyState !== 1) return;
+              const content = message.serverContent;
+              if (content?.inputTranscription?.text) {
+                clientWs.send(
+                  JSON.stringify({ inputTranscript: content.inputTranscription.text })
+                );
+              }
+              if (content?.outputTranscription?.text) {
+                clientWs.send(
+                  JSON.stringify({ outputTranscript: content.outputTranscription.text })
+                );
+              }
+              for (const part of content?.modelTurn?.parts ?? []) {
+                if (part.inlineData?.data) {
+                  clientWs.send(JSON.stringify({ audio: part.inlineData.data }));
+                }
+              }
+              if (content?.interrupted) {
+                clientWs.send(JSON.stringify({ interrupted: true }));
+              }
+              if (content?.turnComplete) {
+                clientWs.send(JSON.stringify({ turnComplete: true }));
+              }
+            },
+            onerror: (err: unknown) => {
+              if (!closed && clientWs.readyState === 1) {
+                clientWs.send(
+                  JSON.stringify({
+                    error: err instanceof Error ? err.message : 'Live tutor stream error.',
+                  })
+                );
+              }
+            },
+            onclose: () => {
+              if (!closed && clientWs.readyState === 1) {
+                clientWs.close();
+              }
+            },
+          },
+        });
+
+        if (clientWs.readyState === 1) {
+          clientWs.send(JSON.stringify({ ready: true }));
+        }
+      } catch (err) {
+        if (clientWs.readyState === 1) {
+          clientWs.send(
+            JSON.stringify({
+              error: err instanceof Error ? err.message : 'Unable to connect Gemini Live Tutor.',
+            })
+          );
+          clientWs.close();
+        }
+        return;
+      }
+
+      clientWs.on('message', (raw) => {
+        if (!session || closed) return;
+        try {
+          const parsed = JSON.parse(raw.toString()) as { audio?: string; text?: string };
+          if (typeof parsed.audio === 'string' && parsed.audio.length > 0) {
+            session.sendRealtimeInput({
+              audio: { data: parsed.audio, mimeType: 'audio/pcm;rate=16000' },
+            });
+          } else if (typeof parsed.text === 'string' && parsed.text.trim()) {
+            session.sendRealtimeInput({ text: parsed.text.trim().slice(0, 1000) });
+          }
+        } catch {
+          // ignore malformed client frame
+        }
+      });
+
+      clientWs.on('close', () => {
+        closed = true;
+        try {
+          session?.close();
+        } catch {
+          // ignore close errors
+        }
+      });
+    }
+  );
+
   const PORT = Number(process.env.PORT) || 3000;
   server.on('error', (err) => {
     console.error('HTTP server error:', err instanceof Error ? err.message : 'unknown');
@@ -730,7 +1279,7 @@ async function startServer(): Promise<void> {
   });
   server.listen(PORT, '0.0.0.0', () => {
     console.log(
-      `HSC ULTIMATE OS server (${isProd ? 'production' : 'development'}, push=${pushStore.backend}) listening on http://0.0.0.0:${PORT}`
+      `HSC ULTIMATE OS server (${isProd ? 'production' : 'development'}, push=${pushStore.backend}, sql=${isSqlConfigured()}) listening on http://0.0.0.0:${PORT}`
     );
   });
 }

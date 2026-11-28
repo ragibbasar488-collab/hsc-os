@@ -1,9 +1,27 @@
-import { Edit3, MessageSquare, Upload, X } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
-import { BATCH_SECTIONS, isOfficialAcademicGroup, normalizeAcademicGroup } from '../lib/api';
-import { uploadCloudMedia } from '../lib/media';
-import { fetchStudentProfile, saveProfileData, subscribeToFeedPosts } from '../lib/store';
-import type { Post, User } from '../types';
+import { Bookmark, Download, Edit3, ExternalLink, MessageSquare, Trash2, Upload, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  BATCH_SECTIONS,
+  formatFileSize,
+  formatRelativeTime,
+  isOfficialAcademicGroup,
+  normalizeAcademicGroup,
+  validateSafeExternalUrl,
+} from '../lib/api';
+import {
+  downloadCloudMedia,
+  getFileTypeBadge,
+  isInlinePreviewableFile,
+  uploadCloudMedia,
+} from '../lib/media';
+import {
+  fetchPostsByIds,
+  fetchStudentProfile,
+  removeBookmark,
+  saveProfileData,
+  subscribeToFeedPosts,
+} from '../lib/store';
+import type { BookmarkItem, Post, User } from '../types';
 import { Avatar } from './Avatar';
 import { PostCard } from './PostCard';
 
@@ -11,15 +29,22 @@ interface ProfileViewProps {
   profileUserId: string;
   currentUser: User;
   onlineUserIds: string[];
+  bookmarks: BookmarkItem[];
+  bookmarkedPostIds: Set<string>;
   onProfileUpdated: (user: User) => void;
   onViewProfile: (userId: string) => void;
   onMessageUser: (userId: string) => void;
 }
 
+type ProfileFeedTab = 'posts' | 'bookmarks';
+type BookmarkFilter = 'all' | 'post' | 'resource';
+
 export function ProfileView({
   profileUserId,
   currentUser,
   onlineUserIds,
+  bookmarks,
+  bookmarkedPostIds,
   onProfileUpdated,
   onViewProfile,
   onMessageUser,
@@ -28,6 +53,14 @@ export function ProfileView({
   const [posts, setPosts] = useState<Post[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+
+  const [profileTab, setProfileTab] = useState<ProfileFeedTab>('posts');
+  const [bookmarkFilter, setBookmarkFilter] = useState<BookmarkFilter>('all');
+  const [savedPostsMap, setSavedPostsMap] = useState<Record<string, Post | null>>({});
+  const [loadingSavedPosts, setLoadingSavedPosts] = useState(false);
+  const [bookmarkError, setBookmarkError] = useState('');
+  const [removingBookmarkId, setRemovingBookmarkId] = useState<string | null>(null);
+  const [downloadingBookmarkId, setDownloadingBookmarkId] = useState<string | null>(null);
 
   const [editing, setEditing] = useState(false);
   const [fullName, setFullName] = useState('');
@@ -55,10 +88,113 @@ export function ProfileView({
   }, [profileUserId]);
 
   useEffect(() => {
+    if (!isOwn) {
+      setProfileTab('posts');
+    }
     loadProfile();
     const unsub = subscribeToFeedPosts(currentUser.id, profileUserId, setPosts);
     return () => unsub();
-  }, [loadProfile, currentUser.id, profileUserId]);
+  }, [loadProfile, currentUser.id, profileUserId, isOwn]);
+
+  const savedPostIdsKey = useMemo(
+    () =>
+      bookmarks
+        .filter((b) => b.item_type === 'post')
+        .map((b) => b.item_id)
+        .join(','),
+    [bookmarks]
+  );
+
+  useEffect(() => {
+    if (!isOwn || profileTab !== 'bookmarks') return;
+    const postIds = savedPostIdsKey ? savedPostIdsKey.split(',').filter(Boolean) : [];
+    if (postIds.length === 0) {
+      setSavedPostsMap({});
+      setLoadingSavedPosts(false);
+      return;
+    }
+    let active = true;
+    setLoadingSavedPosts(true);
+    setBookmarkError('');
+    fetchPostsByIds(currentUser.id, postIds)
+      .then((map) => {
+        if (active) setSavedPostsMap(map);
+      })
+      .catch((err) => {
+        if (active) {
+          setBookmarkError(err instanceof Error ? err.message : 'Could not load saved posts.');
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingSavedPosts(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOwn, profileTab, savedPostIdsKey, currentUser.id]);
+
+  const filteredBookmarks = useMemo(() => {
+    if (bookmarkFilter === 'all') return bookmarks;
+    return bookmarks.filter((b) => b.item_type === bookmarkFilter);
+  }, [bookmarks, bookmarkFilter]);
+
+  const handleRemoveBookmark = async (bookmarkId: string) => {
+    if (removingBookmarkId === bookmarkId) return;
+    setRemovingBookmarkId(bookmarkId);
+    setBookmarkError('');
+    try {
+      await removeBookmark(currentUser.id, bookmarkId);
+    } catch (err) {
+      setBookmarkError(err instanceof Error ? err.message : 'Could not remove bookmark.');
+    } finally {
+      setRemovingBookmarkId(null);
+    }
+  };
+
+  const handleDownloadBookmarkedResource = async (item: BookmarkItem) => {
+    if (!item.url || downloadingBookmarkId === item.id) return;
+    setDownloadingBookmarkId(item.id);
+    setBookmarkError('');
+    try {
+      await downloadCloudMedia(item.url, item.attachment_name || item.title, item.attachment_name || undefined);
+    } catch (err) {
+      setBookmarkError(err instanceof Error ? err.message : 'Could not download file.');
+    } finally {
+      setDownloadingBookmarkId(null);
+    }
+  };
+
+  const handlePostDeletedInView = (id: string) => {
+    setPosts((prev) => prev.filter((p) => p.id !== id));
+    setSavedPostsMap((prev) => (id in prev ? { ...prev, [id]: null } : prev));
+  };
+
+  const handleLikeUpdatedInView = (id: string, liked: boolean, count: number) => {
+    setPosts((prev) => prev.map((p) => (p.id === id ? { ...p, liked_by_me: liked, likes_count: count } : p)));
+    setSavedPostsMap((prev) => {
+      const existing = prev[id];
+      if (!existing) return prev;
+      return { ...prev, [id]: { ...existing, liked_by_me: liked, likes_count: count } };
+    });
+  };
+
+  const handleShareUpdatedInView = (id: string, count: number) => {
+    setPosts((prev) => prev.map((p) => (p.id === id ? { ...p, shares_count: count } : p)));
+    setSavedPostsMap((prev) => {
+      const existing = prev[id];
+      if (!existing) return prev;
+      return { ...prev, [id]: { ...existing, shares_count: count } };
+    });
+  };
+
+  const handleCommentsCountUpdatedInView = (id: string, count: number) => {
+    setPosts((prev) => prev.map((p) => (p.id === id ? { ...p, comments_count: count } : p)));
+    setSavedPostsMap((prev) => {
+      const existing = prev[id];
+      if (!existing) return prev;
+      return { ...prev, [id]: { ...existing, comments_count: count } };
+    });
+  };
 
   const openEditModal = () => {
     const src = isOwn ? currentUser : student;
@@ -187,46 +323,296 @@ export function ProfileView({
           </p>
         )}
 
-        <div className="mt-4 flex items-center gap-4 text-xs text-zinc-500 dark:text-zinc-400">
+        <div className="mt-4 flex flex-wrap items-center gap-4 text-xs text-zinc-500 dark:text-zinc-400">
           <span>
             <strong className="font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
               {posts.length}
             </strong>{' '}
             {posts.length === 1 ? 'study post shared' : 'study posts shared'}
           </span>
+          {isOwn && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>
+                <strong className="font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
+                  {bookmarks.length}
+                </strong>{' '}
+                {bookmarks.length === 1 ? 'saved bookmark' : 'saved bookmarks'}
+              </span>
+            </>
+          )}
           <span aria-hidden="true">·</span>
           <span>{isOnline ? 'Active now' : 'Offline'}</span>
         </div>
       </div>
 
       <div>
-        <div className="px-6 py-3 border-b border-zinc-200 dark:border-zinc-800">
-          <h3 className="font-display text-sm font-bold">Student Posts</h3>
+        <div className="px-6 py-3 border-b border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-3">
+          {isOwn ? (
+            <div className="inline-flex rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 p-1 text-xs">
+              <button
+                type="button"
+                onClick={() => setProfileTab('posts')}
+                className={`rounded-lg px-3 py-1.5 font-semibold transition-colors ${
+                  profileTab === 'posts'
+                    ? 'bg-white dark:bg-zinc-950 text-zinc-950 dark:text-zinc-50 shadow-sm'
+                    : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
+                }`}
+              >
+                Student Posts ({posts.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setProfileTab('bookmarks')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition-colors ${
+                  profileTab === 'bookmarks'
+                    ? 'bg-white dark:bg-zinc-950 text-violet-600 dark:text-violet-400 shadow-sm'
+                    : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
+                }`}
+              >
+                <Bookmark className="h-3.5 w-3.5" />
+                <span>Saved Bookmarks ({bookmarks.length})</span>
+              </button>
+            </div>
+          ) : (
+            <h3 className="font-display text-sm font-bold">Student Posts</h3>
+          )}
+
+          {isOwn && profileTab === 'bookmarks' && (
+            <div className="inline-flex rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 p-1 text-xs">
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'post', label: 'Study Posts' },
+                  { id: 'resource', label: 'Resources & Docs' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setBookmarkFilter(opt.id)}
+                  className={`rounded-lg px-2.5 py-1 font-medium transition-colors whitespace-nowrap ${
+                    bookmarkFilter === opt.id
+                      ? 'bg-white dark:bg-zinc-950 text-zinc-950 dark:text-zinc-50 shadow-sm'
+                      : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
-        {posts.length === 0 ? (
-          <p className="p-8 text-center text-xs text-zinc-500">No study posts shared yet.</p>
-        ) : (
-          posts.map((post) => (
-            <PostCard
-              key={post.id}
-              post={post}
-              currentUser={currentUser}
-              onlineUserIds={onlineUserIds}
-              onViewProfile={onViewProfile}
-              onPostDeleted={(id) => setPosts((prev) => prev.filter((p) => p.id !== id))}
-              onLikeUpdated={(id, liked, count) =>
-                setPosts((prev) =>
-                  prev.map((p) => (p.id === id ? { ...p, liked_by_me: liked, likes_count: count } : p))
-                )
-              }
-              onShareUpdated={(id, count) =>
-                setPosts((prev) => prev.map((p) => (p.id === id ? { ...p, shares_count: count } : p)))
-              }
-              onCommentsCountUpdated={(id, count) =>
-                setPosts((prev) => prev.map((p) => (p.id === id ? { ...p, comments_count: count } : p)))
-              }
-            />
-          ))
+
+        {(!isOwn || profileTab === 'posts') && (
+          <>
+            {posts.length === 0 ? (
+              <p className="p-8 text-center text-xs text-zinc-500">No study posts shared yet.</p>
+            ) : (
+              posts.map((post) => (
+                <PostCard
+                  key={post.id}
+                  post={post}
+                  currentUser={currentUser}
+                  onlineUserIds={onlineUserIds}
+                  bookmarked={bookmarkedPostIds.has(post.id)}
+                  onViewProfile={onViewProfile}
+                  onPostDeleted={handlePostDeletedInView}
+                  onLikeUpdated={handleLikeUpdatedInView}
+                  onShareUpdated={handleShareUpdatedInView}
+                  onCommentsCountUpdated={handleCommentsCountUpdatedInView}
+                />
+              ))
+            )}
+          </>
+        )}
+
+        {isOwn && profileTab === 'bookmarks' && (
+          <div>
+            {bookmarkError && (
+              <div className="mx-6 mt-4 rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 px-4 py-2.5 text-xs text-red-700 dark:text-red-300">
+                {bookmarkError}
+              </div>
+            )}
+
+            {filteredBookmarks.length === 0 ? (
+              <div className="p-10 text-center">
+                <Bookmark className="h-6 w-6 text-zinc-400 mx-auto mb-2" />
+                <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                  {bookmarkFilter === 'post'
+                    ? 'No bookmarked study posts yet'
+                    : bookmarkFilter === 'resource'
+                      ? 'No bookmarked resources or documents yet'
+                      : 'No saved bookmarks yet'}
+                </p>
+                <p className="text-xs text-zinc-500 mt-1 max-w-sm mx-auto">
+                  Tap the bookmark icon on any Study Feed post or Resource Library item to keep it saved here.
+                </p>
+              </div>
+            ) : (
+              <div>
+                {loadingSavedPosts && filteredBookmarks.some((b) => b.item_type === 'post') && (
+                  <p className="px-6 py-3 text-xs text-zinc-500 border-b border-zinc-200 dark:border-zinc-800">
+                    Loading saved study posts...
+                  </p>
+                )}
+
+                {filteredBookmarks.map((item) => {
+                  if (item.item_type === 'post') {
+                    const livePost = savedPostsMap[item.item_id];
+                    if (livePost) {
+                      return (
+                        <PostCard
+                          key={item.id}
+                          post={livePost}
+                          currentUser={currentUser}
+                          onlineUserIds={onlineUserIds}
+                          bookmarked={true}
+                          onViewProfile={onViewProfile}
+                          onPostDeleted={handlePostDeletedInView}
+                          onLikeUpdated={handleLikeUpdatedInView}
+                          onShareUpdated={handleShareUpdatedInView}
+                          onCommentsCountUpdated={handleCommentsCountUpdatedInView}
+                        />
+                      );
+                    }
+
+                    if (loadingSavedPosts && !(item.item_id in savedPostsMap)) {
+                      return null;
+                    }
+
+                    return (
+                      <article
+                        key={item.id}
+                        className="border-b border-zinc-200 dark:border-zinc-800/80 px-6 py-4 flex items-start justify-between gap-4"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+                            <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+                              {item.title}
+                            </span>
+                            {item.subtitle && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>{item.subtitle}</span>
+                              </>
+                            )}
+                            {item.created_at && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>Saved {formatRelativeTime(item.created_at)}</span>
+                              </>
+                            )}
+                          </div>
+                          <p className="mt-1.5 text-sm text-zinc-700 dark:text-zinc-300 line-clamp-3">
+                            {item.snippet || 'Saved Study Feed post'}
+                          </p>
+                          <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
+                            Original post is unavailable or was deleted.
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={removingBookmarkId === item.id}
+                          onClick={() => void handleRemoveBookmark(item.id)}
+                          aria-label={`Remove saved bookmark ${item.title}`}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:border-red-300 hover:text-red-600 dark:hover:text-red-400 disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>{removingBookmarkId === item.id ? 'Removing...' : 'Remove'}</span>
+                        </button>
+                      </article>
+                    );
+                  }
+
+                  const safeUrl = validateSafeExternalUrl(item.url);
+                  const hasAttachment = Boolean(item.attachment_name);
+                  const badge = hasAttachment
+                    ? getFileTypeBadge(item.attachment_type, item.attachment_name)
+                    : 'LINK';
+                  const canOpen = Boolean(
+                    safeUrl && (!hasAttachment || isInlinePreviewableFile(item.attachment_type, item.attachment_name))
+                  );
+
+                  return (
+                    <article
+                      key={item.id}
+                      className="border-b border-zinc-200 dark:border-zinc-800/80 px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                    >
+                      <div className="flex items-start gap-3 min-w-0">
+                        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-500/10 font-mono text-[10px] font-bold text-violet-600 dark:text-violet-400">
+                          {badge}
+                        </span>
+                        <div className="min-w-0">
+                          <h4 className="font-display text-sm font-bold text-zinc-950 dark:text-zinc-50 truncate">
+                            {item.title}
+                          </h4>
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                            {item.subtitle && <span>{item.subtitle}</span>}
+                            {hasAttachment && item.attachment_size > 0 && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-mono tabular-nums">
+                                  {formatFileSize(item.attachment_size)}
+                                </span>
+                              </>
+                            )}
+                            {item.created_at && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>Saved {formatRelativeTime(item.created_at)}</span>
+                              </>
+                            )}
+                          </div>
+                          {item.snippet && (
+                            <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-300 line-clamp-2">
+                              {item.snippet}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {canOpen && safeUrl && (
+                          <a
+                            href={safeUrl}
+                            target="_blank"
+                            rel="noopener noreferrer nofollow"
+                            className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:border-violet-400"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            <span>Open</span>
+                          </a>
+                        )}
+                        {hasAttachment && safeUrl && (
+                          <button
+                            type="button"
+                            disabled={downloadingBookmarkId === item.id}
+                            onClick={() => void handleDownloadBookmarkedResource(item)}
+                            className="inline-flex items-center gap-1 rounded-xl bg-violet-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-50"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            <span>{downloadingBookmarkId === item.id ? 'Saving...' : 'Download'}</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={removingBookmarkId === item.id}
+                          onClick={() => void handleRemoveBookmark(item.id)}
+                          aria-label={`Remove ${item.title} from bookmarks`}
+                          className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-500 hover:border-red-300 hover:text-red-600 dark:hover:text-red-400 disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>{removingBookmarkId === item.id ? 'Removing...' : 'Remove'}</span>
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         )}
       </div>
 

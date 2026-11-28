@@ -24,15 +24,20 @@ import {
   normalizeAcademicGroup,
   PERMANENT_ADMIN_EMAIL,
   sanitizeFilename,
+  validateSafeExternalUrl,
 } from './api';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import { sendRemotePushAlert } from './pushClient';
 import type {
   AdminStats,
   AuditLogItem,
+  BookmarkItem,
+  BookmarkItemType,
   ChatAttachment,
   ChatMessage,
   ConversationPeer,
+  FlashcardDeck,
+  FlashcardItem,
   GameId,
   GameScore,
   GroupEnrollmentRow,
@@ -45,6 +50,7 @@ import type {
   Post,
   PostComment,
   ReportItem,
+  SharedStudyDocument,
   User,
   UserRole,
   UserStatus,
@@ -1812,3 +1818,391 @@ export function subscribeToNewBatchMessagesSignal(
     () => {}
   );
 }
+
+// ---------------------------------------------------------------------------
+// Student Bookmarks & Shared Resource Library Documents
+// ---------------------------------------------------------------------------
+function sanitizeBookmarkItemId(raw: string): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 110);
+  return cleaned || 'item';
+}
+
+export function subscribeToUserBookmarks(
+  uid: string,
+  onUpdate: (bookmarks: BookmarkItem[]) => void,
+  onErr?: (e: Error) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'profiles', uid, 'bookmarks'),
+    where('user_id', '==', uid),
+    limit(200)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: BookmarkItem[] = snap.docs
+        .map((d) => {
+          const data = d.data();
+          const itemType: BookmarkItemType = data.item_type === 'resource' ? 'resource' : 'post';
+          return {
+            id: d.id,
+            user_id: String(data.user_id || uid),
+            item_type: itemType,
+            item_id: String(data.item_id || ''),
+            title: String(data.title || 'Saved item'),
+            subtitle: String(data.subtitle || ''),
+            snippet: String(data.snippet || ''),
+            url: validateSafeExternalUrl(String(data.url || '')) || '',
+            media_url: String(data.media_url || ''),
+            attachment_name: data.attachment_name ? sanitizeFilename(String(data.attachment_name)) : '',
+            attachment_type: String(data.attachment_type || ''),
+            attachment_size: Number(data.attachment_size || 0),
+            created_at: String(data.created_at || ''),
+          };
+        })
+        .sort((a, b) => b.created_at.localeCompare(a.created_at));
+      onUpdate(list);
+    },
+    (err) => {
+      console.error('Bookmarks subscription error:', err);
+      onErr?.(err);
+    }
+  );
+}
+
+export async function togglePostBookmark(uid: string, post: Post): Promise<boolean> {
+  const itemId = sanitizeBookmarkItemId(post.id);
+  const bookmarkId = `post__${itemId}`;
+  const ref = doc(db, 'profiles', uid, 'bookmarks', bookmarkId);
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await deleteDoc(ref);
+      return false;
+    }
+    const fallbackSnippet = post.image_url
+      ? 'Shared a study photo'
+      : post.voice_url
+        ? 'Shared a voice note'
+        : 'Study Feed post';
+    await setDoc(ref, {
+      user_id: uid,
+      item_type: 'post',
+      item_id: itemId,
+      title: clampString(post.author_name || 'HSC Student', 200),
+      subtitle: clampString(normalizeAcademicGroup(post.author_section) || 'Study Feed', 160),
+      snippet: clampString(post.content || fallbackSnippet, 500),
+      url: '',
+      media_url: clampString(post.image_url || '', 1024),
+      attachment_name: '',
+      attachment_type: '',
+      attachment_size: 0,
+      created_at: nowIso(),
+    });
+    return true;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `profiles/${uid}/bookmarks/${bookmarkId}`);
+  }
+}
+
+export async function toggleResourceBookmark(
+  uid: string,
+  resource: {
+    id: string;
+    title: string;
+    subtitle: string;
+    snippet: string;
+    url: string;
+    attachmentName?: string;
+    attachmentType?: string;
+    attachmentSize?: number;
+  }
+): Promise<boolean> {
+  const itemId = sanitizeBookmarkItemId(resource.id);
+  const bookmarkId = `resource__${itemId}`;
+  const ref = doc(db, 'profiles', uid, 'bookmarks', bookmarkId);
+  const safeUrl = validateSafeExternalUrl(resource.url) || '';
+  const safeType = clampString(resource.attachmentType || '', 120);
+  if (/(html|svg|javascript)/i.test(safeType)) {
+    throw new Error('Unsupported document type for bookmarking.');
+  }
+
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await deleteDoc(ref);
+      return false;
+    }
+    await setDoc(ref, {
+      user_id: uid,
+      item_type: 'resource',
+      item_id: itemId,
+      title: clampString(resource.title || 'Study Resource', 200),
+      subtitle: clampString(resource.subtitle || 'Resource Library', 160),
+      snippet: clampString(resource.snippet || '', 500),
+      url: clampString(safeUrl, 2048),
+      media_url: '',
+      attachment_name: resource.attachmentName ? clampString(sanitizeFilename(resource.attachmentName), 160) : '',
+      attachment_type: safeType,
+      attachment_size: Math.max(0, Math.min(15 * 1024 * 1024, Math.round(resource.attachmentSize || 0))),
+      created_at: nowIso(),
+    });
+    return true;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `profiles/${uid}/bookmarks/${bookmarkId}`);
+  }
+}
+
+export async function removeBookmark(uid: string, bookmarkId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'profiles', uid, 'bookmarks', bookmarkId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `profiles/${uid}/bookmarks/${bookmarkId}`);
+  }
+}
+
+export async function fetchPostsByIds(
+  currentUid: string,
+  postIds: string[]
+): Promise<Record<string, Post | null>> {
+  const uniqueIds = Array.from(new Set(postIds.filter(Boolean))).slice(0, 60);
+  const entries = await Promise.all(
+    uniqueIds.map(async (postId): Promise<[string, Post | null]> => {
+      try {
+        const snap = await getDoc(doc(db, 'posts', postId));
+        if (!snap.exists()) return [postId, null];
+        const data = snap.data();
+        const cacheKey = `${currentUid}__${postId}`;
+        let liked = postLikeCache.get(cacheKey);
+        if (liked === undefined) {
+          try {
+            const likeSnap = await getDoc(doc(db, 'posts', postId, 'likes', currentUid));
+            liked = likeSnap.exists();
+          } catch {
+            liked = false;
+          }
+          postLikeCache.set(cacheKey, liked);
+        }
+        return [
+          postId,
+          {
+            id: snap.id,
+            user_id: String(data.user_id || ''),
+            content: String(data.content || ''),
+            image_url: String(data.image_url || ''),
+            voice_url: String(data.voice_url || ''),
+            voice_duration: Number(data.voice_duration || 0),
+            shares_count: Number(data.shares_count || 0),
+            likes_count: Number(data.likes_count || 0),
+            comments_count: Number(data.comments_count || 0),
+            created_at: String(data.created_at || ''),
+            author_name: String(data.author_name || 'HSC Student'),
+            author_nickname: String(data.author_nickname || ''),
+            author_section: normalizeAcademicGroup(String(data.author_section || '')),
+            author_avatar: String(data.author_avatar || ''),
+            author_role: (data.author_role === 'admin' ? 'admin' : 'student') as UserRole,
+            liked_by_me: liked,
+          },
+        ];
+      } catch {
+        return [postId, null];
+      }
+    })
+  );
+  return Object.fromEntries(entries);
+}
+
+export function subscribeToSharedResourceDocuments(
+  onUpdate: (docs: SharedStudyDocument[]) => void,
+  onErr?: (e: Error) => void
+): Unsubscribe {
+  const q = query(collection(db, 'batch_messages'), orderBy('created_at', 'desc'), limit(120));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const docs: SharedStudyDocument[] = [];
+      for (const d of snap.docs) {
+        const data = d.data();
+        const rawUrl = String(data.attachment_url || '');
+        const safeUrl = validateSafeExternalUrl(rawUrl);
+        const attType = String(data.attachment_type || '');
+        if (!safeUrl || /(html|svg|javascript)/i.test(attType)) continue;
+        const safeName = sanitizeFilename(String(data.attachment_name || 'study-document'));
+        docs.push({
+          id: d.id,
+          title: safeName,
+          url: safeUrl,
+          name: safeName,
+          mimeType: attType,
+          size: Number(data.attachment_size || 0),
+          sender_name: String(data.sender_name || 'HSC Student'),
+          sender_section: normalizeAcademicGroup(String(data.sender_section || '')),
+          created_at: String(data.created_at || ''),
+        });
+      }
+      onUpdate(docs);
+    },
+    (err) => {
+      console.error('Shared documents subscription error:', err);
+      onErr?.(err);
+    }
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Student Flashcards (Custom Decks + Spaced Repetition)
+// ---------------------------------------------------------------------------
+function sanitizeFlashcardItem(raw: Record<string, unknown>, fallbackIdx: number): FlashcardItem | null {
+  const front = clampString(String(raw.front || ''), 600);
+  const back = clampString(String(raw.back || ''), 1200);
+  if (!front || !back) return null;
+  const now = nowIso();
+  return {
+    id: clampString(String(raw.id || `fc_${fallbackIdx}`), 80) || `fc_${fallbackIdx}`,
+    front,
+    back,
+    hint: clampString(String(raw.hint || ''), 240),
+    repetitions: Math.max(0, Math.min(1000, Math.round(Number(raw.repetitions || 0)))),
+    intervalDays: Math.max(0, Math.min(3650, Math.round(Number(raw.intervalDays || 0)))),
+    easeFactor: Number.isFinite(Number(raw.easeFactor))
+      ? Math.max(1.3, Math.min(3.5, Number(Number(raw.easeFactor).toFixed(2))))
+      : 2.5,
+    lapses: Math.max(0, Math.min(1000, Math.round(Number(raw.lapses || 0)))),
+    dueAt: clampString(String(raw.dueAt || now), 64) || now,
+    lastReviewedAt: clampString(String(raw.lastReviewedAt || ''), 64),
+    createdAt: clampString(String(raw.createdAt || now), 64) || now,
+  };
+}
+
+export function subscribeToUserFlashcardDecks(
+  uid: string,
+  onUpdate: (decks: FlashcardDeck[]) => void,
+  onErr?: (e: Error) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'profiles', uid, 'flashcard_decks'),
+    where('user_id', '==', uid),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const decks: FlashcardDeck[] = snap.docs
+        .map((d) => {
+          const data = d.data();
+          const rawCards = Array.isArray(data.cards) ? data.cards : [];
+          const cards: FlashcardItem[] = [];
+          rawCards.slice(0, 150).forEach((entry, idx) => {
+            if (entry && typeof entry === 'object') {
+              const clean = sanitizeFlashcardItem(entry as Record<string, unknown>, idx);
+              if (clean) cards.push(clean);
+            }
+          });
+          return {
+            id: d.id,
+            user_id: String(data.user_id || uid),
+            title: String(data.title || 'Untitled Deck'),
+            subject: String(data.subject || 'General'),
+            description: String(data.description || ''),
+            cards,
+            created_at: String(data.created_at || ''),
+            updated_at: String(data.updated_at || data.created_at || ''),
+          } satisfies FlashcardDeck;
+        })
+        .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+      onUpdate(decks);
+    },
+    (err) => {
+      console.error('Flashcard decks subscription error:', err);
+      onErr?.(err);
+    }
+  );
+}
+
+export async function createFlashcardDeck(
+  uid: string,
+  payload: {
+    title: string;
+    subject: string;
+    description: string;
+    cards?: FlashcardItem[];
+  }
+): Promise<FlashcardDeck> {
+  const title = clampString(payload.title, 120);
+  if (!title) {
+    throw new Error('Deck title is required.');
+  }
+  const deckId = makeId('deck');
+  const ts = nowIso();
+  const cleanCards: FlashcardItem[] = (payload.cards || [])
+    .slice(0, 150)
+    .map((c, idx) => sanitizeFlashcardItem(c as unknown as Record<string, unknown>, idx))
+    .filter((c): c is FlashcardItem => Boolean(c));
+
+  const docBody = {
+    user_id: uid,
+    title,
+    subject: clampString(payload.subject || 'General', 80),
+    description: clampString(payload.description || '', 300),
+    cards: cleanCards,
+    created_at: ts,
+    updated_at: ts,
+  };
+
+  try {
+    await setDoc(doc(db, 'profiles', uid, 'flashcard_decks', deckId), docBody);
+    return {
+      id: deckId,
+      ...docBody,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `profiles/${uid}/flashcard_decks/${deckId}`);
+  }
+}
+
+export async function updateFlashcardDeck(
+  uid: string,
+  deckId: string,
+  patch: {
+    title: string;
+    subject: string;
+    description: string;
+    cards: FlashcardItem[];
+  }
+): Promise<void> {
+  const title = clampString(patch.title, 120);
+  if (!title) {
+    throw new Error('Deck title cannot be empty.');
+  }
+  if (patch.cards.length > 150) {
+    throw new Error('Each deck supports up to 150 cards.');
+  }
+  const cleanCards: FlashcardItem[] = patch.cards
+    .slice(0, 150)
+    .map((c, idx) => sanitizeFlashcardItem(c as unknown as Record<string, unknown>, idx))
+    .filter((c): c is FlashcardItem => Boolean(c));
+
+  try {
+    await updateDoc(doc(db, 'profiles', uid, 'flashcard_decks', deckId), {
+      title,
+      subject: clampString(patch.subject || 'General', 80),
+      description: clampString(patch.description || '', 300),
+      cards: cleanCards,
+      updated_at: nowIso(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `profiles/${uid}/flashcard_decks/${deckId}`);
+  }
+}
+
+export async function deleteFlashcardDeck(uid: string, deckId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'profiles', uid, 'flashcard_decks', deckId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `profiles/${uid}/flashcard_decks/${deckId}`);
+  }
+}
+

@@ -1,9 +1,10 @@
-import { Gamepad2, Grid2X2, Layers, Trophy, Volume2, VolumeX, Zap } from 'lucide-react';
+import { Gamepad2, Grid2X2, Layers, Sparkles, Trophy, Volume2, VolumeX, Zap } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { formatRelativeTime } from '../lib/api';
 import { submitGameScore, subscribeToGameLeaderboard } from '../lib/store';
 import type { GameId, GameScore, User } from '../types';
 import { Avatar } from './Avatar';
+import { HscFormulaRushGame } from './games/HscFormulaRushGame';
 import { MemoryFlipGame } from './games/MemoryFlipGame';
 import { ReactionDashGame } from './games/ReactionDashGame';
 import { SnakeGame } from './games/SnakeGame';
@@ -43,6 +44,12 @@ const GAMES: Array<{
     title: 'Reflex Dash',
     subtitle: 'Speed · 5-round millisecond reaction challenge',
     icon: Zap,
+  },
+  {
+    id: 'formula_rush',
+    title: 'HSC Formula Rush',
+    subtitle: 'Academic · 60s rapid-fire NCTB formula & MCQ challenge',
+    icon: Sparkles,
   },
 ];
 
@@ -116,7 +123,7 @@ export function GamingZoneView({ currentUser, onViewProfile }: GamingZoneViewPro
       </div>
 
       {/* Game Selector Tabs */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
         {GAMES.map((g) => {
           const Icon = g.icon;
           const isSelected = g.id === activeGame;
@@ -182,6 +189,13 @@ export function GamingZoneView({ currentUser, onViewProfile }: GamingZoneViewPro
           )}
           {activeGame === 'reaction' && (
             <ReactionDashGame
+              muted={muted}
+              personalBest={personalBest}
+              onFinishScore={handleFinishScore}
+            />
+          )}
+          {activeGame === 'formula_rush' && (
+            <HscFormulaRushGame
               muted={muted}
               personalBest={personalBest}
               onFinishScore={handleFinishScore}

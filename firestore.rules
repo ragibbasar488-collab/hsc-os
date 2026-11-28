@@ -433,7 +433,7 @@ service cloud.firestore {
           'game_id', 'user_id', 'player_name', 'player_section',
           'player_avatar', 'score', 'metric_label', 'updated_at'
         ]) &&
-        data.game_id in ['snake', '2048', 'memory', 'reaction'] &&
+        data.game_id in ['snake', '2048', 'memory', 'reaction', 'formula_rush'] &&
         data.user_id == request.auth.uid &&
         scoreId == data.game_id + '__' + request.auth.uid &&
         data.player_name is string && data.player_name.size() >= 1 && data.player_name.size() <= 120 &&
@@ -454,6 +454,55 @@ service cloud.firestore {
         data.vapid_key is string && data.vapid_key.size() <= 256 &&
         data.user_agent is string && data.user_agent.size() <= 200 &&
         data.updated_at is string && data.updated_at.size() <= 64;
+    }
+
+    function isValidBookmarkCreate(uid, bookmarkId, data) {
+      return data.keys().hasAll([
+          'user_id', 'item_type', 'item_id', 'title', 'subtitle', 'snippet',
+          'url', 'media_url', 'attachment_name', 'attachment_type', 'attachment_size', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'user_id', 'item_type', 'item_id', 'title', 'subtitle', 'snippet',
+          'url', 'media_url', 'attachment_name', 'attachment_type', 'attachment_size', 'created_at'
+        ]) &&
+        data.user_id == uid &&
+        data.user_id == request.auth.uid &&
+        data.item_type in ['post', 'resource'] &&
+        isValidId(data.item_id) &&
+        bookmarkId == data.item_type + '__' + data.item_id &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.subtitle is string && data.subtitle.size() <= 160 &&
+        data.snippet is string && data.snippet.size() <= 500 &&
+        data.url is string && data.url.size() <= 2048 &&
+        (data.url == '' || data.url.matches('^https?://.*')) &&
+        data.media_url is string && data.media_url.size() <= 1024 &&
+        data.attachment_name is string && data.attachment_name.size() <= 160 &&
+        data.attachment_type is string && data.attachment_type.size() <= 120 &&
+        !data.attachment_type.matches('.*(html|svg|javascript).*') &&
+        data.attachment_size is int && data.attachment_size >= 0 && data.attachment_size <= 15728640 &&
+        data.created_at is string && data.created_at.size() >= 10 && data.created_at.size() <= 64 &&
+        (
+          data.item_type != 'post' ||
+          exists(/databases/$(database)/documents/posts/$(data.item_id))
+        );
+    }
+
+    function isValidFlashcardDeck(uid, data) {
+      return data.keys().hasAll([
+          'user_id', 'title', 'subject', 'description', 'cards', 'created_at', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'user_id', 'title', 'subject', 'description', 'cards', 'created_at', 'updated_at'
+        ]) &&
+        data.user_id == uid &&
+        data.user_id == request.auth.uid &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.subject is string && data.subject.size() <= 80 &&
+        data.description is string && data.description.size() <= 300 &&
+        data.cards is list && data.cards.size() <= 150 &&
+        (data.cards.size() == 0 || data.cards[0] is map) &&
+        data.created_at is string && data.created_at.size() >= 10 && data.created_at.size() <= 64 &&
+        data.updated_at is string && data.updated_at.size() >= 10 && data.updated_at.size() <= 64;
     }
 
     // -------------------------------------------------------------------------
@@ -503,6 +552,30 @@ service cloud.firestore {
         )
       );
       allow delete: if isAdmin() && isValidId(uid) && !isOwner(uid) && existing().is_permanent_admin == false;
+
+      match /bookmarks/{bookmarkId} {
+        allow get: if isApprovedMember() && isOwner(uid) && isValidId(uid) && isValidId(bookmarkId);
+        allow list: if isApprovedMember() && isOwner(uid) && existing().user_id == request.auth.uid;
+        allow create: if isApprovedMember() && isOwner(uid) && isValidId(uid) && isValidId(bookmarkId) &&
+          isValidBookmarkCreate(uid, bookmarkId, incoming());
+        allow update: if false;
+        allow delete: if isApprovedMember() && isOwner(uid) && isValidId(uid) && isValidId(bookmarkId);
+      }
+
+      match /flashcard_decks/{deckId} {
+        allow get: if isApprovedMember() && isOwner(uid) && isValidId(uid) && isValidId(deckId);
+        allow list: if isApprovedMember() && isOwner(uid) && existing().user_id == request.auth.uid;
+        allow create: if isApprovedMember() && isOwner(uid) && isValidId(uid) && isValidId(deckId) &&
+          isValidFlashcardDeck(uid, incoming());
+        allow update: if isApprovedMember() && isOwner(uid) && isValidId(uid) && isValidId(deckId) &&
+          isValidFlashcardDeck(uid, incoming()) &&
+          incoming().user_id == existing().user_id &&
+          incoming().created_at == existing().created_at &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'subject', 'description', 'cards', 'updated_at'
+          ]);
+        allow delete: if isApprovedMember() && isOwner(uid) && isValidId(uid) && isValidId(deckId);
+      }
     }
 
     match /user_private/{uid} {

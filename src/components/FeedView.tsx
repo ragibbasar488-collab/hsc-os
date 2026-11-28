@@ -13,6 +13,7 @@ interface FeedViewProps {
   currentUser: User;
   onlineUserIds: string[];
   pinnedNotices: Notice[];
+  bookmarkedPostIds: Set<string>;
   onViewProfile: (userId: string) => void;
   onOpenNotices: () => void;
 }
@@ -21,6 +22,7 @@ export function FeedView({
   currentUser,
   onlineUserIds,
   pinnedNotices,
+  bookmarkedPostIds,
   onViewProfile,
   onOpenNotices,
 }: FeedViewProps) {
@@ -245,6 +247,7 @@ export function FeedView({
               post={post}
               currentUser={currentUser}
               onlineUserIds={onlineUserIds}
+              bookmarked={bookmarkedPostIds.has(post.id)}
               onViewProfile={onViewProfile}
               onPostDeleted={(id) => setPosts((prev) => prev.filter((p) => p.id !== id))}
               onLikeUpdated={(id, liked, count) =>
