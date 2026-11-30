@@ -339,6 +339,254 @@
         "updated_at": { "type": "string" }
       },
       "required": ["user_id", "title", "subject", "description", "cards", "created_at", "updated_at"]
+    },
+    "MonetizationSettings": {
+      "title": "App Monetization Configuration",
+      "description": "Public non-sensitive AdSense publisher config, masked payment availability, and HSC Pro pricing",
+      "type": "object",
+      "properties": {
+        "ads_enabled": { "type": "boolean" },
+        "adsense_client_id": { "type": "string", "maxLength": 64 },
+        "adsense_slot_feed": { "type": "string", "maxLength": 64 },
+        "adsense_slot_rail": { "type": "string", "maxLength": 64 },
+        "adsense_slot_interstitial": { "type": "string", "maxLength": 64 },
+        "interstitial_enabled": { "type": "boolean" },
+        "bkash_enabled": { "type": "boolean" },
+        "nagad_enabled": { "type": "boolean" },
+        "rocket_enabled": { "type": "boolean" },
+        "bkash_masked": { "type": "string", "maxLength": 32 },
+        "nagad_masked": { "type": "string", "maxLength": 32 },
+        "rocket_masked": { "type": "string", "maxLength": 32 },
+        "hosted_bkash_url": { "type": "string", "maxLength": 512 },
+        "hosted_nagad_url": { "type": "string", "maxLength": 512 },
+        "pro_monthly_bdt": { "type": "number" },
+        "pro_season_bdt": { "type": "number" },
+        "rewarded_pass_hours": { "type": "number" },
+        "updated_at": { "type": "string" }
+      },
+      "required": [
+        "ads_enabled",
+        "adsense_client_id",
+        "adsense_slot_feed",
+        "adsense_slot_rail",
+        "adsense_slot_interstitial",
+        "interstitial_enabled",
+        "bkash_enabled",
+        "nagad_enabled",
+        "rocket_enabled",
+        "bkash_masked",
+        "nagad_masked",
+        "rocket_masked",
+        "hosted_bkash_url",
+        "hosted_nagad_url",
+        "pro_monthly_bdt",
+        "pro_season_bdt",
+        "rewarded_pass_hours",
+        "updated_at"
+      ]
+    },
+    "MonetizationPayoutSecrets": {
+      "title": "Admin-Only Payout Wallet Numbers",
+      "description": "Admin-restricted destination mobile wallet numbers hidden from students",
+      "type": "object",
+      "properties": {
+        "bkash_number": { "type": "string", "maxLength": 32 },
+        "nagad_number": { "type": "string", "maxLength": 32 },
+        "rocket_number": { "type": "string", "maxLength": 32 },
+        "updated_at": { "type": "string" }
+      },
+      "required": ["bkash_number", "nagad_number", "rocket_number", "updated_at"]
+    },
+    "SupportTransaction": {
+      "title": "Support Us Payment Request & Transaction Record",
+      "description": "Student support payment request routed via hidden bKash/Nagad configuration and hosted payment link with confirmation status",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "reference_code": { "type": "string", "maxLength": 24 },
+        "user_id": { "type": "string" },
+        "user_name": { "type": "string", "maxLength": 120 },
+        "amount_bdt": { "type": "number" },
+        "payment_method": { "type": "string", "enum": ["bKash", "Nagad"] },
+        "masked_destination": { "type": "string", "maxLength": 32 },
+        "gateway_mode": { "type": "string", "enum": ["hosted_link", "verified_request"] },
+        "sender_hint": { "type": "string", "maxLength": 24 },
+        "trx_id": { "type": "string", "maxLength": 64 },
+        "note": { "type": "string", "maxLength": 280 },
+        "status": { "type": "string", "enum": ["requested", "submitted", "confirmed", "declined"] },
+        "confirmation_message": { "type": "string", "maxLength": 240 },
+        "confirmed_by": { "type": "string", "maxLength": 120 },
+        "confirmed_at": { "type": "string" },
+        "created_at": { "type": "string" },
+        "updated_at": { "type": "string" }
+      },
+      "required": [
+        "id",
+        "reference_code",
+        "user_id",
+        "user_name",
+        "amount_bdt",
+        "payment_method",
+        "masked_destination",
+        "gateway_mode",
+        "sender_hint",
+        "trx_id",
+        "note",
+        "status",
+        "confirmation_message",
+        "confirmed_by",
+        "confirmed_at",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "SupporterWallEntry": {
+      "title": "Confirmed Public Supporter Recognition Entry",
+      "description": "Sanitized public recognition card written only when admin confirms a support transaction",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "user_id": { "type": "string" },
+        "user_name": { "type": "string", "maxLength": 120 },
+        "user_avatar": { "type": "string", "maxLength": 512 },
+        "amount_bdt": { "type": "number" },
+        "payment_method": { "type": "string", "enum": ["bKash", "Nagad"] },
+        "note": { "type": "string", "maxLength": 280 },
+        "confirmed_at": { "type": "string" },
+        "created_at": { "type": "string" }
+      },
+      "required": [
+        "id",
+        "user_id",
+        "user_name",
+        "user_avatar",
+        "amount_bdt",
+        "payment_method",
+        "note",
+        "confirmed_at",
+        "created_at"
+      ]
+    },
+    "StudyStreak": {
+      "title": "Student Daily Study Streak & Board Exam Target",
+      "description": "Daily check-in study streak and personalized HSC board exam countdown target",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "user_name": { "type": "string", "maxLength": 120 },
+        "user_section": { "type": "string", "maxLength": 80 },
+        "user_avatar": { "type": "string", "maxLength": 512 },
+        "current_streak": { "type": "number" },
+        "longest_streak": { "type": "number" },
+        "total_checkins": { "type": "number" },
+        "total_points": { "type": "number" },
+        "last_checkin_date": { "type": "string", "maxLength": 20 },
+        "target_exam_name": { "type": "string", "maxLength": 120 },
+        "target_exam_date": { "type": "string", "maxLength": 32 },
+        "updated_at": { "type": "string" }
+      },
+      "required": [
+        "uid",
+        "user_name",
+        "user_section",
+        "user_avatar",
+        "current_streak",
+        "longest_streak",
+        "total_checkins",
+        "total_points",
+        "last_checkin_date",
+        "target_exam_name",
+        "target_exam_date",
+        "updated_at"
+      ]
+    },
+    "SponsorAd": {
+      "title": "Sponsored Banner, Video Spotlight, or Affiliate Offer",
+      "description": "Direct sponsor banner, video spotlight ad break, coaching promotion, or HSC book affiliate card",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "sponsor_name": { "type": "string", "maxLength": 80 },
+        "title": { "type": "string", "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 320 },
+        "cta_label": { "type": "string", "maxLength": 40 },
+        "cta_url": { "type": "string", "maxLength": 1024 },
+        "video_url": { "type": "string", "maxLength": 512 },
+        "placement": { "type": "string", "enum": ["feed", "rail", "games", "formulas", "interstitial"] },
+        "category": { "type": "string", "enum": ["Sponsor", "Affiliate", "Course", "Video Spotlight"] },
+        "price_badge": { "type": "string", "maxLength": 40 },
+        "active": { "type": "boolean" },
+        "impressions": { "type": "number" },
+        "clicks": { "type": "number" },
+        "estimated_cpm_bdt": { "type": "number" },
+        "created_by": { "type": "string" },
+        "created_at": { "type": "string" },
+        "updated_at": { "type": "string" }
+      },
+      "required": [
+        "id",
+        "sponsor_name",
+        "title",
+        "description",
+        "cta_label",
+        "cta_url",
+        "placement",
+        "category",
+        "price_badge",
+        "active",
+        "impressions",
+        "clicks",
+        "estimated_cpm_bdt",
+        "created_by",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "ProOrder": {
+      "title": "HSC Pro Membership Payment Order",
+      "description": "Student mobile banking payment submission (bKash/Nagad/Rocket) pending or verified by admin",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "user_id": { "type": "string" },
+        "user_name": { "type": "string" },
+        "plan_id": { "type": "string", "enum": ["monthly", "season"] },
+        "amount_bdt": { "type": "number" },
+        "payment_method": { "type": "string", "enum": ["bKash", "Nagad", "Rocket", "Bank/Card"] },
+        "sender_number": { "type": "string" },
+        "trx_id": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "admin_note": { "type": "string" },
+        "reviewed_at": { "type": "string" },
+        "created_at": { "type": "string" }
+      },
+      "required": [
+        "id",
+        "user_id",
+        "user_name",
+        "plan_id",
+        "amount_bdt",
+        "payment_method",
+        "sender_number",
+        "trx_id",
+        "status",
+        "admin_note",
+        "reviewed_at",
+        "created_at"
+      ]
+    },
+    "ProPass": {
+      "title": "Student HSC Pro Membership Pass",
+      "description": "Active Pro pass expiry and tier granted by admin payment verification or rewarded sponsor break",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "plan_tier": { "type": "string", "enum": ["reward_pass", "pro_monthly", "pro_season"] },
+        "source": { "type": "string", "enum": ["rewarded_ad", "bkash_order", "admin_grant"] },
+        "expires_at": { "type": "string" },
+        "updated_at": { "type": "string" }
+      },
+      "required": ["uid", "plan_tier", "source", "expires_at", "updated_at"]
     }
   },
   "firestore": {
@@ -361,6 +609,14 @@
     "/game_scores/{scoreId}": { "schema": "GameScore", "description": "Study Break Arena leaderboards" },
     "/push_devices/{deviceId}": { "schema": "PushDevice", "description": "Persisted Web Push subscriptions for background notifications" },
     "/profiles/{uid}/bookmarks/{bookmarkId}": { "schema": "Bookmark", "description": "Personal saved Study Feed posts and Resource Library documents" },
-    "/profiles/{uid}/flashcard_decks/{deckId}": { "schema": "FlashcardDeck", "description": "Personal HSC study flashcard decks with SM-2 spaced-repetition progress" }
+    "/profiles/{uid}/flashcard_decks/{deckId}": { "schema": "FlashcardDeck", "description": "Personal HSC study flashcard decks with SM-2 spaced-repetition progress" },
+    "/monetization_settings/{settingId}": { "schema": "MonetizationSettings", "description": "Global AdSense, web interstitial, hosted payment links, and Pro plan configuration" },
+    "/monetization_payout_secrets/{settingId}": { "schema": "MonetizationPayoutSecrets", "description": "Admin-only private payout wallet numbers" },
+    "/support_transactions/{txId}": { "schema": "SupportTransaction", "description": "Support Us bKash/Nagad payment requests, TrxID history, and confirmations" },
+    "/supporters_wall/{wallId}": { "schema": "SupporterWallEntry", "description": "Publicly visible confirmed student supporters wall" },
+    "/study_streaks/{uid}": { "schema": "StudyStreak", "description": "Daily student study streaks and board exam countdown targets" },
+    "/sponsor_ads/{adId}": { "schema": "SponsorAd", "description": "Sponsored study banners, video spotlight breaks, and affiliate book/course offers" },
+    "/pro_orders/{orderId}": { "schema": "ProOrder", "description": "Student Pro membership mobile payment orders" },
+    "/pro_passes/{uid}": { "schema": "ProPass", "description": "Active student HSC Pro or Rewarded Ad-Free passes" }
   }
 }

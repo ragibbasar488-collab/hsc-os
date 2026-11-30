@@ -166,3 +166,46 @@ export function generateAiTts(payload: {
     body: JSON.stringify(payload),
   });
 }
+
+export interface ProAiMockPayload {
+  title: string;
+  subject: string;
+  questions: Array<{
+    question: string;
+    options: [string, string, string, string];
+    correctIndex: number;
+    explanation: string;
+  }>;
+}
+
+export interface ProPdfPackPayload {
+  title: string;
+  subject: string;
+  chapter: string;
+  overview: string;
+  keyFormulas: Array<{
+    name: string;
+    formula: string;
+    variables: string;
+    tip: string;
+  }>;
+  boardPitfalls: string[];
+  practiceQuestions: Array<{
+    q: string;
+    a: string;
+  }>;
+}
+
+export function generateProAiPack(payload: {
+  mode: 'mock' | 'pdf_pack';
+  subject: string;
+  chapter?: string;
+  difficulty?: string;
+  language?: 'en' | 'bn';
+}): Promise<{ mode: 'mock'; mock: ProAiMockPayload } | { mode: 'pdf_pack'; pack: ProPdfPackPayload }> {
+  return authedJsonFetch('/api/ai/pro-pack', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+

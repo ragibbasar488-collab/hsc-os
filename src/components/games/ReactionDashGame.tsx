@@ -1,18 +1,26 @@
 import { AlertTriangle, Play, RotateCcw, Zap } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { gameAudio } from '../../lib/gameAudio';
+import { tLabel, type AppLanguage } from '../../lib/i18n';
 
 type Phase = 'TITLE_MENU' | 'WAITING' | 'READY' | 'TOO_EARLY' | 'ROUND_RESULT' | 'GAME_OVER';
 
 interface ReactionDashGameProps {
   muted: boolean;
   personalBest: number;
+  lang?: AppLanguage;
   onFinishScore: (score: number, metricLabel: string) => void;
 }
 
 const TOTAL_ROUNDS = 5;
 
-export function ReactionDashGame({ muted, personalBest, onFinishScore }: ReactionDashGameProps) {
+export function ReactionDashGame({
+  muted,
+  personalBest,
+  lang = 'en',
+  onFinishScore,
+}: ReactionDashGameProps) {
+  const t = (en: string, bn: string) => tLabel(lang, en, bn);
   const [phase, setPhase] = useState<Phase>('TITLE_MENU');
   const [times, setTimes] = useState<number[]>([]);
   const [lastMs, setLastMs] = useState<number | null>(null);
@@ -91,19 +99,19 @@ export function ReactionDashGame({ muted, personalBest, onFinishScore }: Reactio
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 px-4 py-3">
         <div className="flex items-center gap-4 text-xs">
           <div>
-            <span className="text-zinc-500 dark:text-zinc-400">Round </span>
+            <span className="text-zinc-500 dark:text-zinc-400">{t('Round', 'রাউন্ড')} </span>
             <span className="font-mono font-bold tabular-nums text-violet-600 dark:text-violet-400">
               {Math.min(TOTAL_ROUNDS, times.length + (phase === 'GAME_OVER' ? 0 : 1))}/{TOTAL_ROUNDS}
             </span>
           </div>
           <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-700">·</span>
           <div>
-            <span className="text-zinc-500 dark:text-zinc-400">Average </span>
+            <span className="text-zinc-500 dark:text-zinc-400">{t('Average', 'গড়')} </span>
             <span className="font-mono font-bold tabular-nums">{avgMs !== null ? `${avgMs} ms` : '—'}</span>
           </div>
           <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-700">·</span>
           <div>
-            <span className="text-zinc-500 dark:text-zinc-400">Your Best </span>
+            <span className="text-zinc-500 dark:text-zinc-400">{t('Your Best', 'আপনার সেরা')} </span>
             <span className="font-mono font-bold tabular-nums">{Math.max(personalBest, finalPoints)}</span>
           </div>
         </div>
@@ -114,7 +122,7 @@ export function ReactionDashGame({ muted, personalBest, onFinishScore }: Reactio
           className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-1.5 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0"
         >
           <RotateCcw className="h-3.5 w-3.5" />
-          Reset
+          {t('Reset', 'রিসেট')}
         </button>
       </div>
 
@@ -133,36 +141,47 @@ export function ReactionDashGame({ muted, personalBest, onFinishScore }: Reactio
         {phase === 'TITLE_MENU' && (
           <div className="space-y-3 max-w-xs">
             <Zap className="h-9 w-9 text-violet-500 mx-auto" />
-            <h3 className="font-display text-2xl font-bold tracking-tight">Reflex Dash</h3>
+            <h3 className="font-display text-2xl font-bold tracking-tight">
+              {t('Reflex Dash', 'রিফ্লেক্স ড্যাশ')}
+            </h3>
             <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
-              Test your reaction speed across 5 rounds. Wait for the violet signal, then tap immediately.
+              {t(
+                'Test your reaction speed across 5 rounds. Wait for the violet signal, then tap immediately.',
+                '৫ রাউন্ডে আপনার রিঅ্যাকশন গতি পরীক্ষা করুন। বেগুনি সংকেত দেখামাত্র দ্রুত ট্যাপ করুন।'
+              )}
             </p>
             <span className="inline-flex items-center gap-2 rounded-xl bg-violet-600 px-5 py-2.5 text-sm font-semibold text-white">
               <Play className="h-4 w-4" />
-              Start 5-Round Test
+              {t('Start 5-Round Test', '৫ রাউন্ড শুরু করুন')}
             </span>
           </div>
         )}
 
         {phase === 'WAITING' && (
           <div className="space-y-2">
-            <p className="font-display text-2xl font-bold tracking-tight">Hold Steady...</p>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">Tap as soon as the signal turns violet.</p>
+            <p className="font-display text-2xl font-bold tracking-tight">
+              {t('Hold Steady...', 'অপেক্ষা করুন...')}
+            </p>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              {t('Tap as soon as the signal turns violet.', 'সংকেত বেগুনি হওয়ার সাথে সাথে ট্যাপ করুন।')}
+            </p>
           </div>
         )}
 
         {phase === 'READY' && (
           <div className="space-y-2">
             <Zap className="h-10 w-10 mx-auto" />
-            <p className="font-display text-3xl font-extrabold tracking-tight">TAP NOW</p>
+            <p className="font-display text-3xl font-extrabold tracking-tight">
+              {t('TAP NOW', 'এখনই ট্যাপ করুন')}
+            </p>
           </div>
         )}
 
         {phase === 'TOO_EARLY' && (
           <div className="space-y-2">
             <AlertTriangle className="h-8 w-8 mx-auto" />
-            <p className="font-display text-xl font-bold">Too Early</p>
-            <p className="text-xs">Tap anywhere here to retry this round.</p>
+            <p className="font-display text-xl font-bold">{t('Too Early', 'খুব তাড়াতাড়ি!')}</p>
+            <p className="text-xs">{t('Tap anywhere here to retry this round.', 'আবার চেষ্টা করতে এখানে ট্যাপ করুন।')}</p>
           </div>
         )}
 
@@ -172,7 +191,10 @@ export function ReactionDashGame({ muted, personalBest, onFinishScore }: Reactio
               {lastMs} ms
             </p>
             <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              Round {times.length} of {TOTAL_ROUNDS} recorded · Tap for next round
+              {t(
+                `Round ${times.length} of ${TOTAL_ROUNDS} recorded · Tap for next round`,
+                `${TOTAL_ROUNDS} এর মধ্যে ${times.length} রাউন্ড সম্পন্ন · পরের রাউন্ডের জন্য ট্যাপ করুন`
+              )}
             </p>
           </div>
         )}
@@ -183,11 +205,12 @@ export function ReactionDashGame({ muted, personalBest, onFinishScore }: Reactio
               {avgMs} ms avg
             </p>
             <p className="text-xs text-zinc-600 dark:text-zinc-400">
-              Round Score: <strong className="font-mono tabular-nums">{finalPoints} pts</strong>
+              {t('Round Score:', 'রাউন্ড স্কোর:')}{' '}
+              <strong className="font-mono tabular-nums">{finalPoints} pts</strong>
             </p>
             <span className="inline-flex items-center gap-2 rounded-xl bg-violet-600 px-5 py-2.5 text-sm font-semibold text-white">
               <Play className="h-4 w-4" />
-              Play Again
+              {t('Play Again', 'আবার খেলুন')}
             </span>
           </div>
         )}
@@ -195,9 +218,9 @@ export function ReactionDashGame({ muted, personalBest, onFinishScore }: Reactio
 
       {times.length > 0 && (
         <div className="flex flex-wrap items-center justify-center gap-3 text-xs text-zinc-500 font-mono tabular-nums">
-          {times.map((t, idx) => (
+          {times.map((tm, idx) => (
             <span key={idx}>
-              R{idx + 1}: {t}ms
+              R{idx + 1}: {tm}ms
             </span>
           ))}
         </div>

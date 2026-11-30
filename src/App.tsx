@@ -6,6 +6,7 @@ import {
   BellRing,
   BookOpen,
   Box,
+  Crown,
   Download,
   Gamepad2,
   GraduationCap,
@@ -27,6 +28,7 @@ import {
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AuthGate } from './components/AuthGate';
 import { Avatar } from './components/Avatar';
+import { BoardCountdownStreakWidget } from './components/BoardCountdownStreakWidget';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FeedView } from './components/FeedView';
 import {
@@ -36,6 +38,8 @@ import {
   type AppPopupNotification,
 } from './components/NotificationCenter';
 import { ReadingProgressBar } from './components/ReadingProgressBar';
+import { SponsorAdBanner } from './components/SponsorAdBanner';
+import { SponsorInterstitialModal } from './components/SponsorInterstitialModal';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import type { AppLanguage } from './data/hscBanglaTranslations';
 import { isOfficialAcademicGroup } from './lib/api';
@@ -49,17 +53,33 @@ import {
   syncExistingPushSubscription,
 } from './lib/pushClient';
 import {
+  DEFAULT_MONETIZATION_SETTINGS,
+  activateRewardedProPass,
+  isProPassActive,
   subscribeToApprovedStudents,
   subscribeToDmThreads,
+  subscribeToMonetizationSettings,
+  subscribeToMyProPass,
   subscribeToNewBatchMessagesSignal,
   subscribeToNewPostsSignal,
   subscribeToNotices,
   subscribeToPolls,
+  subscribeToProOrders,
+  subscribeToSponsorAds,
   subscribeToUserBookmarks,
   syncAuthenticatedUser,
   updateLastSeenHeartbeat,
 } from './lib/store';
-import type { BookmarkItem, Notice, Poll, User } from './types';
+import type {
+  BookmarkItem,
+  MonetizationSettings,
+  Notice,
+  Poll,
+  ProOrder,
+  ProPass,
+  SponsorAd,
+  User,
+} from './types';
 
 const MessagingView = lazy(() =>
   import('./components/MessagingView').then((m) => ({ default: m.MessagingView }))
@@ -100,6 +120,9 @@ const ThreeLabView = lazy(() =>
 const CampusMapView = lazy(() =>
   import('./components/CampusMapView').then((m) => ({ default: m.CampusMapView }))
 );
+const MonetizationView = lazy(() =>
+  import('./components/MonetizationView').then((m) => ({ default: m.MonetizationView }))
+);
 
 type NavTab =
   | 'feed'
@@ -113,6 +136,7 @@ type NavTab =
   | 'lab3d'
   | 'campus-map'
   | 'games'
+  | 'monetize'
   | 'directory'
   | 'profile'
   | 'admin';
@@ -129,6 +153,7 @@ const VALID_TABS: ReadonlySet<NavTab> = new Set([
   'lab3d',
   'campus-map',
   'games',
+  'monetize',
   'directory',
   'profile',
   'admin',
@@ -182,6 +207,12 @@ export default function App() {
   const [approvedPeers, setApprovedPeers] = useState<User[]>([]);
   const [onlineUserIds, setOnlineUserIds] = useState<string[]>([]);
   const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
+  const [monetizationSettings, setMonetizationSettings] = useState<MonetizationSettings>(
+    DEFAULT_MONETIZATION_SETTINGS
+  );
+  const [sponsorAds, setSponsorAds] = useState<SponsorAd[]>([]);
+  const [myProPass, setMyProPass] = useState<ProPass | null>(null);
+  const [proOrders, setProOrders] = useState<ProOrder[]>([]);
 
   const [toasts, setToasts] = useState<AppPopupNotification[]>([]);
   const [unreadDmCount, setUnreadDmCount] = useState(0);
@@ -497,6 +528,10 @@ export default function App() {
     });
 
     const unsubBookmarks = subscribeToUserBookmarks(currentUser.id, setBookmarks);
+    const unsubMonetizeCfg = subscribeToMonetizationSettings(setMonetizationSettings);
+    const unsubSponsorAds = subscribeToSponsorAds(setSponsorAds);
+    const unsubMyProPass = subscribeToMyProPass(currentUser.id, setMyProPass);
+    const unsubProOrders = subscribeToProOrders(currentUser, setProOrders);
 
     updateLastSeenHeartbeat(currentUser.id);
     const heartbeat = window.setInterval(() => {
@@ -511,9 +546,13 @@ export default function App() {
       unsubBatchAlerts();
       unsubDmAlerts();
       unsubBookmarks();
+      unsubMonetizeCfg();
+      unsubSponsorAds();
+      unsubMyProPass();
+      unsubProOrders();
       window.clearInterval(heartbeat);
     };
-  }, [isFullyReady, currentUser?.id, openDirectMessage, pushPopupNotification]);
+  }, [isFullyReady, currentUser?.id, currentUser?.role, openDirectMessage, pushPopupNotification]);
 
   const handleEnableDeviceAlerts = async () => {
     setEnablingPush(true);
@@ -557,7 +596,98 @@ export default function App() {
     setToasts([]);
     setUnreadDmCount(0);
     setBookmarks([]);
+    setMyProPass(null);
+    setProOrders([]);
   };
+
+  const hasProPass = useMemo(() => isProPassActive(myProPass), [myProPass]);
+  const [interstitialOpen, setInterstitialOpen] = useState(false);
+  const [interstitialAd, setInterstitialAd] = useState<SponsorAd | null>(null);
+  const navTransitionsRef = useRef(0);
+  const prevTabForAdRef = useRef<NavTab>(activeTab);
+
+  // Enforce AdSense request pause/unpause & hide interstitials for Pro pass holders
+  useEffect(() => {
+    const suppressAds = !isFullyReady || hasProPass || !monetizationSettings.ads_enabled;
+    if (suppressAds) {
+      setInterstitialOpen(false);
+    }
+    try {
+      const q = (window.adsbygoogle = window.adsbygoogle || []);
+      q.pauseAdRequests = suppressAds ? 1 : 0;
+    } catch {
+      // Ignore if AdSense global is blocked
+    }
+  }, [isFullyReady, hasProPass, monetizationSettings.ads_enabled]);
+
+  // Dynamic rate-limited interstitial trigger for free-tier users on content tab transitions
+  useEffect(() => {
+    if (prevTabForAdRef.current === activeTab) return;
+    prevTabForAdRef.current = activeTab;
+
+    if (
+      !isFullyReady ||
+      hasProPass ||
+      !monetizationSettings.ads_enabled ||
+      !monetizationSettings.interstitial_enabled
+    ) {
+      return;
+    }
+
+    const eligibleTabs: ReadonlySet<NavTab> = new Set([
+      'formulas',
+      'games',
+      'resources',
+      'hub',
+      'notices',
+      'polls',
+    ]);
+    if (!eligibleTabs.has(activeTab)) return;
+
+    const hasAdsenseInterstitial =
+      /^ca-pub-\d{10,20}$/.test(monetizationSettings.adsense_client_id.trim()) &&
+      /^\d{6,20}$/.test(
+        (monetizationSettings.adsense_slot_interstitial || monetizationSettings.adsense_slot_feed).trim()
+      );
+    const hasInterstitialSponsor = sponsorAds.some(
+      (a) => a.active && (a.placement === 'interstitial' || a.category === 'Video Spotlight')
+    );
+    if (!hasAdsenseInterstitial && !hasInterstitialSponsor) return;
+
+    navTransitionsRef.current += 1;
+    if (navTransitionsRef.current < 3) return;
+
+    try {
+      const lastShown = Number(window.sessionStorage.getItem('hsc_os_last_interstitial_at') || '0');
+      if (Date.now() - lastShown < 180_000) return;
+      window.sessionStorage.setItem('hsc_os_last_interstitial_at', String(Date.now()));
+    } catch {
+      // Ignore sessionStorage restrictions
+    }
+
+    navTransitionsRef.current = 0;
+    setInterstitialAd(null);
+    setInterstitialOpen(true);
+  }, [
+    activeTab,
+    isFullyReady,
+    hasProPass,
+    monetizationSettings.ads_enabled,
+    monetizationSettings.interstitial_enabled,
+    monetizationSettings.adsense_client_id,
+    monetizationSettings.adsense_slot_interstitial,
+    monetizationSettings.adsense_slot_feed,
+    sponsorAds,
+  ]);
+
+  const handleOpenWatchBreak = useCallback(
+    (ad: SponsorAd) => {
+      if (hasProPass || !monetizationSettings.ads_enabled) return;
+      setInterstitialAd(ad);
+      setInterstitialOpen(true);
+    },
+    [hasProPass, monetizationSettings.ads_enabled]
+  );
 
   const onlinePeers = useMemo(
     () => approvedPeers.filter((p) => onlineUserIds.includes(p.id)),
@@ -614,6 +744,7 @@ export default function App() {
     { id: 'notices', label: bn ? 'নোটিশ বোর্ড' : 'Notices', icon: Megaphone },
     { id: 'polls', label: bn ? 'পোলস' : 'Polls', icon: BarChart3 },
     { id: 'games', label: bn ? 'ব্রেক এরিনা' : 'Break Arena', icon: Gamepad2 },
+    { id: 'monetize', label: bn ? 'প্রো, সাপোর্ট ও আয়' : 'Pro, Support & Earn', icon: Crown },
     { id: 'directory', label: bn ? 'শিক্ষার্থী তালিকা' : 'Students', icon: Users },
     { id: 'profile', label: bn ? 'প্রোফাইল' : 'Profile', icon: UserIcon },
     ...(currentUser?.role === 'admin'
@@ -627,6 +758,7 @@ export default function App() {
     .filter((item): item is NonNullable<typeof item> => Boolean(item));
 
   const mobileQuickLinks: Array<{ id: NavTab; label: string; icon: typeof Home }> = [
+    { id: 'monetize', label: bn ? 'সাপোর্ট ও আয়' : 'Support & Earn', icon: Crown },
     { id: 'resources', label: bn ? 'রিসোর্স' : 'Resources', icon: BookOpen },
     { id: 'lab3d', label: bn ? '3D ল্যাব' : '3D Lab', icon: Box },
     { id: 'campus-map', label: bn ? 'ম্যাপ' : 'Campus Map', icon: MapPin },
@@ -645,7 +777,8 @@ export default function App() {
     activeTab === 'ai-studio' ||
     activeTab === 'lab3d' ||
     activeTab === 'campus-map' ||
-    activeTab === 'games';
+    activeTab === 'games' ||
+    activeTab === 'monetize';
 
   const alertsLabel =
     notifPermission !== 'granted'
@@ -678,6 +811,7 @@ export default function App() {
     notices: bn ? 'একাডেমিক নোটিশ' : 'Academic Notices',
     polls: bn ? 'শিক্ষার্থী পোলস' : 'Student Polls',
     games: bn ? 'স্টাডি ব্রেক এরিনা' : 'Study Break Arena',
+    monetize: bn ? 'HSC প্রো, স্পন্সর ও আয় কেন্দ্র' : 'HSC Pro, Sponsors & Earn Studio',
     directory: bn ? 'HSC শিক্ষার্থী তালিকা' : 'HSC Student Directory',
     profile: bn ? 'শিক্ষার্থী প্রোফাইল' : 'Student Profile',
     admin: bn ? 'অ্যাডমিন মডারেশন কনসোল' : 'Admin Moderation Console',
@@ -1134,14 +1268,28 @@ export default function App() {
               }
             >
               {activeTab === 'feed' && currentUser && (
-                <FeedView
-                  currentUser={currentUser}
-                  onlineUserIds={onlineUserIds}
-                  pinnedNotices={pinnedNotices}
-                  bookmarkedPostIds={bookmarkedPostIds}
-                  onViewProfile={openProfile}
-                  onOpenNotices={() => setActiveTab('notices')}
-                />
+                <div className="space-y-2">
+                  <div className="px-4 sm:px-6 pt-4">
+                    <SponsorAdBanner
+                      placement="feed"
+                      settings={monetizationSettings}
+                      ads={sponsorAds}
+                      isPro={hasProPass}
+                      appLang={appLang}
+                      onOpenMonetize={() => setActiveTab('monetize')}
+                      onWatchSpotlight={handleOpenWatchBreak}
+                      compact
+                    />
+                  </div>
+                  <FeedView
+                    currentUser={currentUser}
+                    onlineUserIds={onlineUserIds}
+                    pinnedNotices={pinnedNotices}
+                    bookmarkedPostIds={bookmarkedPostIds}
+                    onViewProfile={openProfile}
+                    onOpenNotices={() => setActiveTab('notices')}
+                  />
+                </div>
               )}
 
               {activeTab === 'messages' && currentUser && (
@@ -1158,20 +1306,50 @@ export default function App() {
               {activeTab === 'polls' && currentUser && <PollsView currentUser={currentUser} />}
 
               {activeTab === 'resources' && currentUser && (
-                <ResourceLibraryView
-                  currentUser={currentUser}
-                  bookmarkedResourceIds={bookmarkedResourceIds}
-                />
+                <div className="space-y-4">
+                  <div className="px-4 sm:px-6 pt-4">
+                    <SponsorAdBanner
+                      placement="feed"
+                      settings={monetizationSettings}
+                      ads={sponsorAds}
+                      isPro={hasProPass}
+                      appLang={appLang}
+                      onOpenMonetize={() => setActiveTab('monetize')}
+                      onWatchSpotlight={handleOpenWatchBreak}
+                      compact
+                    />
+                  </div>
+                  <ResourceLibraryView
+                    currentUser={currentUser}
+                    bookmarkedResourceIds={bookmarkedResourceIds}
+                  />
+                </div>
               )}
 
-              {activeTab === 'hub' && currentUser && <AcademicHubView currentUser={currentUser} />}
+              {activeTab === 'hub' && currentUser && (
+                <AcademicHubView currentUser={currentUser} appLang={appLang} />
+              )}
 
               {activeTab === 'formulas' && currentUser && (
-                <FormulaVaultView
-                  currentUser={currentUser}
-                  appLang={appLang}
-                  onChangeLang={handleChangeLang}
-                />
+                <div className="space-y-4">
+                  <div className="px-4 sm:px-6 pt-4">
+                    <SponsorAdBanner
+                      placement="formulas"
+                      settings={monetizationSettings}
+                      ads={sponsorAds}
+                      isPro={hasProPass}
+                      appLang={appLang}
+                      onOpenMonetize={() => setActiveTab('monetize')}
+                      onWatchSpotlight={handleOpenWatchBreak}
+                      compact
+                    />
+                  </div>
+                  <FormulaVaultView
+                    currentUser={currentUser}
+                    appLang={appLang}
+                    onChangeLang={handleChangeLang}
+                  />
+                </div>
               )}
 
               {activeTab === 'ai-studio' && currentUser && (
@@ -1187,7 +1365,36 @@ export default function App() {
               {activeTab === 'campus-map' && <CampusMapView />}
 
               {activeTab === 'games' && currentUser && (
-                <GamingZoneView currentUser={currentUser} onViewProfile={openProfile} />
+                <div className="space-y-4">
+                  <div className="px-4 sm:px-6 pt-4">
+                    <SponsorAdBanner
+                      placement="games"
+                      settings={monetizationSettings}
+                      ads={sponsorAds}
+                      isPro={hasProPass}
+                      appLang={appLang}
+                      onOpenMonetize={() => setActiveTab('monetize')}
+                      onWatchSpotlight={handleOpenWatchBreak}
+                      compact
+                    />
+                  </div>
+                  <GamingZoneView
+                    currentUser={currentUser}
+                    appLang={appLang}
+                    onViewProfile={openProfile}
+                  />
+                </div>
+              )}
+
+              {activeTab === 'monetize' && currentUser && (
+                <MonetizationView
+                  currentUser={currentUser}
+                  appLang={appLang}
+                  settings={monetizationSettings}
+                  ads={sponsorAds}
+                  myProPass={myProPass}
+                  orders={proOrders}
+                />
               )}
 
               {activeTab === 'directory' && currentUser && (
@@ -1263,6 +1470,26 @@ export default function App() {
               {bn ? 'একাডেমিক হাব খুলুন' : 'Open Academic Hub'}
             </button>
           </div>
+
+          {currentUser && (
+            <BoardCountdownStreakWidget
+              currentUser={currentUser}
+              appLang={appLang}
+              compact
+              onOpenHub={() => setActiveTab('hub')}
+            />
+          )}
+
+          <SponsorAdBanner
+            placement="rail"
+            settings={monetizationSettings}
+            ads={sponsorAds}
+            isPro={hasProPass}
+            appLang={appLang}
+            onOpenMonetize={() => setActiveTab('monetize')}
+            onWatchSpotlight={handleOpenWatchBreak}
+            compact
+          />
 
           {/* Pinned Notices Summary */}
           <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4 space-y-3">
@@ -1408,6 +1635,24 @@ export default function App() {
         </div>
       </nav>
       </div>
+
+      {currentUser && !hasProPass && monetizationSettings.ads_enabled && (
+        <SponsorInterstitialModal
+          open={interstitialOpen}
+          onClose={() => setInterstitialOpen(false)}
+          onRewardEarned={async () => {
+            await activateRewardedProPass(currentUser.id, monetizationSettings.rewarded_pass_hours);
+            setInterstitialOpen(false);
+          }}
+          rewardLabelEn={`Unlock ${monetizationSettings.rewarded_pass_hours}h Ad-Free Pro Pass`}
+          rewardLabelBn={`${monetizationSettings.rewarded_pass_hours} ঘণ্টার প্রো পাস চালু করুন`}
+          settings={monetizationSettings}
+          ads={sponsorAds}
+          appLang={appLang}
+          preferredAd={interstitialAd}
+          isPro={hasProPass}
+        />
+      )}
     </div>
   );
 }

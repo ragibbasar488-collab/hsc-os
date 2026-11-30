@@ -309,3 +309,123 @@ export interface FlashcardDeck {
   updated_at: string;
 }
 
+export type AdPlacement = 'feed' | 'rail' | 'games' | 'formulas' | 'interstitial';
+export type AdCategory = 'Sponsor' | 'Affiliate' | 'Course' | 'Video Spotlight';
+
+export interface MonetizationSettings {
+  ads_enabled: boolean;
+  adsense_client_id: string;
+  adsense_slot_feed: string;
+  adsense_slot_rail: string;
+  adsense_slot_interstitial: string;
+  interstitial_enabled: boolean;
+  bkash_enabled: boolean;
+  nagad_enabled: boolean;
+  rocket_enabled: boolean;
+  bkash_masked: string;
+  nagad_masked: string;
+  rocket_masked: string;
+  hosted_bkash_url: string;
+  hosted_nagad_url: string;
+  pro_monthly_bdt: number;
+  pro_season_bdt: number;
+  rewarded_pass_hours: number;
+  updated_at: string;
+}
+
+export interface PayoutSecrets {
+  bkash_number: string;
+  nagad_number: string;
+  rocket_number: string;
+  updated_at: string;
+}
+
+export interface SupportTransaction {
+  id: string;
+  reference_code: string;
+  user_id: string;
+  user_name: string;
+  amount_bdt: number;
+  payment_method: 'bKash' | 'Nagad';
+  masked_destination: string;
+  gateway_mode: 'hosted_link' | 'verified_request';
+  sender_hint: string;
+  trx_id: string;
+  note: string;
+  status: 'requested' | 'submitted' | 'confirmed' | 'declined';
+  confirmation_message: string;
+  confirmed_by: string;
+  confirmed_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SupporterWallEntry {
+  id: string;
+  user_id: string;
+  user_name: string;
+  user_avatar: string;
+  amount_bdt: number;
+  payment_method: 'bKash' | 'Nagad';
+  note: string;
+  confirmed_at: string;
+  created_at: string;
+}
+
+export interface StudyStreak {
+  uid: string;
+  user_name: string;
+  user_section: string;
+  user_avatar: string;
+  current_streak: number;
+  longest_streak: number;
+  total_checkins: number;
+  total_points: number;
+  last_checkin_date: string;
+  target_exam_name: string;
+  target_exam_date: string;
+  updated_at: string;
+}
+
+export interface SponsorAd {
+  id: string;
+  sponsor_name: string;
+  title: string;
+  description: string;
+  cta_label: string;
+  cta_url: string;
+  video_url?: string;
+  placement: AdPlacement;
+  category: AdCategory;
+  price_badge: string;
+  active: boolean;
+  impressions: number;
+  clicks: number;
+  estimated_cpm_bdt: number;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProOrder {
+  id: string;
+  user_id: string;
+  user_name: string;
+  plan_id: 'monthly' | 'season';
+  amount_bdt: number;
+  payment_method: 'bKash' | 'Nagad' | 'Rocket' | 'Bank/Card';
+  sender_number: string;
+  trx_id: string;
+  status: 'pending' | 'approved' | 'rejected';
+  admin_note: string;
+  reviewed_at: string;
+  created_at: string;
+}
+
+export interface ProPass {
+  uid: string;
+  plan_tier: 'reward_pass' | 'pro_monthly' | 'pro_season';
+  source: 'rewarded_ad' | 'bkash_order' | 'admin_grant';
+  expires_at: string;
+  updated_at: string;
+}

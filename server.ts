@@ -47,6 +47,8 @@ interface PushStore {
   deleteSubscriptionByEndpoint: (endpoint: string) => void;
   listSubscriptionsForUid: (uid: string) => PushTargetRow[];
   listSubscriptionsExceptUid: (uid: string) => PushTargetRow[];
+  getKv: (key: string) => string | null;
+  setKv: (key: string, value: string) => void;
 }
 
 const VALID_NOTIFY_KINDS = new Set(['post', 'batch', 'dm', 'notice']);
@@ -330,6 +332,9 @@ async function initPushStore(): Promise<PushStore> {
           'SELECT uid, endpoint, p256dh, auth FROM push_subscriptions WHERE uid != ?'
         );
 
+        const getKvStmt = sqlite.prepare('SELECT value FROM kv WHERE key = ?');
+        const setKvStmt = sqlite.prepare('INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)');
+
         return {
           publicKey,
           backend: 'sqlite',
@@ -344,6 +349,13 @@ async function initPushStore(): Promise<PushStore> {
           },
           listSubscriptionsForUid: (uid) => listForUidStmt.all(uid) as PushTargetRow[],
           listSubscriptionsExceptUid: (uid) => listExceptUidStmt.all(uid) as PushTargetRow[],
+          getKv: (key) => {
+            const row = getKvStmt.get(key) as { value?: string } | undefined;
+            return typeof row?.value === 'string' ? row.value : null;
+          },
+          setKv: (key, value) => {
+            setKvStmt.run(key, value);
+          },
         };
       } catch (err) {
         console.warn(
@@ -364,6 +376,7 @@ async function initPushStore(): Promise<PushStore> {
   }
 
   const memorySubs = new Map<string, PushSubscriptionRecord>();
+  const memoryKv = new Map<string, string>();
   return {
     publicKey,
     backend: 'memory',
@@ -387,6 +400,10 @@ async function initPushStore(): Promise<PushStore> {
       Array.from(memorySubs.values())
         .filter((s) => s.uid !== uid)
         .map(({ uid: u, endpoint, p256dh, auth }) => ({ uid: u, endpoint, p256dh, auth })),
+    getKv: (key) => memoryKv.get(key) ?? null,
+    setKv: (key, value) => {
+      memoryKv.set(key, value);
+    },
   };
 }
 
@@ -768,6 +785,184 @@ async function startServer(): Promise<void> {
     });
 
     res.json(result);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Support Us — Hidden-Number bKash / Nagad Hosted Payment Link Routing
+  // ---------------------------------------------------------------------------
+  const DEFAULT_SERVER_PAYOUT_WALLET = '01864434505';
+  const supportLimiter = createRateLimiter(60_000, 30);
+
+  const maskWalletNumber = (raw: string): string => {
+    const digits = raw.replace(/\s+/g, '').trim();
+    if (!digits) return '';
+    if (digits.length <= 6) return '••••';
+    return `${digits.slice(0, 3)}••••${digits.slice(-4)}`;
+  };
+
+  const getServerPayoutNumbers = (): {
+    bkashNumber: string;
+    nagadNumber: string;
+    hostedBkashUrl: string;
+    hostedNagadUrl: string;
+  } => {
+    const envBkash = (process.env.SUPPORT_BKASH_NUMBER || '').trim();
+    const envNagad = (process.env.SUPPORT_NAGAD_NUMBER || '').trim();
+    const kvBkash = pushStore.getKv('support_bkash_number');
+    const kvNagad = pushStore.getKv('support_nagad_number');
+    const kvHostedBkash = pushStore.getKv('support_hosted_bkash_url') || '';
+    const kvHostedNagad = pushStore.getKv('support_hosted_nagad_url') || '';
+    return {
+      bkashNumber: envBkash || (kvBkash !== null ? kvBkash : DEFAULT_SERVER_PAYOUT_WALLET),
+      nagadNumber: envNagad || (kvNagad !== null ? kvNagad : DEFAULT_SERVER_PAYOUT_WALLET),
+      hostedBkashUrl: kvHostedBkash.startsWith('https://') ? kvHostedBkash : '',
+      hostedNagadUrl: kvHostedNagad.startsWith('https://') ? kvHostedNagad : '',
+    };
+  };
+
+  const isCallerAdmin = async (authCtx: { uid: string; email: string; token: string }): Promise<boolean> => {
+    if (authCtx.email.toLowerCase() === 'ragibbasar488@gmail.com') return true;
+    if (!fbConfig.projectId || !fbConfig.firestoreDatabaseId) return false;
+    try {
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        fbConfig.projectId
+      )}/databases/${encodeURIComponent(fbConfig.firestoreDatabaseId)}/documents/admins/${encodeURIComponent(
+        authCtx.uid
+      )}`;
+      const resp = await fetch(url, {
+        headers: { Authorization: `Bearer ${authCtx.token}` },
+      });
+      return resp.ok;
+    } catch {
+      return false;
+    }
+  };
+
+  app.get('/api/support/status', async (req, res) => {
+    const ipLimit = supportLimiter(`sup_status:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ error: 'Too many requests.' });
+      return;
+    }
+    const authCtx = await verifyBearerAuth(req);
+    if (!authCtx) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const { bkashNumber, nagadNumber, hostedBkashUrl, hostedNagadUrl } = getServerPayoutNumbers();
+    res.json({
+      bkashConfigured: Boolean(bkashNumber),
+      nagadConfigured: Boolean(nagadNumber),
+      bkashMasked: maskWalletNumber(bkashNumber),
+      nagadMasked: maskWalletNumber(nagadNumber),
+      hostedBkashReady: Boolean(hostedBkashUrl),
+      hostedNagadReady: Boolean(hostedNagadUrl),
+      numberHidden: true,
+    });
+  });
+
+  app.post('/api/support/admin/payout', async (req, res) => {
+    const ipLimit = supportLimiter(`sup_admin:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ error: 'Too many requests.' });
+      return;
+    }
+    const authCtx = await verifyBearerAuth(req);
+    if (!authCtx) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!(await isCallerAdmin(authCtx))) {
+      res.status(403).json({ error: 'Admin permission required.' });
+      return;
+    }
+    const bkashRaw = cleanPushText(req.body?.bkashNumber, '', 32);
+    const nagadRaw = cleanPushText(req.body?.nagadNumber, '', 32);
+    const hostedBkashUrl = cleanPushText(req.body?.hostedBkashUrl, '', 512);
+    const hostedNagadUrl = cleanPushText(req.body?.hostedNagadUrl, '', 512);
+    const adsenseClientId = cleanPushText(req.body?.adsenseClientId, '', 64);
+
+    if (bkashRaw && !/^[0-9+\-\s]{6,20}$/.test(bkashRaw)) {
+      res.status(400).json({ error: 'Invalid bKash number format.' });
+      return;
+    }
+    if (nagadRaw && !/^[0-9+\-\s]{6,20}$/.test(nagadRaw)) {
+      res.status(400).json({ error: 'Invalid Nagad number format.' });
+      return;
+    }
+    if (hostedBkashUrl && !hostedBkashUrl.startsWith('https://')) {
+      res.status(400).json({ error: 'Hosted bKash link must start with https://.' });
+      return;
+    }
+    if (hostedNagadUrl && !hostedNagadUrl.startsWith('https://')) {
+      res.status(400).json({ error: 'Hosted Nagad link must start with https://.' });
+      return;
+    }
+    if (typeof req.body?.bkashNumber === 'string') {
+      pushStore.setKv('support_bkash_number', bkashRaw);
+    }
+    if (typeof req.body?.nagadNumber === 'string') {
+      pushStore.setKv('support_nagad_number', nagadRaw);
+    }
+    if (typeof req.body?.hostedBkashUrl === 'string') {
+      pushStore.setKv('support_hosted_bkash_url', hostedBkashUrl);
+    }
+    if (typeof req.body?.hostedNagadUrl === 'string') {
+      pushStore.setKv('support_hosted_nagad_url', hostedNagadUrl);
+    }
+    if (typeof req.body?.adsenseClientId === 'string') {
+      pushStore.setKv('adsense_client_id', adsenseClientId);
+    }
+    const next = getServerPayoutNumbers();
+    res.json({
+      ok: true,
+      bkashMasked: maskWalletNumber(next.bkashNumber),
+      nagadMasked: maskWalletNumber(next.nagadNumber),
+      hostedBkashReady: Boolean(next.hostedBkashUrl),
+      hostedNagadReady: Boolean(next.hostedNagadUrl),
+    });
+  });
+
+  app.post('/api/support/initiate', async (req, res) => {
+    const ipLimit = supportLimiter(`sup_init:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ error: 'Too many payment requests.' });
+      return;
+    }
+    const authCtx = await verifyBearerAuth(req);
+    if (!authCtx) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const method = req.body?.method === 'Nagad' ? 'Nagad' : 'bKash';
+    const amountBdt = Math.max(1, Math.min(500_000, Math.round(Number(req.body?.amountBdt || 0))));
+    const referenceCode = cleanPushText(req.body?.referenceCode, `SUP-${Date.now().toString(36).toUpperCase()}`, 24);
+    const { bkashNumber, nagadNumber, hostedBkashUrl, hostedNagadUrl } = getServerPayoutNumbers();
+    const targetWallet = method === 'Nagad' ? nagadNumber : bkashNumber;
+    const maskedDestination = maskWalletNumber(targetWallet);
+    const configuredUrl = method === 'Nagad' ? hostedNagadUrl : hostedBkashUrl;
+    const reqUrl = cleanPushText(req.body?.hostedUrl, '', 512);
+    const checkoutUrl =
+      configuredUrl || (reqUrl.startsWith('https://') ? reqUrl : '');
+
+    if (!targetWallet && !checkoutUrl) {
+      res.status(400).json({ error: `${method} receiving channel is not configured yet.` });
+      return;
+    }
+
+    res.json({
+      mode: checkoutUrl ? 'hosted_link' : 'verified_request',
+      checkoutUrl: checkoutUrl || null,
+      maskedDestination: maskedDestination || '018••••4505',
+      referenceCode,
+      amountBdt,
+      message: checkoutUrl
+        ? 'Hosted payment page ready. Complete payment in the hosted link, then submit your TrxID below for confirmation.'
+        : 'Support request logged securely. The receiving number stays masked; submit your TrxID for confirmation.',
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -1229,6 +1424,145 @@ CRITICAL RULES:
     });
   });
 
+  app.post('/api/ai/pro-pack', async (req, res) => {
+    const ipLimit = aiLimiter(`ai_pro_pack:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ error: 'AI rate limit reached. Please wait a moment.' });
+      return;
+    }
+    const authCtx = await verifyBearerAuth(req);
+    if (!authCtx) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const ai = getGeminiClient('v1beta');
+    if (!ai) {
+      res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+
+    const mode = req.body?.mode === 'pdf_pack' ? 'pdf_pack' : 'mock';
+    const subject = cleanPushText(req.body?.subject, 'Physics 1st Paper', 80);
+    const chapter = cleanPushText(req.body?.chapter, 'Full NCTB Board High-Yield', 120);
+    const difficulty = cleanPushText(req.body?.difficulty, 'Board Standard', 40);
+    const language = req.body?.language === 'bn' ? 'bn' : 'en';
+    const langInstruction =
+      language === 'bn'
+        ? 'Write ALL questions, options, explanations, headings, and tips in clear natural Bangla (বাংলা) with clean math/chemical formulas.'
+        : 'Write ALL content in crisp academic English aligned with Bangladesh NCTB HSC curriculum.';
+
+    try {
+      if (mode === 'pdf_pack') {
+        const { response } = await generateContentWithFallback(ai, {
+          contents: `Create a high-yield printable Bangladesh HSC Study & Formula Pack for Subject: "${subject}", Topic/Chapter: "${chapter}".
+${langInstruction}
+Return ONLY valid JSON matching the schema with 5-6 essential formulas, 4 common board exam pitfalls, and 4 short-answer practice questions with concise model answers.`,
+          thinkingLevel: ThinkingLevel.LOW,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              subject: { type: Type.STRING },
+              chapter: { type: Type.STRING },
+              overview: { type: Type.STRING },
+              keyFormulas: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    name: { type: Type.STRING },
+                    formula: { type: Type.STRING },
+                    variables: { type: Type.STRING },
+                    tip: { type: Type.STRING },
+                  },
+                  required: ['name', 'formula', 'variables', 'tip'],
+                },
+              },
+              boardPitfalls: { type: Type.ARRAY, items: { type: Type.STRING } },
+              practiceQuestions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    q: { type: Type.STRING },
+                    a: { type: Type.STRING },
+                  },
+                  required: ['q', 'a'],
+                },
+              },
+            },
+            required: ['title', 'subject', 'chapter', 'overview', 'keyFormulas', 'boardPitfalls', 'practiceQuestions'],
+          },
+        });
+        const rawJson = (response.text || '{}')
+          .replace(/^```json\s*/i, '')
+          .replace(/```\s*$/, '')
+          .trim();
+        res.json({ mode: 'pdf_pack', pack: JSON.parse(rawJson) });
+        return;
+      }
+
+      const { response } = await generateContentWithFallback(ai, {
+        contents: `Generate an 8-question timed Bangladesh HSC MCQ Mock Test for Subject: "${subject}", Chapter Focus: "${chapter}", Difficulty: "${difficulty}".
+${langInstruction}
+Each question must have exactly 4 plausible options and correctIndex (0..3). Return ONLY valid JSON matching the schema.`,
+        thinkingLevel: ThinkingLevel.LOW,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            title: { type: Type.STRING },
+            subject: { type: Type.STRING },
+            questions: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  question: { type: Type.STRING },
+                  options: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  correctIndex: { type: Type.INTEGER },
+                  explanation: { type: Type.STRING },
+                },
+                required: ['question', 'options', 'correctIndex', 'explanation'],
+              },
+            },
+          },
+          required: ['title', 'subject', 'questions'],
+        },
+      });
+      const rawJson = (response.text || '{}')
+        .replace(/^```json\s*/i, '')
+        .replace(/```\s*$/, '')
+        .trim();
+      res.json({ mode: 'mock', mock: JSON.parse(rawJson) });
+    } catch (err) {
+      console.error('Gemini pro-pack failed:', err);
+      res.status(502).json({
+        error: formatFriendlyAiError(err, 'Pro AI Mock / PDF Pack generator is temporarily busy. Please try again.'),
+      });
+    }
+  });
+
+  app.get('/ads.txt', (_req, res) => {
+    const rawId = (
+      pushStore.getKv('adsense_client_id') ||
+      process.env.ADSENSE_CLIENT_ID ||
+      'ca-pub-2880234657225511'
+    ).trim();
+    const pubMatch = rawId.match(/^(?:ca-)?(pub-\d{10,20})$/);
+    if (!pubMatch) {
+      res
+        .type('text/plain')
+        .send('google.com, pub-2880234657225511, DIRECT, f08c47fec0942fa0\n');
+      return;
+    }
+    res
+      .type('text/plain')
+      .send(`google.com, ${pubMatch[1]}, DIRECT, f08c47fec0942fa0\n`);
+  });
+
   app.get('/robots.txt', (req, res) => {
     const baseUrl = resolveBaseUrl(req);
     res.type('text/plain').send(`User-agent: *\nAllow: /\nSitemap: ${baseUrl}/sitemap.xml\n`);
@@ -1374,7 +1708,15 @@ CRITICAL RULES:
           }
           for (const part of content?.modelTurn?.parts ?? []) {
             if (part.inlineData?.data) {
-              clientWs.send(JSON.stringify({ audio: part.inlineData.data }));
+              const mime = part.inlineData.mimeType || '';
+              const rateMatch = mime.match(/rate=(\d+)/i);
+              const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
+              clientWs.send(
+                JSON.stringify({
+                  audio: part.inlineData.data,
+                  sampleRate: Number.isFinite(sampleRate) && sampleRate >= 8000 ? sampleRate : 24000,
+                })
+              );
             } else if (part.text && !content?.outputTranscription?.text) {
               clientWs.send(JSON.stringify({ outputTranscript: part.text }));
             }
@@ -1411,7 +1753,7 @@ CRITICAL RULES:
 
       const systemInstruction = `You are an encouraging, concise Bangladesh HSC private tutor helping ${
         meta.authCtx.name || 'a student'
-      } with ${meta.subject}. ${langNote} Explain formulas clearly and keep spoken replies crisp and interactive.`;
+      } with ${meta.subject}. ${langNote} Speak naturally in conversational sentences. Never read raw LaTeX, dollar signs, backslashes, or markdown symbols aloud—always pronounce equations in plain spoken words (e.g., say "x squared" instead of "x^2", "a over b" instead of "\\frac{a}{b}"). Keep spoken replies crisp, steady, and interactive.`;
 
       try {
         try {
@@ -1469,7 +1811,23 @@ CRITICAL RULES:
               audio: { data: parsed.audio, mimeType: 'audio/pcm;rate=16000' },
             });
           } else if (typeof parsed.text === 'string' && parsed.text.trim()) {
-            session.sendRealtimeInput({ text: parsed.text.trim().slice(0, 1000) });
+            const cleanText = parsed.text.trim().slice(0, 1000);
+            const liveSession = session as unknown as {
+              sendClientContent?: (p: unknown) => void;
+              sendRealtimeInput: (p: unknown) => void;
+            };
+            if (typeof liveSession.sendClientContent === 'function') {
+              try {
+                liveSession.sendClientContent({
+                  turns: [{ role: 'user', parts: [{ text: cleanText }] }],
+                  turnComplete: true,
+                });
+              } catch {
+                liveSession.sendRealtimeInput({ text: cleanText });
+              }
+            } else {
+              liveSession.sendRealtimeInput({ text: cleanText });
+            }
           }
         } catch {
           // ignore malformed client frame

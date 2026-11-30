@@ -10,7 +10,9 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { normalizeAcademicGroup } from '../lib/api';
+import type { AppLanguage } from '../lib/i18n';
 import type { User } from '../types';
+import { BoardCountdownStreakWidget } from './BoardCountdownStreakWidget';
 
 type Chapter = { id: string; subject: string; title: string; done: boolean };
 type StudyTask = { id: string; title: string; done: boolean; createdAt: number };
@@ -41,7 +43,13 @@ function makeId(): string {
   return `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export function AcademicHubView({ currentUser }: { currentUser: User }) {
+export function AcademicHubView({
+  currentUser,
+  appLang = 'en',
+}: {
+  currentUser: User;
+  appLang?: AppLanguage;
+}) {
   const normalizedGroup = normalizeAcademicGroup(currentUser.section);
   const track = STREAM_SUBJECTS[normalizedGroup] ? normalizedGroup : 'Science';
   const storageKey = `hsc-ultimate-academic-${currentUser.id}`;
@@ -196,6 +204,8 @@ export function AcademicHubView({ currentUser }: { currentUser: User }) {
           </p>
         </div>
       </section>
+
+      <BoardCountdownStreakWidget currentUser={currentUser} appLang={appLang} />
 
       <section className="grid gap-4 lg:grid-cols-[1.2fr_.8fr]">
         <article className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4 sm:p-5 space-y-4">

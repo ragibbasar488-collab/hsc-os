@@ -221,7 +221,9 @@ function floatTo16BitPcmBase64(float32: Float32Array): string {
 }
 
 function base64Pcm24kToFloat32(base64: string): Float32Array {
-  const binary = atob(base64);
+  const normalized = base64.replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (normalized.length % 4)) % 4;
+  const binary = atob(normalized + '='.repeat(padLen));
   const len = binary.length;
   const bytes = new Uint8Array(len);
   for (let i = 0; i < len; i++) {
@@ -269,11 +271,14 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
   const [liveTextInput, setLiveTextInput] = useState('');
   const [micMuted, setMicMuted] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
-  const [transcripts, setTranscripts] = useState<Array<{ id: string; role: 'you' | 'tutor'; text: string }>>([]);
+  const [transcripts, setTranscripts] = useState<
+    Array<{ id: string; role: 'you' | 'tutor'; text: string; closed?: boolean }>
+  >([]);
 
   const wsRef = useRef<WebSocket | null>(null);
   const inputCtxRef = useRef<AudioContext | null>(null);
   const outputCtxRef = useRef<AudioContext | null>(null);
+  const outputSinkRef = useRef<AudioNode | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const zeroGainRef = useRef<GainNode | null>(null);
@@ -282,6 +287,8 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
   const liveActiveRef = useRef<boolean>(false);
   const micMutedRef = useRef<boolean>(false);
   const hadExplicitLiveErrorRef = useRef<boolean>(false);
+  const lastMicSpeechAtRef = useRef<number>(0);
+  const micHoldUntilRef = useRef<number>(0);
 
   // Tab 2: Multimodal STEM Solver & TTS
   const [solveSubject, setSolveSubject] = useState(HSC_SUBJECTS[0]);
@@ -460,6 +467,7 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
 
     void inputCtxRef.current?.close().catch(() => {});
     inputCtxRef.current = null;
+    outputSinkRef.current = null;
     void outputCtxRef.current?.close().catch(() => {});
     outputCtxRef.current = null;
   }, []);
@@ -481,7 +489,7 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
     };
   }, [stopLiveSession, stopSoundscape, stopBrowserSpeech]);
 
-  const schedulePcmPlayback = useCallback((base64Pcm: string) => {
+  const schedulePcmPlayback = useCallback((base64Pcm: string, sampleRate = 24000) => {
     const ctx = outputCtxRef.current;
     if (!ctx) return;
     if (ctx.state === 'suspended') {
@@ -489,15 +497,26 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
     }
     const samples = base64Pcm24kToFloat32(base64Pcm);
     if (samples.length === 0) return;
-    const buffer = ctx.createBuffer(1, samples.length, 24000);
+
+    const now = ctx.currentTime;
+    const isFreshBurst = nextStartTimeRef.current <= now + 0.004;
+    if (isFreshBurst && samples.length > 48) {
+      const rampSamples = Math.min(48, samples.length);
+      for (let i = 0; i < rampSamples; i++) {
+        samples[i] *= i / rampSamples;
+      }
+    }
+
+    const safeRate = Number.isFinite(sampleRate) && sampleRate >= 8000 ? sampleRate : 24000;
+    const buffer = ctx.createBuffer(1, samples.length, safeRate);
     buffer.getChannelData(0).set(samples);
 
     const src = ctx.createBufferSource();
     src.buffer = buffer;
-    src.connect(ctx.destination);
+    src.connect(outputSinkRef.current ?? ctx.destination);
 
-    const now = ctx.currentTime;
-    const startAt = Math.max(now + 0.02, nextStartTimeRef.current);
+    // Hold an 80ms jitter buffer only when starting a fresh spoken burst; chain subsequent chunks seamlessly.
+    const startAt = isFreshBurst ? now + 0.08 : nextStartTimeRef.current;
     src.start(startAt);
     nextStartTimeRef.current = startAt + buffer.duration;
     activeSourcesRef.current.add(src);
@@ -526,11 +545,23 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
 
       const token = await getFreshIdToken();
       const inputCtx = createAudioContextSafe(16000);
-      const outputCtx = createAudioContextSafe(24000);
+      // Keep playback AudioContext at the OS native rate so Web Audio resamples 24kHz PCM cleanly without crackling.
+      const outputCtx = new AudioContext();
       await inputCtx.resume();
       await outputCtx.resume();
+      const outGain = outputCtx.createGain();
+      outGain.gain.value = 1.12;
+      const compressor = outputCtx.createDynamicsCompressor();
+      compressor.threshold.value = -18;
+      compressor.knee.value = 18;
+      compressor.ratio.value = 3;
+      compressor.attack.value = 0.005;
+      compressor.release.value = 0.15;
+      outGain.connect(compressor);
+      compressor.connect(outputCtx.destination);
       inputCtxRef.current = inputCtx;
       outputCtxRef.current = outputCtx;
+      outputSinkRef.current = outGain;
 
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -551,13 +582,43 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 
+      const appendMergedTranscript = (role: 'you' | 'tutor', chunk: string) => {
+        const clean = chunk;
+        if (!clean) return;
+        setTranscripts((prev) => {
+          const last = prev[prev.length - 1];
+          if (last && last.role === role && !last.closed) {
+            const needsSpace =
+              last.text.length > 0 &&
+              !/[\s\n]$/.test(last.text) &&
+              !/^[\s.,!?;:\n]/.test(clean);
+            const updated = {
+              ...last,
+              text: `${last.text}${needsSpace ? ' ' : ''}${clean.trimStart()}`,
+            };
+            return [...prev.slice(0, -1), updated];
+          }
+          return [
+            ...prev.slice(-24),
+            {
+              id: `${role}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              role,
+              text: clean.trimStart(),
+              closed: false,
+            },
+          ];
+        });
+      };
+
       ws.onmessage = (ev) => {
         try {
           const msg = JSON.parse(String(ev.data)) as {
             ready?: boolean;
             error?: string;
             audio?: string;
+            sampleRate?: number;
             interrupted?: boolean;
+            turnComplete?: boolean;
             inputTranscript?: string;
             outputTranscript?: string;
           };
@@ -581,21 +642,23 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
             });
             activeSourcesRef.current.clear();
             nextStartTimeRef.current = 0;
+            setTranscripts((prev) =>
+              prev.map((item, idx) => (idx === prev.length - 1 ? { ...item, closed: true } : item))
+            );
           }
           if (msg.audio) {
-            schedulePcmPlayback(msg.audio);
+            schedulePcmPlayback(msg.audio, msg.sampleRate || 24000);
           }
           if (msg.inputTranscript) {
-            setTranscripts((prev) => [
-              ...prev.slice(-24),
-              { id: `u_${Date.now()}_${Math.random()}`, role: 'you', text: msg.inputTranscript! },
-            ]);
+            appendMergedTranscript('you', msg.inputTranscript);
           }
           if (msg.outputTranscript) {
-            setTranscripts((prev) => [
-              ...prev.slice(-24),
-              { id: `t_${Date.now()}_${Math.random()}`, role: 'tutor', text: msg.outputTranscript! },
-            ]);
+            appendMergedTranscript('tutor', msg.outputTranscript);
+          }
+          if (msg.turnComplete) {
+            setTranscripts((prev) =>
+              prev.map((item, idx) => (idx === prev.length - 1 ? { ...item, closed: true } : item))
+            );
           }
         } catch {
           // ignore parse error
@@ -641,6 +704,12 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
         const activeWs = wsRef.current;
         if (!activeWs || activeWs.readyState !== WebSocket.OPEN) return;
 
+        const nowMs = Date.now();
+        if (nowMs < micHoldUntilRef.current) {
+          setMicLevel(0);
+          return;
+        }
+
         const rawSamples = e.inputBuffer.getChannelData(0);
         let sumSq = 0;
         for (let i = 0; i < rawSamples.length; i += 8) {
@@ -648,6 +717,15 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
         }
         const rms = Math.sqrt(sumSq / Math.max(1, rawSamples.length / 8));
         setMicLevel(Math.min(100, Math.round(rms * 420)));
+
+        // Gentle speech gate + 1.2s tail holdover avoids sending pure ambient noise or speaker echo that interrupts tutor speech
+        const speechThreshold = activeSourcesRef.current.size > 0 ? 0.012 : 0.0025;
+        if (rms > speechThreshold) {
+          lastMicSpeechAtRef.current = nowMs;
+        }
+        if (nowMs - lastMicSpeechAtRef.current > 1200) {
+          return;
+        }
 
         const resampled = downsampleBuffer(rawSamples, inputCtx.sampleRate, 16000);
         const pcmBase64 = floatTo16BitPcmBase64(resampled);
@@ -669,10 +747,11 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
   const sendLiveTextPrompt = (text: string) => {
     const trimmed = text.trim();
     if (!trimmed || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+    micHoldUntilRef.current = Date.now() + 450;
     wsRef.current.send(JSON.stringify({ text: trimmed }));
     setTranscripts((prev) => [
-      ...prev.slice(-24),
-      { id: `u_${Date.now()}_${Math.random()}`, role: 'you', text: trimmed },
+      ...prev.map((m) => ({ ...m, closed: true })).slice(-24),
+      { id: `u_${Date.now()}_${Math.random()}`, role: 'you', text: trimmed, closed: true },
     ]);
   };
 

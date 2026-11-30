@@ -583,7 +583,8 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
   }, []);
 
   const moleculeSummary = useMemo(() => {
-    const parseAtomicMass = (raw: string): number => {
+    const parseAtomicMass = (raw: string | number): number => {
+      if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
       const cleaned = raw.replace(/[()[\]\s]/g, '');
       const val = Number.parseFloat(cleaned);
       return Number.isFinite(val) ? val : 0;

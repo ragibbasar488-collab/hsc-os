@@ -505,6 +505,197 @@ service cloud.firestore {
         data.updated_at is string && data.updated_at.size() >= 10 && data.updated_at.size() <= 64;
     }
 
+    function isValidMonetizationSettings(data) {
+      return data.keys().hasAll([
+          'ads_enabled', 'adsense_client_id', 'adsense_slot_feed', 'adsense_slot_rail',
+          'adsense_slot_interstitial', 'interstitial_enabled',
+          'bkash_enabled', 'nagad_enabled', 'rocket_enabled',
+          'bkash_masked', 'nagad_masked', 'rocket_masked',
+          'hosted_bkash_url', 'hosted_nagad_url',
+          'pro_monthly_bdt', 'pro_season_bdt', 'rewarded_pass_hours', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'ads_enabled', 'adsense_client_id', 'adsense_slot_feed', 'adsense_slot_rail',
+          'adsense_slot_interstitial', 'interstitial_enabled',
+          'bkash_enabled', 'nagad_enabled', 'rocket_enabled',
+          'bkash_masked', 'nagad_masked', 'rocket_masked',
+          'hosted_bkash_url', 'hosted_nagad_url',
+          'pro_monthly_bdt', 'pro_season_bdt', 'rewarded_pass_hours', 'updated_at'
+        ]) &&
+        data.ads_enabled is bool &&
+        data.adsense_client_id is string && data.adsense_client_id.size() <= 64 &&
+        data.adsense_slot_feed is string && data.adsense_slot_feed.size() <= 64 &&
+        data.adsense_slot_rail is string && data.adsense_slot_rail.size() <= 64 &&
+        data.adsense_slot_interstitial is string && data.adsense_slot_interstitial.size() <= 64 &&
+        data.interstitial_enabled is bool &&
+        data.bkash_enabled is bool &&
+        data.nagad_enabled is bool &&
+        data.rocket_enabled is bool &&
+        data.bkash_masked is string && data.bkash_masked.size() <= 32 &&
+        data.nagad_masked is string && data.nagad_masked.size() <= 32 &&
+        data.rocket_masked is string && data.rocket_masked.size() <= 32 &&
+        data.hosted_bkash_url is string && data.hosted_bkash_url.size() <= 512 &&
+        (data.hosted_bkash_url == '' || data.hosted_bkash_url.matches('^https://.*')) &&
+        data.hosted_nagad_url is string && data.hosted_nagad_url.size() <= 512 &&
+        (data.hosted_nagad_url == '' || data.hosted_nagad_url.matches('^https://.*')) &&
+        data.pro_monthly_bdt is int && data.pro_monthly_bdt >= 1 && data.pro_monthly_bdt <= 100000 &&
+        data.pro_season_bdt is int && data.pro_season_bdt >= 1 && data.pro_season_bdt <= 100000 &&
+        data.rewarded_pass_hours is int && data.rewarded_pass_hours >= 1 && data.rewarded_pass_hours <= 168 &&
+        data.updated_at is string && data.updated_at.size() >= 10 && data.updated_at.size() <= 64;
+    }
+
+    function isValidPayoutSecrets(data) {
+      return data.keys().hasAll(['bkash_number', 'nagad_number', 'rocket_number', 'updated_at']) &&
+        data.keys().hasOnly(['bkash_number', 'nagad_number', 'rocket_number', 'updated_at']) &&
+        data.bkash_number is string && data.bkash_number.size() <= 32 &&
+        data.nagad_number is string && data.nagad_number.size() <= 32 &&
+        data.rocket_number is string && data.rocket_number.size() <= 32 &&
+        data.updated_at is string && data.updated_at.size() >= 10 && data.updated_at.size() <= 64;
+    }
+
+    function isValidSupportTxCreate(txId, data) {
+      return data.keys().hasAll([
+          'id', 'reference_code', 'user_id', 'user_name', 'amount_bdt', 'payment_method',
+          'masked_destination', 'gateway_mode', 'sender_hint', 'trx_id', 'note',
+          'status', 'confirmation_message', 'confirmed_by', 'confirmed_at',
+          'created_at', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'reference_code', 'user_id', 'user_name', 'amount_bdt', 'payment_method',
+          'masked_destination', 'gateway_mode', 'sender_hint', 'trx_id', 'note',
+          'status', 'confirmation_message', 'confirmed_by', 'confirmed_at',
+          'created_at', 'updated_at'
+        ]) &&
+        data.id == txId &&
+        data.reference_code is string && data.reference_code.size() >= 4 && data.reference_code.size() <= 24 &&
+        data.user_id == request.auth.uid &&
+        data.user_name is string && data.user_name.size() >= 1 && data.user_name.size() <= 120 &&
+        data.amount_bdt is int && data.amount_bdt >= 1 && data.amount_bdt <= 500000 &&
+        data.payment_method in ['bKash', 'Nagad'] &&
+        data.masked_destination is string && data.masked_destination.size() >= 4 && data.masked_destination.size() <= 32 &&
+        data.gateway_mode in ['hosted_link', 'verified_request'] &&
+        data.sender_hint is string && data.sender_hint.size() <= 24 &&
+        data.trx_id is string && data.trx_id.size() <= 64 &&
+        data.note is string && data.note.size() <= 280 &&
+        data.status == 'requested' &&
+        data.confirmation_message is string && data.confirmation_message == '' &&
+        data.confirmed_by is string && data.confirmed_by == '' &&
+        data.confirmed_at is string && data.confirmed_at == '' &&
+        data.created_at is string && data.created_at.size() >= 10 && data.created_at.size() <= 64 &&
+        data.updated_at is string && data.updated_at.size() >= 10 && data.updated_at.size() <= 64;
+    }
+
+    function isValidSupporterWallEntry(wallId, data) {
+      return data.keys().hasAll([
+          'id', 'user_id', 'user_name', 'user_avatar', 'amount_bdt',
+          'payment_method', 'note', 'confirmed_at', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'user_id', 'user_name', 'user_avatar', 'amount_bdt',
+          'payment_method', 'note', 'confirmed_at', 'created_at'
+        ]) &&
+        data.id == wallId &&
+        data.user_id is string && data.user_id.size() >= 1 && data.user_id.size() <= 128 &&
+        data.user_name is string && data.user_name.size() >= 1 && data.user_name.size() <= 120 &&
+        data.user_avatar is string && data.user_avatar.size() <= 512 &&
+        data.amount_bdt is int && data.amount_bdt >= 1 && data.amount_bdt <= 500000 &&
+        data.payment_method in ['bKash', 'Nagad'] &&
+        data.note is string && data.note.size() <= 280 &&
+        data.confirmed_at is string && data.confirmed_at.size() >= 10 && data.confirmed_at.size() <= 64 &&
+        data.created_at is string && data.created_at.size() >= 10 && data.created_at.size() <= 64;
+    }
+
+    function isValidStudyStreak(uid, data) {
+      return data.keys().hasAll([
+          'uid', 'user_name', 'user_section', 'user_avatar',
+          'current_streak', 'longest_streak', 'total_checkins', 'total_points',
+          'last_checkin_date', 'target_exam_name', 'target_exam_date', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'user_name', 'user_section', 'user_avatar',
+          'current_streak', 'longest_streak', 'total_checkins', 'total_points',
+          'last_checkin_date', 'target_exam_name', 'target_exam_date', 'updated_at'
+        ]) &&
+        data.uid == uid &&
+        data.user_name is string && data.user_name.size() >= 1 && data.user_name.size() <= 120 &&
+        data.user_section is string && data.user_section.size() <= 80 &&
+        data.user_avatar is string && data.user_avatar.size() <= 512 &&
+        data.current_streak is int && data.current_streak >= 0 && data.current_streak <= 2000 &&
+        data.longest_streak is int && data.longest_streak >= data.current_streak && data.longest_streak <= 2000 &&
+        data.total_checkins is int && data.total_checkins >= 0 && data.total_checkins <= 5000 &&
+        data.total_points is int && data.total_points >= 0 && data.total_points <= 1000000 &&
+        data.last_checkin_date is string && data.last_checkin_date.size() <= 20 &&
+        data.target_exam_name is string && data.target_exam_name.size() <= 120 &&
+        data.target_exam_date is string && data.target_exam_date.size() <= 32 &&
+        data.updated_at is string && data.updated_at.size() >= 10 && data.updated_at.size() <= 64;
+    }
+
+    function isValidSponsorAd(adId, data) {
+      return data.keys().hasAll([
+          'id', 'sponsor_name', 'title', 'description', 'cta_label', 'cta_url',
+          'placement', 'category', 'price_badge', 'active',
+          'impressions', 'clicks', 'estimated_cpm_bdt',
+          'created_by', 'created_at', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'sponsor_name', 'title', 'description', 'cta_label', 'cta_url',
+          'video_url', 'placement', 'category', 'price_badge', 'active',
+          'impressions', 'clicks', 'estimated_cpm_bdt',
+          'created_by', 'created_at', 'updated_at'
+        ]) &&
+        data.id == adId &&
+        data.sponsor_name is string && data.sponsor_name.size() >= 1 && data.sponsor_name.size() <= 80 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 320 &&
+        data.cta_label is string && data.cta_label.size() >= 1 && data.cta_label.size() <= 40 &&
+        data.cta_url is string && data.cta_url.size() >= 8 && data.cta_url.size() <= 1024 &&
+        data.cta_url.matches('^https?://.*') &&
+        (!('video_url' in data) || (data.video_url is string && data.video_url.size() <= 512 && (data.video_url == '' || data.video_url.matches('^https://.*')))) &&
+        data.placement in ['feed', 'rail', 'games', 'formulas', 'interstitial'] &&
+        data.category in ['Sponsor', 'Affiliate', 'Course', 'Video Spotlight'] &&
+        data.price_badge is string && data.price_badge.size() <= 40 &&
+        data.active is bool &&
+        data.impressions is int && data.impressions >= 0 &&
+        data.clicks is int && data.clicks >= 0 &&
+        data.estimated_cpm_bdt is number && data.estimated_cpm_bdt >= 0 && data.estimated_cpm_bdt <= 100000 &&
+        data.created_by is string && data.created_by.size() >= 1 && data.created_by.size() <= 128 &&
+        data.created_at is string && data.created_at.size() >= 10 && data.created_at.size() <= 64 &&
+        data.updated_at is string && data.updated_at.size() >= 10 && data.updated_at.size() <= 64;
+    }
+
+    function isValidProOrderCreate(orderId, data) {
+      return data.keys().hasAll([
+          'id', 'user_id', 'user_name', 'plan_id', 'amount_bdt', 'payment_method',
+          'sender_number', 'trx_id', 'status', 'admin_note', 'reviewed_at', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'user_id', 'user_name', 'plan_id', 'amount_bdt', 'payment_method',
+          'sender_number', 'trx_id', 'status', 'admin_note', 'reviewed_at', 'created_at'
+        ]) &&
+        data.id == orderId &&
+        data.user_id == request.auth.uid &&
+        data.user_name is string && data.user_name.size() >= 1 && data.user_name.size() <= 120 &&
+        data.plan_id in ['monthly', 'season'] &&
+        data.amount_bdt is int && data.amount_bdt >= 1 && data.amount_bdt <= 100000 &&
+        data.payment_method in ['bKash', 'Nagad', 'Rocket', 'Bank/Card'] &&
+        data.sender_number is string && data.sender_number.size() >= 6 && data.sender_number.size() <= 24 &&
+        data.trx_id is string && data.trx_id.size() >= 4 && data.trx_id.size() <= 64 &&
+        data.status == 'pending' &&
+        data.admin_note is string && data.admin_note == '' &&
+        data.reviewed_at is string && data.reviewed_at == '' &&
+        data.created_at is string && data.created_at.size() >= 10 && data.created_at.size() <= 64;
+    }
+
+    function isValidProPass(uid, data) {
+      return data.keys().hasAll(['uid', 'plan_tier', 'source', 'expires_at', 'updated_at']) &&
+        data.keys().hasOnly(['uid', 'plan_tier', 'source', 'expires_at', 'updated_at']) &&
+        data.uid == uid &&
+        data.plan_tier in ['reward_pass', 'pro_monthly', 'pro_season'] &&
+        data.source in ['rewarded_ad', 'bkash_order', 'admin_grant'] &&
+        data.expires_at is string && data.expires_at.size() >= 10 && data.expires_at.size() <= 64 &&
+        data.updated_at is string && data.updated_at.size() >= 10 && data.updated_at.size() <= 64;
+    }
+
     // -------------------------------------------------------------------------
     // Collection Rules
     // -------------------------------------------------------------------------
@@ -836,6 +1027,121 @@ service cloud.firestore {
         isValidPushDevice(incoming()) &&
         incoming().uid == existing().uid;
       allow delete: if isApprovedMember() && isValidId(deviceId) && (existing().uid == request.auth.uid || isAdmin());
+    }
+
+    match /monetization_settings/{settingId} {
+      allow get: if isApprovedMember() && isValidId(settingId);
+      allow list: if false;
+      allow create, update: if isAdmin() && isValidId(settingId) && isValidMonetizationSettings(incoming());
+      allow delete: if isAdmin() && isValidId(settingId);
+    }
+
+    match /monetization_payout_secrets/{settingId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(settingId) && isValidPayoutSecrets(incoming());
+      allow delete: if isAdmin() && isValidId(settingId);
+    }
+
+    match /support_transactions/{txId} {
+      allow get: if isValidId(txId) && (isAdmin() || (isApprovedMember() && existing().user_id == request.auth.uid));
+      allow list: if isAdmin() || (isApprovedMember() && existing().user_id == request.auth.uid);
+      allow create: if isApprovedMember() && isValidId(txId) && isValidSupportTxCreate(txId, incoming());
+      allow update: if isValidId(txId) && (
+        (
+          isApprovedMember() &&
+          existing().user_id == request.auth.uid &&
+          existing().status in ['requested', 'submitted'] &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['trx_id', 'sender_hint', 'status', 'updated_at']) &&
+          incoming().status == 'submitted' &&
+          incoming().trx_id is string && incoming().trx_id.size() >= 4 && incoming().trx_id.size() <= 64 &&
+          incoming().sender_hint is string && incoming().sender_hint.size() <= 24 &&
+          incoming().updated_at is string && incoming().updated_at.size() >= 10 && incoming().updated_at.size() <= 64
+        ) ||
+        (
+          isAdmin() &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'confirmation_message', 'confirmed_by', 'confirmed_at', 'updated_at'
+          ]) &&
+          incoming().status in ['confirmed', 'declined'] &&
+          incoming().confirmation_message is string && incoming().confirmation_message.size() <= 240 &&
+          incoming().confirmed_by is string && incoming().confirmed_by.size() <= 120 &&
+          incoming().confirmed_at is string && incoming().confirmed_at.size() <= 64 &&
+          incoming().updated_at is string && incoming().updated_at.size() >= 10 && incoming().updated_at.size() <= 64
+        )
+      );
+      allow delete: if isAdmin() && isValidId(txId);
+    }
+
+    match /supporters_wall/{wallId} {
+      allow get: if isApprovedMember() && isValidId(wallId);
+      allow list: if isApprovedMember();
+      allow create, update: if isAdmin() && isValidId(wallId) && isValidSupporterWallEntry(wallId, incoming());
+      allow delete: if isAdmin() && isValidId(wallId);
+    }
+
+    match /study_streaks/{uid} {
+      allow get: if isApprovedMember() && isValidId(uid);
+      allow list: if isApprovedMember();
+      allow create, update: if isApprovedMember() && isValidId(uid) && isOwner(uid) && isValidStudyStreak(uid, incoming());
+      allow delete: if isValidId(uid) && (isAdmin() || (isApprovedMember() && isOwner(uid)));
+    }
+
+    match /sponsor_ads/{adId} {
+      allow get: if isApprovedMember() && isValidId(adId);
+      allow list: if isApprovedMember();
+      allow create: if isAdmin() && isValidId(adId) &&
+        isValidSponsorAd(adId, incoming()) &&
+        incoming().created_by == request.auth.uid;
+      allow update: if isValidId(adId) && isValidSponsorAd(adId, incoming()) && (
+        (
+          isAdmin() &&
+          incoming().created_by == existing().created_by &&
+          incoming().created_at == existing().created_at
+        ) ||
+        (
+          isApprovedMember() &&
+          existing().active == true &&
+          (
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['impressions']) &&
+              incoming().impressions == existing().impressions + 1
+            ) ||
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['clicks']) &&
+              incoming().clicks == existing().clicks + 1
+            )
+          )
+        )
+      );
+      allow delete: if isAdmin() && isValidId(adId);
+    }
+
+    match /pro_orders/{orderId} {
+      allow get: if isValidId(orderId) && (isAdmin() || (isApprovedMember() && existing().user_id == request.auth.uid));
+      allow list: if isAdmin() || (isApprovedMember() && existing().user_id == request.auth.uid);
+      allow create: if isApprovedMember() && isValidId(orderId) && isValidProOrderCreate(orderId, incoming());
+      allow update: if isAdmin() && isValidId(orderId) &&
+        existing().status == 'pending' &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'admin_note', 'reviewed_at']) &&
+        incoming().status in ['approved', 'rejected'] &&
+        incoming().admin_note is string && incoming().admin_note.size() <= 240 &&
+        incoming().reviewed_at is string && incoming().reviewed_at.size() >= 10 && incoming().reviewed_at.size() <= 64;
+      allow delete: if isAdmin() && isValidId(orderId);
+    }
+
+    match /pro_passes/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isValidId(uid) && isValidProPass(uid, incoming()) && (
+        isAdmin() ||
+        (
+          isApprovedMember() &&
+          isOwner(uid) &&
+          incoming().plan_tier == 'reward_pass' &&
+          incoming().source == 'rewarded_ad'
+        )
+      );
+      allow delete: if isAdmin() && isValidId(uid);
     }
   }
 }

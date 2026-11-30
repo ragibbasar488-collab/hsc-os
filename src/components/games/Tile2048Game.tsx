@@ -1,6 +1,7 @@
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Play, RotateCcw } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { gameAudio } from '../../lib/gameAudio';
+import { tLabel, type AppLanguage } from '../../lib/i18n';
 
 type GameState = 'TITLE_MENU' | 'PLAYING' | 'GAME_OVER';
 type Direction = 'UP' | 'DOWN' | 'LEFT' | 'RIGHT';
@@ -8,6 +9,7 @@ type Direction = 'UP' | 'DOWN' | 'LEFT' | 'RIGHT';
 interface Tile2048GameProps {
   muted: boolean;
   personalBest: number;
+  lang?: AppLanguage;
   onFinishScore: (score: number, metricLabel: string) => void;
 }
 
@@ -100,7 +102,8 @@ function tileStyle(val: number): string {
   }
 }
 
-export function Tile2048Game({ muted, personalBest, onFinishScore }: Tile2048GameProps) {
+export function Tile2048Game({ muted, personalBest, lang = 'en', onFinishScore }: Tile2048GameProps) {
+  const t = (en: string, bn: string) => tLabel(lang, en, bn);
   const [gameState, setGameState] = useState<GameState>('TITLE_MENU');
   const [board, setBoard] = useState<number[][]>(() => spawnTile(spawnTile(emptyBoard())));
   const [score, setScore] = useState(0);
@@ -193,17 +196,17 @@ export function Tile2048Game({ muted, personalBest, onFinishScore }: Tile2048Gam
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 px-3.5 py-2.5">
         <div className="flex items-center gap-3 text-xs">
           <div>
-            <span className="text-zinc-500 dark:text-zinc-400">Score </span>
+            <span className="text-zinc-500 dark:text-zinc-400">{t('Score', 'স্কোর')} </span>
             <span className="font-mono font-bold tabular-nums">{score}</span>
           </div>
           <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-700">·</span>
           <div>
-            <span className="text-zinc-500 dark:text-zinc-400">Max Tile </span>
+            <span className="text-zinc-500 dark:text-zinc-400">{t('Max Tile', 'সর্বোচ্চ টাইল')} </span>
             <span className="font-mono font-bold tabular-nums text-violet-600 dark:text-violet-400">{maxTile}</span>
           </div>
           <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-700">·</span>
           <div>
-            <span className="text-zinc-500 dark:text-zinc-400">Best </span>
+            <span className="text-zinc-500 dark:text-zinc-400">{t('Best', 'সেরা')} </span>
             <span className="font-mono font-bold tabular-nums">{Math.max(personalBest, score)}</span>
           </div>
         </div>
@@ -219,21 +222,21 @@ export function Tile2048Game({ muted, personalBest, onFinishScore }: Tile2048Gam
           className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 dark:border-zinc-800 px-2.5 py-1.5 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0"
         >
           <RotateCcw className="h-3.5 w-3.5" />
-          New Board
+          {t('New Board', 'নতুন বোর্ড')}
         </button>
       </div>
 
       {/* 4x4 Tile Grid */}
       <div
         onTouchStart={(e) => {
-          const t = e.touches[0];
-          touchStartRef.current = { x: t.clientX, y: t.clientY };
+          const touch = e.touches[0];
+          touchStartRef.current = { x: touch.clientX, y: touch.clientY };
         }}
         onTouchEnd={(e) => {
           if (!touchStartRef.current) return;
-          const t = e.changedTouches[0];
-          const dx = t.clientX - touchStartRef.current.x;
-          const dy = t.clientY - touchStartRef.current.y;
+          const touch = e.changedTouches[0];
+          const dx = touch.clientX - touchStartRef.current.x;
+          const dy = touch.clientY - touchStartRef.current.y;
           touchStartRef.current = null;
           if (Math.abs(dx) < 20 && Math.abs(dy) < 20) return;
           if (Math.abs(dx) > Math.abs(dy)) move(dx > 0 ? 'RIGHT' : 'LEFT');
@@ -255,12 +258,20 @@ export function Tile2048Game({ muted, personalBest, onFinishScore }: Tile2048Gam
         {gameState !== 'PLAYING' && (
           <div className="absolute inset-0 rounded-2xl bg-zinc-950/85 backdrop-blur-sm flex flex-col items-center justify-center p-5 text-center text-white space-y-3.5">
             <h3 className="font-display text-xl sm:text-2xl font-bold tracking-tight">
-              {gameState === 'TITLE_MENU' ? '2048 Study Edition' : 'No Moves Remaining'}
+              {gameState === 'TITLE_MENU'
+                ? t('2048 Study Edition', '২০৪৮ স্টাডি এডিশন')
+                : t('No Moves Remaining', 'আর কোনো চাল বাকি নেই')}
             </h3>
             <p className="text-xs text-zinc-300 max-w-xs leading-relaxed">
               {gameState === 'GAME_OVER'
-                ? `Final Score: ${score} points · Highest Tile: ${maxTile}`
-                : 'Slide and merge matching tiles using the Arrow Pad, Joystick, Swipes, or Keyboard arrows.'}
+                ? t(
+                    `Final Score: ${score} points · Highest Tile: ${maxTile}`,
+                    `চূড়ান্ত স্কোর: ${score} পয়েন্ট · সর্বোচ্চ টাইল: ${maxTile}`
+                  )
+                : t(
+                    'Slide and merge matching tiles using the Arrow Pad, Joystick, Swipes, or Keyboard arrows.',
+                    'একই সংখ্যার টাইল স্লাইড করে মিলিয়ে ২০৪৮ তৈরি করুন।'
+                  )}
             </p>
             <button
               type="button"
@@ -268,7 +279,9 @@ export function Tile2048Game({ muted, personalBest, onFinishScore }: Tile2048Gam
               className="inline-flex items-center gap-2 rounded-xl bg-violet-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-violet-500 transition-colors whitespace-nowrap shrink-0"
             >
               <Play className="h-4 w-4" />
-              {gameState === 'GAME_OVER' ? 'Play Again' : 'Start Game'}
+              {gameState === 'GAME_OVER'
+                ? t('Play Again', 'আবার খেলুন')
+                : t('Start Game', 'খেলা শুরু করুন')}
             </button>
           </div>
         )}

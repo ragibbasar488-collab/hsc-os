@@ -26,7 +26,7 @@ import {
   sanitizeFilename,
   validateSafeExternalUrl,
 } from './api';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import { db, firebaseAuth, handleFirestoreError, OperationType } from './firebase';
 import { sendRemotePushAlert } from './pushClient';
 import type {
   AdminStats,
@@ -43,14 +43,22 @@ import type {
   GroupEnrollmentRow,
   InviteCode,
   ModerationBundle,
+  MonetizationSettings,
   Notice,
   NoticeCategory,
+  PayoutSecrets,
   Poll,
   PollOption,
   Post,
   PostComment,
+  ProOrder,
+  ProPass,
   ReportItem,
   SharedStudyDocument,
+  SponsorAd,
+  StudyStreak,
+  SupporterWallEntry,
+  SupportTransaction,
   User,
   UserRole,
   UserStatus,
@@ -2203,6 +2211,889 @@ export async function deleteFlashcardDeck(uid: string, deckId: string): Promise<
     await deleteDoc(doc(db, 'profiles', uid, 'flashcard_decks', deckId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `profiles/${uid}/flashcard_decks/${deckId}`);
+  }
+}
+
+// =============================================================================
+// Monetization: AdSense Config, Direct Sponsors, Affiliates & HSC Pro Orders
+// =============================================================================
+
+export function maskWalletNumber(raw: string): string {
+  const clean = (raw || '').replace(/\s+/g, '').trim();
+  if (!clean) return '';
+  if (clean.length <= 6) return '••••';
+  return `${clean.slice(0, 3)}••••${clean.slice(-4)}`;
+}
+
+export const DEFAULT_MONETIZATION_SETTINGS: MonetizationSettings = {
+  ads_enabled: true,
+  adsense_client_id: 'ca-pub-2880234657225511',
+  adsense_slot_feed: '',
+  adsense_slot_rail: '',
+  adsense_slot_interstitial: '',
+  interstitial_enabled: true,
+  bkash_enabled: true,
+  nagad_enabled: true,
+  rocket_enabled: false,
+  bkash_masked: '018••••4505',
+  nagad_masked: '018••••4505',
+  rocket_masked: '',
+  hosted_bkash_url: '',
+  hosted_nagad_url: '',
+  pro_monthly_bdt: 99,
+  pro_season_bdt: 499,
+  rewarded_pass_hours: 24,
+  updated_at: '',
+};
+
+export function isProPassActive(pass: ProPass | null | undefined): boolean {
+  if (!pass?.expires_at) return false;
+  const ts = Date.parse(pass.expires_at);
+  return Number.isFinite(ts) && ts > Date.now();
+}
+
+export function subscribeToMonetizationSettings(
+  onUpdate: (settings: MonetizationSettings) => void,
+  onErr?: (err: Error) => void
+): Unsubscribe {
+  const ref = doc(db, 'monetization_settings', 'global');
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) {
+        onUpdate(DEFAULT_MONETIZATION_SETTINGS);
+        return;
+      }
+      const d = snap.data() as Record<string, unknown>;
+      onUpdate({
+        ads_enabled: d.ads_enabled !== false,
+        adsense_client_id: String(d.adsense_client_id || 'ca-pub-2880234657225511'),
+        adsense_slot_feed: String(d.adsense_slot_feed || ''),
+        adsense_slot_rail: String(d.adsense_slot_rail || ''),
+        adsense_slot_interstitial: String(d.adsense_slot_interstitial || ''),
+        interstitial_enabled: d.interstitial_enabled !== false,
+        bkash_enabled: d.bkash_enabled !== false,
+        nagad_enabled: d.nagad_enabled !== false,
+        rocket_enabled: Boolean(d.rocket_enabled),
+        bkash_masked: String(d.bkash_masked || '018••••4505'),
+        nagad_masked: String(d.nagad_masked || '018••••4505'),
+        rocket_masked: String(d.rocket_masked || ''),
+        hosted_bkash_url: String(d.hosted_bkash_url || ''),
+        hosted_nagad_url: String(d.hosted_nagad_url || ''),
+        pro_monthly_bdt: Math.max(1, Math.round(Number(d.pro_monthly_bdt || 99))),
+        pro_season_bdt: Math.max(1, Math.round(Number(d.pro_season_bdt || 499))),
+        rewarded_pass_hours: Math.max(1, Math.min(168, Math.round(Number(d.rewarded_pass_hours || 24)))),
+        updated_at: String(d.updated_at || ''),
+      });
+    },
+    (err) => {
+      console.error('Monetization settings subscription error:', err);
+      onErr?.(err);
+    }
+  );
+}
+
+function normalizeHttpsUrl(raw: string): string {
+  const trimmed = clampString(raw, 512);
+  if (!trimmed) return '';
+  if (!trimmed.startsWith('https://')) {
+    throw new Error('Hosted payment links must begin with https://');
+  }
+  return trimmed;
+}
+
+export async function saveMonetizationSettings(
+  actor: User,
+  payload: Omit<MonetizationSettings, 'updated_at'>
+): Promise<void> {
+  const hostedBkash = normalizeHttpsUrl(payload.hosted_bkash_url || '');
+  const hostedNagad = normalizeHttpsUrl(payload.hosted_nagad_url || '');
+  const clean: MonetizationSettings = {
+    ads_enabled: Boolean(payload.ads_enabled),
+    adsense_client_id: clampString(payload.adsense_client_id, 64),
+    adsense_slot_feed: clampString(payload.adsense_slot_feed, 64),
+    adsense_slot_rail: clampString(payload.adsense_slot_rail, 64),
+    adsense_slot_interstitial: clampString(payload.adsense_slot_interstitial, 64),
+    interstitial_enabled: Boolean(payload.interstitial_enabled),
+    bkash_enabled: Boolean(payload.bkash_enabled),
+    nagad_enabled: Boolean(payload.nagad_enabled),
+    rocket_enabled: Boolean(payload.rocket_enabled),
+    bkash_masked: clampString(payload.bkash_masked, 32),
+    nagad_masked: clampString(payload.nagad_masked, 32),
+    rocket_masked: clampString(payload.rocket_masked, 32),
+    hosted_bkash_url: hostedBkash,
+    hosted_nagad_url: hostedNagad,
+    pro_monthly_bdt: Math.max(1, Math.min(100000, Math.round(Number(payload.pro_monthly_bdt) || 99))),
+    pro_season_bdt: Math.max(1, Math.min(100000, Math.round(Number(payload.pro_season_bdt) || 499))),
+    rewarded_pass_hours: Math.max(1, Math.min(168, Math.round(Number(payload.rewarded_pass_hours) || 24))),
+    updated_at: nowIso(),
+  };
+  try {
+    await setDoc(doc(db, 'monetization_settings', 'global'), clean);
+    await writeAuditLog(actor, 'update_monetization_settings', 'monetization_settings', 'global');
+
+    const token = await firebaseAuth.currentUser?.getIdToken().catch(() => null);
+    if (token) {
+      await fetch('/api/support/admin/payout', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          hostedBkashUrl: hostedBkash,
+          hostedNagadUrl: hostedNagad,
+          adsenseClientId: clean.adsense_client_id,
+        }),
+      }).catch(() => {});
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'monetization_settings/global');
+  }
+}
+
+export function subscribeToPayoutSecrets(
+  onUpdate: (secrets: PayoutSecrets) => void,
+  onErr?: (err: Error) => void
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'monetization_payout_secrets', 'global'),
+    (snap) => {
+      if (!snap.exists()) {
+        onUpdate({
+          bkash_number: '',
+          nagad_number: '',
+          rocket_number: '',
+          updated_at: '',
+        });
+        return;
+      }
+      const d = snap.data() as Record<string, unknown>;
+      onUpdate({
+        bkash_number: String(d.bkash_number || ''),
+        nagad_number: String(d.nagad_number || ''),
+        rocket_number: String(d.rocket_number || ''),
+        updated_at: String(d.updated_at || ''),
+      });
+    },
+    (err) => {
+      console.error('Payout secrets subscription error:', err);
+      onErr?.(err);
+    }
+  );
+}
+
+export async function savePayoutSecrets(
+  actor: User,
+  currentSettings: MonetizationSettings,
+  payload: { bkash_number: string; nagad_number: string; rocket_number: string }
+): Promise<void> {
+  const bkash = clampString(payload.bkash_number, 32);
+  const nagad = clampString(payload.nagad_number, 32);
+  const rocket = clampString(payload.rocket_number, 32);
+  const ts = nowIso();
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'monetization_payout_secrets', 'global'), {
+      bkash_number: bkash,
+      nagad_number: nagad,
+      rocket_number: rocket,
+      updated_at: ts,
+    });
+    batch.set(doc(db, 'monetization_settings', 'global'), {
+      ...currentSettings,
+      bkash_enabled: Boolean(bkash),
+      nagad_enabled: Boolean(nagad),
+      rocket_enabled: Boolean(rocket),
+      bkash_masked: maskWalletNumber(bkash),
+      nagad_masked: maskWalletNumber(nagad),
+      rocket_masked: maskWalletNumber(rocket),
+      updated_at: ts,
+    });
+    await batch.commit();
+    await writeAuditLog(actor, 'update_payout_secrets', 'monetization_payout_secrets', 'global');
+
+    const token = await firebaseAuth.currentUser?.getIdToken().catch(() => null);
+    if (token) {
+      await fetch('/api/support/admin/payout', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ bkashNumber: bkash, nagadNumber: nagad }),
+      }).catch(() => {});
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'monetization_payout_secrets/global');
+  }
+}
+
+export function subscribeToSupportTransactions(
+  actor: User,
+  onUpdate: (txs: SupportTransaction[]) => void,
+  onErr?: (err: Error) => void
+): Unsubscribe {
+  const colRef = collection(db, 'support_transactions');
+  const q =
+    actor.role === 'admin'
+      ? query(colRef, orderBy('created_at', 'desc'), limit(100))
+      : query(colRef, where('user_id', '==', actor.id), orderBy('created_at', 'desc'), limit(40));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: SupportTransaction[] = snap.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          id: d.id,
+          reference_code: String(data.reference_code || ''),
+          user_id: String(data.user_id || ''),
+          user_name: String(data.user_name || 'HSC Supporter'),
+          amount_bdt: Math.max(1, Math.round(Number(data.amount_bdt || 0))),
+          payment_method: data.payment_method === 'Nagad' ? 'Nagad' : 'bKash',
+          masked_destination: String(data.masked_destination || '018••••4505'),
+          gateway_mode: data.gateway_mode === 'hosted_link' ? 'hosted_link' : 'verified_request',
+          sender_hint: String(data.sender_hint || ''),
+          trx_id: String(data.trx_id || ''),
+          note: String(data.note || ''),
+          status: (['requested', 'submitted', 'confirmed', 'declined'].includes(String(data.status))
+            ? String(data.status)
+            : 'requested') as SupportTransaction['status'],
+          confirmation_message: String(data.confirmation_message || ''),
+          confirmed_by: String(data.confirmed_by || ''),
+          confirmed_at: String(data.confirmed_at || ''),
+          created_at: String(data.created_at || ''),
+          updated_at: String(data.updated_at || ''),
+        };
+      });
+      onUpdate(list);
+    },
+    (err) => {
+      console.error('Support transactions subscription error:', err);
+      onErr?.(err);
+    }
+  );
+}
+
+export async function createSupportTransaction(
+  user: User,
+  payload: {
+    reference_code: string;
+    amount_bdt: number;
+    payment_method: 'bKash' | 'Nagad';
+    masked_destination: string;
+    gateway_mode: 'hosted_link' | 'verified_request';
+    sender_hint?: string;
+    note?: string;
+  }
+): Promise<SupportTransaction> {
+  const id = makeId('sup');
+  const ts = nowIso();
+  const tx: SupportTransaction = {
+    id,
+    reference_code: clampString(payload.reference_code, 24) || `SUP-${Date.now().toString(36).toUpperCase()}`,
+    user_id: user.id,
+    user_name: clampString(user.full_name || 'HSC Student', 120),
+    amount_bdt: Math.max(1, Math.min(500000, Math.round(Number(payload.amount_bdt) || 50))),
+    payment_method: payload.payment_method,
+    masked_destination: clampString(payload.masked_destination || '018••••4505', 32),
+    gateway_mode: payload.gateway_mode,
+    sender_hint: clampString(payload.sender_hint || '', 24),
+    trx_id: '',
+    note: clampString(payload.note || '', 280),
+    status: 'requested',
+    confirmation_message: '',
+    confirmed_by: '',
+    confirmed_at: '',
+    created_at: ts,
+    updated_at: ts,
+  };
+
+  try {
+    await setDoc(doc(db, 'support_transactions', id), tx);
+    return tx;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `support_transactions/${id}`);
+  }
+}
+
+export async function submitSupportTrxId(
+  txId: string,
+  trxId: string,
+  senderHint = ''
+): Promise<void> {
+  const cleanTrx = clampString(trxId, 64);
+  if (cleanTrx.length < 4) {
+    throw new Error('Please enter a valid bKash/Nagad Transaction ID (minimum 4 characters).');
+  }
+  try {
+    await updateDoc(doc(db, 'support_transactions', txId), {
+      trx_id: cleanTrx,
+      sender_hint: clampString(senderHint, 24),
+      status: 'submitted',
+      updated_at: nowIso(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `support_transactions/${txId}`);
+  }
+}
+
+export async function reviewSupportTransaction(
+  actor: User,
+  tx: SupportTransaction,
+  decision: 'confirmed' | 'declined',
+  confirmationMessage = ''
+): Promise<void> {
+  const ts = nowIso();
+  const msg =
+    clampString(confirmationMessage, 240) ||
+    (decision === 'confirmed'
+      ? `Support of ৳${tx.amount_bdt} received via ${tx.payment_method}. Thank you!`
+      : 'Payment could not be matched. Please verify your TrxID.');
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'support_transactions', tx.id), {
+      status: decision,
+      confirmation_message: msg,
+      confirmed_by: clampString(actor.full_name || 'Batch Admin', 120),
+      confirmed_at: ts,
+      updated_at: ts,
+    });
+
+    if (decision === 'confirmed') {
+      let avatar = '';
+      try {
+        const profileSnap = await getDoc(doc(db, 'profiles', tx.user_id));
+        if (profileSnap.exists()) {
+          avatar = clampString(String(profileSnap.data()?.avatar_url || ''), 512);
+        }
+      } catch {
+        // optional avatar enrichment
+      }
+      const wallEntry: SupporterWallEntry = {
+        id: tx.id,
+        user_id: tx.user_id,
+        user_name: clampString(tx.user_name || 'HSC Supporter', 120),
+        user_avatar: avatar,
+        amount_bdt: tx.amount_bdt,
+        payment_method: tx.payment_method,
+        note: clampString(tx.note || '', 280),
+        confirmed_at: ts,
+        created_at: tx.created_at || ts,
+      };
+      batch.set(doc(db, 'supporters_wall', tx.id), wallEntry);
+    } else {
+      batch.delete(doc(db, 'supporters_wall', tx.id));
+    }
+
+    await batch.commit();
+    await writeAuditLog(
+      actor,
+      decision === 'confirmed' ? 'confirm_support_tx' : 'decline_support_tx',
+      'support_transactions',
+      tx.id,
+      `${tx.user_name} · ${tx.payment_method} ৳${tx.amount_bdt}`
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `support_transactions/${tx.id}`);
+  }
+}
+
+export function subscribeToSupportersWall(
+  onUpdate: (entries: SupporterWallEntry[]) => void,
+  onErr?: (err: Error) => void
+): Unsubscribe {
+  const q = query(collection(db, 'supporters_wall'), orderBy('confirmed_at', 'desc'), limit(40));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: SupporterWallEntry[] = snap.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          id: d.id,
+          user_id: String(data.user_id || ''),
+          user_name: String(data.user_name || 'HSC Supporter'),
+          user_avatar: String(data.user_avatar || ''),
+          amount_bdt: Math.max(1, Math.round(Number(data.amount_bdt || 0))),
+          payment_method: data.payment_method === 'Nagad' ? 'Nagad' : 'bKash',
+          note: String(data.note || ''),
+          confirmed_at: String(data.confirmed_at || ''),
+          created_at: String(data.created_at || ''),
+        };
+      });
+      onUpdate(list);
+    },
+    (err) => {
+      console.error('Supporters wall subscription error:', err);
+      onErr?.(err);
+    }
+  );
+}
+
+function getDhakaDateKey(offsetDays = 0): string {
+  const d = new Date(Date.now() + offsetDays * 86_400_000);
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Dhaka',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(d);
+  } catch {
+    return d.toISOString().slice(0, 10);
+  }
+}
+
+export function subscribeToStudyStreaks(
+  onUpdate: (streaks: StudyStreak[]) => void,
+  onErr?: (err: Error) => void
+): Unsubscribe {
+  const q = query(collection(db, 'study_streaks'), orderBy('current_streak', 'desc'), limit(35));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: StudyStreak[] = snap.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          uid: String(data.uid || d.id),
+          user_name: String(data.user_name || 'HSC Student'),
+          user_section: String(data.user_section || 'Science'),
+          user_avatar: String(data.user_avatar || ''),
+          current_streak: Math.max(0, Math.round(Number(data.current_streak || 0))),
+          longest_streak: Math.max(0, Math.round(Number(data.longest_streak || 0))),
+          total_checkins: Math.max(0, Math.round(Number(data.total_checkins || 0))),
+          total_points: Math.max(0, Math.round(Number(data.total_points || 0))),
+          last_checkin_date: String(data.last_checkin_date || ''),
+          target_exam_name: String(data.target_exam_name || 'HSC Board Exam'),
+          target_exam_date: String(data.target_exam_date || '2027-06-30'),
+          updated_at: String(data.updated_at || ''),
+        };
+      });
+      onUpdate(list);
+    },
+    (err) => {
+      console.error('Study streaks subscription error:', err);
+      onErr?.(err);
+    }
+  );
+}
+
+export async function checkinStudyStreak(
+  user: User,
+  options?: {
+    targetExamName?: string;
+    targetExamDate?: string;
+    pointsBonus?: number;
+  }
+): Promise<{ streak: StudyStreak; alreadyCheckedToday: boolean }> {
+  const todayKey = getDhakaDateKey(0);
+  const yesterdayKey = getDhakaDateKey(-1);
+  const ref = doc(db, 'study_streaks', user.id);
+
+  try {
+    const snap = await getDoc(ref);
+    const existing = snap.exists() ? (snap.data() as Partial<StudyStreak>) : null;
+    const alreadyCheckedToday = existing?.last_checkin_date === todayKey;
+
+    let nextCurrent = 1;
+    let nextLongest = 1;
+    let nextTotalCheckins = 1;
+    let nextPoints = options?.pointsBonus ?? 25;
+
+    if (existing) {
+      if (alreadyCheckedToday) {
+        nextCurrent = Math.max(1, existing.current_streak || 1);
+        nextTotalCheckins = Math.max(1, existing.total_checkins || 1);
+        nextPoints = Math.min(1000000, (existing.total_points || 0) + (options?.pointsBonus ?? 0));
+      } else if (existing.last_checkin_date === yesterdayKey) {
+        nextCurrent = Math.min(2000, (existing.current_streak || 0) + 1);
+        nextTotalCheckins = Math.min(5000, (existing.total_checkins || 0) + 1);
+        nextPoints = Math.min(1000000, (existing.total_points || 0) + (options?.pointsBonus ?? 25));
+      } else {
+        nextCurrent = 1;
+        nextTotalCheckins = Math.min(5000, (existing.total_checkins || 0) + 1);
+        nextPoints = Math.min(1000000, (existing.total_points || 0) + (options?.pointsBonus ?? 25));
+      }
+      nextLongest = Math.max(nextCurrent, existing.longest_streak || nextCurrent);
+    }
+
+    const record: StudyStreak = {
+      uid: user.id,
+      user_name: clampString(user.full_name || 'HSC Student', 120),
+      user_section: clampString(user.section || 'Science', 80),
+      user_avatar: clampString(user.avatar_url || '', 512),
+      current_streak: nextCurrent,
+      longest_streak: nextLongest,
+      total_checkins: nextTotalCheckins,
+      total_points: nextPoints,
+      last_checkin_date: todayKey,
+      target_exam_name: clampString(
+        options?.targetExamName || existing?.target_exam_name || 'HSC Board Exam',
+        120
+      ),
+      target_exam_date: clampString(
+        options?.targetExamDate || existing?.target_exam_date || '2027-06-30',
+        32
+      ),
+      updated_at: nowIso(),
+    };
+
+    await setDoc(ref, record);
+    return { streak: record, alreadyCheckedToday };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `study_streaks/${user.id}`);
+  }
+}
+
+export async function updateExamTarget(
+  user: User,
+  targetExamName: string,
+  targetExamDate: string
+): Promise<void> {
+  const ref = doc(db, 'study_streaks', user.id);
+  try {
+    const snap = await getDoc(ref);
+    const existing = snap.exists() ? (snap.data() as Partial<StudyStreak>) : null;
+    const current = Math.max(0, existing?.current_streak || 0);
+    const longest = Math.max(current, existing?.longest_streak || 0);
+    const record: StudyStreak = {
+      uid: user.id,
+      user_name: clampString(user.full_name || 'HSC Student', 120),
+      user_section: clampString(user.section || 'Science', 80),
+      user_avatar: clampString(user.avatar_url || '', 512),
+      current_streak: current,
+      longest_streak: longest,
+      total_checkins: Math.max(0, existing?.total_checkins || 0),
+      total_points: Math.max(0, existing?.total_points || 0),
+      last_checkin_date: clampString(existing?.last_checkin_date || '', 20),
+      target_exam_name: clampString(targetExamName || 'HSC Board Exam', 120),
+      target_exam_date: clampString(targetExamDate || '2027-06-30', 32),
+      updated_at: nowIso(),
+    };
+    await setDoc(ref, record);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `study_streaks/${user.id}`);
+  }
+}
+
+export function subscribeToSponsorAds(
+  onUpdate: (ads: SponsorAd[]) => void,
+  onErr?: (err: Error) => void
+): Unsubscribe {
+  const q = query(collection(db, 'sponsor_ads'), orderBy('created_at', 'desc'), limit(60));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: SponsorAd[] = snap.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          id: d.id,
+          sponsor_name: String(data.sponsor_name || ''),
+          title: String(data.title || ''),
+          description: String(data.description || ''),
+          cta_label: String(data.cta_label || 'Learn More'),
+          cta_url: String(data.cta_url || ''),
+          video_url: String(data.video_url || ''),
+          placement: (['feed', 'rail', 'games', 'formulas', 'interstitial'].includes(String(data.placement))
+            ? String(data.placement)
+            : 'feed') as SponsorAd['placement'],
+          category: (['Sponsor', 'Affiliate', 'Course', 'Video Spotlight'].includes(String(data.category))
+            ? String(data.category)
+            : 'Sponsor') as SponsorAd['category'],
+          price_badge: String(data.price_badge || ''),
+          active: data.active !== false,
+          impressions: Math.max(0, Math.round(Number(data.impressions || 0))),
+          clicks: Math.max(0, Math.round(Number(data.clicks || 0))),
+          estimated_cpm_bdt: Math.max(0, Number(data.estimated_cpm_bdt || 0)),
+          created_by: String(data.created_by || ''),
+          created_at: String(data.created_at || ''),
+          updated_at: String(data.updated_at || ''),
+        };
+      });
+      onUpdate(list);
+    },
+    (err) => {
+      console.error('Sponsor ads subscription error:', err);
+      onErr?.(err);
+    }
+  );
+}
+
+export async function createSponsorAd(
+  actor: User,
+  payload: {
+    sponsor_name: string;
+    title: string;
+    description: string;
+    cta_label: string;
+    cta_url: string;
+    video_url?: string;
+    placement: SponsorAd['placement'];
+    category: SponsorAd['category'];
+    price_badge: string;
+    estimated_cpm_bdt: number;
+  }
+): Promise<SponsorAd> {
+  const sponsorName = clampString(payload.sponsor_name, 80);
+  const title = clampString(payload.title, 140);
+  const description = clampString(payload.description, 320);
+  const ctaLabel = clampString(payload.cta_label || 'Learn More', 40);
+  const safeUrl = validateSafeExternalUrl(payload.cta_url);
+  const rawVideo = clampString(payload.video_url || '', 512);
+  if (rawVideo && !rawVideo.startsWith('https://')) {
+    throw new Error('Optional video/media URL must begin with https://');
+  }
+  if (!sponsorName || !title || !description || !safeUrl) {
+    throw new Error('Sponsor name, title, description, and a valid https:// URL are required.');
+  }
+
+  const adId = makeId('ad');
+  const ts = nowIso();
+  const docBody: SponsorAd = {
+    id: adId,
+    sponsor_name: sponsorName,
+    title,
+    description,
+    cta_label: ctaLabel,
+    cta_url: safeUrl,
+    video_url: rawVideo,
+    placement: payload.placement,
+    category: payload.category,
+    price_badge: clampString(payload.price_badge, 40),
+    active: true,
+    impressions: 0,
+    clicks: 0,
+    estimated_cpm_bdt: Math.max(0, Math.min(100000, Number(payload.estimated_cpm_bdt) || 0)),
+    created_by: actor.id,
+    created_at: ts,
+    updated_at: ts,
+  };
+
+  try {
+    await setDoc(doc(db, 'sponsor_ads', adId), docBody);
+    await writeAuditLog(actor, 'create_sponsor_ad', 'sponsor_ads', adId, title);
+    return docBody;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `sponsor_ads/${adId}`);
+  }
+}
+
+export async function toggleSponsorAdActive(
+  actor: User,
+  adId: string,
+  active: boolean
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'sponsor_ads', adId), {
+      active,
+      updated_at: nowIso(),
+    });
+    await writeAuditLog(actor, active ? 'activate_sponsor_ad' : 'pause_sponsor_ad', 'sponsor_ads', adId);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `sponsor_ads/${adId}`);
+  }
+}
+
+export async function deleteSponsorAd(actor: User, adId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'sponsor_ads', adId));
+    await writeAuditLog(actor, 'delete_sponsor_ad', 'sponsor_ads', adId);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `sponsor_ads/${adId}`);
+  }
+}
+
+export async function recordSponsorImpression(adId: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'sponsor_ads', adId), {
+      impressions: increment(1),
+    });
+  } catch {
+    // Non-blocking telemetry increment
+  }
+}
+
+export async function recordSponsorClick(adId: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'sponsor_ads', adId), {
+      clicks: increment(1),
+    });
+  } catch {
+    // Non-blocking telemetry increment
+  }
+}
+
+export function subscribeToMyProPass(
+  uid: string,
+  onUpdate: (pass: ProPass | null) => void,
+  onErr?: (err: Error) => void
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'pro_passes', uid),
+    (snap) => {
+      if (!snap.exists()) {
+        onUpdate(null);
+        return;
+      }
+      const d = snap.data() as Record<string, unknown>;
+      onUpdate({
+        uid: String(d.uid || uid),
+        plan_tier: (['reward_pass', 'pro_monthly', 'pro_season'].includes(String(d.plan_tier))
+          ? String(d.plan_tier)
+          : 'reward_pass') as ProPass['plan_tier'],
+        source: (['rewarded_ad', 'bkash_order', 'admin_grant'].includes(String(d.source))
+          ? String(d.source)
+          : 'rewarded_ad') as ProPass['source'],
+        expires_at: String(d.expires_at || ''),
+        updated_at: String(d.updated_at || ''),
+      });
+    },
+    (err) => {
+      console.error('Pro pass subscription error:', err);
+      onErr?.(err);
+    }
+  );
+}
+
+export async function activateRewardedProPass(uid: string, hours = 24): Promise<ProPass> {
+  const safeHours = Math.max(1, Math.min(168, Math.round(hours || 24)));
+  const ts = nowIso();
+  const expiresAt = new Date(Date.now() + safeHours * 60 * 60 * 1000).toISOString();
+  const body: ProPass = {
+    uid,
+    plan_tier: 'reward_pass',
+    source: 'rewarded_ad',
+    expires_at: expiresAt,
+    updated_at: ts,
+  };
+  try {
+    await setDoc(doc(db, 'pro_passes', uid), body);
+    return body;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `pro_passes/${uid}`);
+  }
+}
+
+export function subscribeToProOrders(
+  actor: User,
+  onUpdate: (orders: ProOrder[]) => void,
+  onErr?: (err: Error) => void
+): Unsubscribe {
+  const colRef = collection(db, 'pro_orders');
+  const q =
+    actor.role === 'admin'
+      ? query(colRef, orderBy('created_at', 'desc'), limit(80))
+      : query(colRef, where('user_id', '==', actor.id), orderBy('created_at', 'desc'), limit(25));
+
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: ProOrder[] = snap.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          id: d.id,
+          user_id: String(data.user_id || ''),
+          user_name: String(data.user_name || 'Student'),
+          plan_id: data.plan_id === 'season' ? 'season' : 'monthly',
+          amount_bdt: Math.max(0, Math.round(Number(data.amount_bdt || 0))),
+          payment_method: (['bKash', 'Nagad', 'Rocket', 'Bank/Card'].includes(String(data.payment_method))
+            ? String(data.payment_method)
+            : 'bKash') as ProOrder['payment_method'],
+          sender_number: String(data.sender_number || ''),
+          trx_id: String(data.trx_id || ''),
+          status: (['pending', 'approved', 'rejected'].includes(String(data.status))
+            ? String(data.status)
+            : 'pending') as ProOrder['status'],
+          admin_note: String(data.admin_note || ''),
+          reviewed_at: String(data.reviewed_at || ''),
+          created_at: String(data.created_at || ''),
+        };
+      });
+      onUpdate(list);
+    },
+    (err) => {
+      console.error('Pro orders subscription error:', err);
+      onErr?.(err);
+    }
+  );
+}
+
+export async function submitProOrder(
+  user: User,
+  payload: {
+    plan_id: 'monthly' | 'season';
+    amount_bdt: number;
+    payment_method: ProOrder['payment_method'];
+    sender_number: string;
+    trx_id: string;
+  }
+): Promise<ProOrder> {
+  const senderNumber = clampString(payload.sender_number, 24);
+  const trxId = clampString(payload.trx_id, 64);
+  if (senderNumber.length < 6 || trxId.length < 4) {
+    throw new Error('Please enter a valid sender number and Transaction ID (TrxID).');
+  }
+  const orderId = makeId('ord');
+  const order: ProOrder = {
+    id: orderId,
+    user_id: user.id,
+    user_name: clampString(user.full_name || 'HSC Student', 120),
+    plan_id: payload.plan_id,
+    amount_bdt: Math.max(1, Math.min(100000, Math.round(Number(payload.amount_bdt) || 99))),
+    payment_method: payload.payment_method,
+    sender_number: senderNumber,
+    trx_id: trxId,
+    status: 'pending',
+    admin_note: '',
+    reviewed_at: '',
+    created_at: nowIso(),
+  };
+
+  try {
+    await setDoc(doc(db, 'pro_orders', orderId), order);
+    return order;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `pro_orders/${orderId}`);
+  }
+}
+
+export async function reviewProOrder(
+  actor: User,
+  order: ProOrder,
+  decision: 'approved' | 'rejected',
+  adminNote = ''
+): Promise<void> {
+  const ts = nowIso();
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'pro_orders', order.id), {
+      status: decision,
+      admin_note: clampString(adminNote, 240),
+      reviewed_at: ts,
+    });
+    if (decision === 'approved') {
+      const days = order.plan_id === 'season' ? 180 : 30;
+      const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
+      batch.set(doc(db, 'pro_passes', order.user_id), {
+        uid: order.user_id,
+        plan_tier: order.plan_id === 'season' ? 'pro_season' : 'pro_monthly',
+        source: 'bkash_order',
+        expires_at: expiresAt,
+        updated_at: ts,
+      });
+    }
+    await batch.commit();
+    await writeAuditLog(
+      actor,
+      decision === 'approved' ? 'approve_pro_order' : 'reject_pro_order',
+      'pro_orders',
+      order.id,
+      `${order.user_name} · ${order.amount_bdt} BDT`
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `pro_orders/${order.id}`);
   }
 }
 

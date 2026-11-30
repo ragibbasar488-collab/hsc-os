@@ -1,6 +1,7 @@
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Pause, Play, RotateCcw } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { gameAudio } from '../../lib/gameAudio';
+import { tLabel, type AppLanguage } from '../../lib/i18n';
 
 type GameState = 'TITLE_MENU' | 'PLAYING' | 'PAUSED' | 'GAME_OVER';
 type Point = { x: number; y: number };
@@ -8,6 +9,7 @@ type Point = { x: number; y: number };
 interface SnakeGameProps {
   muted: boolean;
   personalBest: number;
+  lang?: AppLanguage;
   onFinishScore: (score: number, metricLabel: string) => void;
 }
 
@@ -26,7 +28,8 @@ function randomFood(occupied: Point[]): Point {
   return free[Math.floor(Math.random() * free.length)];
 }
 
-export function SnakeGame({ muted, personalBest, onFinishScore }: SnakeGameProps) {
+export function SnakeGame({ muted, personalBest, lang = 'en', onFinishScore }: SnakeGameProps) {
+  const t = (en: string, bn: string) => tLabel(lang, en, bn);
   const [gameState, setGameState] = useState<GameState>('TITLE_MENU');
   const [score, setScore] = useState(0);
   const [splashesCollected, setSplashesCollected] = useState(0);
@@ -199,19 +202,19 @@ export function SnakeGame({ muted, personalBest, onFinishScore }: SnakeGameProps
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 px-3.5 py-2.5">
         <div className="flex items-center gap-3 text-xs">
           <div>
-            <span className="text-zinc-500 dark:text-zinc-400">Score </span>
+            <span className="text-zinc-500 dark:text-zinc-400">{t('Score', 'স্কোর')} </span>
             <span className="font-mono font-bold tabular-nums text-zinc-950 dark:text-zinc-50">{score}</span>
           </div>
           <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-700">·</span>
           <div>
-            <span className="text-zinc-500 dark:text-zinc-400">Targets </span>
+            <span className="text-zinc-500 dark:text-zinc-400">{t('Targets', 'টার্গেট')} </span>
             <span className="font-mono font-bold tabular-nums text-violet-600 dark:text-violet-400">
               {splashesCollected}
             </span>
           </div>
           <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-700">·</span>
           <div>
-            <span className="text-zinc-500 dark:text-zinc-400">Best </span>
+            <span className="text-zinc-500 dark:text-zinc-400">{t('Best', 'সেরা')} </span>
             <span className="font-mono font-bold tabular-nums">{Math.max(personalBest, score)}</span>
           </div>
         </div>
@@ -224,7 +227,7 @@ export function SnakeGame({ muted, personalBest, onFinishScore }: SnakeGameProps
               className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 dark:border-zinc-800 px-2.5 py-1.5 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0"
             >
               <Pause className="h-3.5 w-3.5" />
-              Pause
+              {t('Pause', 'বিরতি')}
             </button>
           )}
           {gameState === 'PAUSED' && (
@@ -234,7 +237,7 @@ export function SnakeGame({ muted, personalBest, onFinishScore }: SnakeGameProps
               className="inline-flex items-center gap-1 rounded-xl bg-violet-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-violet-500 whitespace-nowrap shrink-0"
             >
               <Play className="h-3.5 w-3.5" />
-              Resume
+              {t('Resume', 'চালু')}
             </button>
           )}
           <button
@@ -243,7 +246,7 @@ export function SnakeGame({ muted, personalBest, onFinishScore }: SnakeGameProps
             className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 dark:border-zinc-800 px-2.5 py-1.5 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800 whitespace-nowrap shrink-0"
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            Restart
+            {t('Restart', 'পুনরায়')}
           </button>
         </div>
       </div>
@@ -251,14 +254,14 @@ export function SnakeGame({ muted, personalBest, onFinishScore }: SnakeGameProps
       {/* Canvas Arena (supports swipe on mobile & Chrome desktop-site mode) */}
       <div
         onTouchStart={(e) => {
-          const t = e.touches[0];
-          touchStartRef.current = { x: t.clientX, y: t.clientY };
+          const touch = e.touches[0];
+          touchStartRef.current = { x: touch.clientX, y: touch.clientY };
         }}
         onTouchEnd={(e) => {
           if (!touchStartRef.current) return;
-          const t = e.changedTouches[0];
-          const dx = t.clientX - touchStartRef.current.x;
-          const dy = t.clientY - touchStartRef.current.y;
+          const touch = e.changedTouches[0];
+          const dx = touch.clientX - touchStartRef.current.x;
+          const dy = touch.clientY - touchStartRef.current.y;
           touchStartRef.current = null;
           if (Math.abs(dx) < 18 && Math.abs(dy) < 18) return;
           if (Math.abs(dx) > Math.abs(dy)) steer(dx > 0 ? 1 : -1, 0);
@@ -272,15 +275,21 @@ export function SnakeGame({ muted, personalBest, onFinishScore }: SnakeGameProps
           <div className="absolute inset-0 bg-zinc-950/85 backdrop-blur-sm flex flex-col items-center justify-center p-5 text-center text-white space-y-3.5">
             <h3 className="font-display text-xl sm:text-2xl font-bold tracking-tight">
               {gameState === 'TITLE_MENU'
-                ? 'Orbit Snake'
+                ? t('Orbit Snake', 'অরবিট স্নেক')
                 : gameState === 'PAUSED'
-                  ? 'Game Paused'
-                  : 'Round Complete'}
+                  ? t('Game Paused', 'খেলা বিরতিতে')
+                  : t('Round Complete', 'রাউন্ড শেষ')}
             </h3>
             <p className="text-xs text-zinc-300 max-w-xs leading-relaxed">
               {gameState === 'GAME_OVER'
-                ? `Final Score: ${score} points across ${splashesCollected} targets.`
-                : 'Use the Arrow Pad, Joystick, Swipes, or Keyboard arrows to collect orbit targets.'}
+                ? t(
+                    `Final Score: ${score} points across ${splashesCollected} targets.`,
+                    `চূড়ান্ত স্কোর: ${splashesCollected}টি টার্গেটে ${score} পয়েন্ট।`
+                  )
+                : t(
+                    'Use the Arrow Pad, Joystick, Swipes, or Keyboard arrows to collect orbit targets.',
+                    'তীর বোতাম, জয়স্টিক বা সোয়াইপ ব্যবহার করে অরবিট টার্গেট সংগ্রহ করুন।'
+                  )}
             </p>
             <button
               type="button"
@@ -288,7 +297,11 @@ export function SnakeGame({ muted, personalBest, onFinishScore }: SnakeGameProps
               className="inline-flex items-center gap-2 rounded-xl bg-violet-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-violet-500 transition-colors whitespace-nowrap shrink-0"
             >
               <Play className="h-4 w-4" />
-              {gameState === 'PAUSED' ? 'Resume Game' : gameState === 'GAME_OVER' ? 'Play Again' : 'Start Game'}
+              {gameState === 'PAUSED'
+                ? t('Resume Game', 'খেলা চালু করুন')
+                : gameState === 'GAME_OVER'
+                  ? t('Play Again', 'আবার খেলুন')
+                  : t('Start Game', 'খেলা শুরু করুন')}
             </button>
           </div>
         )}

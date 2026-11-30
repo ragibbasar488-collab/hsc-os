@@ -2,6 +2,12 @@ import { CheckCircle2, Flame, Pause, Play, RotateCcw, Sparkles, Timer, XCircle }
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HSC_MCQ_BANK, type HscMcqQuestion } from '../../data/hscFormulas';
 import { gameAudio } from '../../lib/gameAudio';
+import {
+  tLabel,
+  translateMcqQuestion,
+  translateStreamLabel,
+  type AppLanguage,
+} from '../../lib/i18n';
 
 type GameState = 'TITLE_MENU' | 'PLAYING' | 'PAUSED' | 'GAME_OVER';
 type CategoryFilter = 'All' | 'Science' | 'Commerce & Humanities' | 'ICT & English';
@@ -9,6 +15,7 @@ type CategoryFilter = 'All' | 'Science' | 'Commerce & Humanities' | 'ICT & Engli
 interface HscFormulaRushGameProps {
   muted: boolean;
   personalBest: number;
+  lang?: AppLanguage;
   onFinishScore: (score: number, metricLabel: string) => void;
 }
 
@@ -26,8 +33,10 @@ function shuffleQuestions(list: HscMcqQuestion[]): HscMcqQuestion[] {
 export function HscFormulaRushGame({
   muted,
   personalBest,
+  lang = 'en',
   onFinishScore,
 }: HscFormulaRushGameProps) {
+  const t = (en: string, bn: string) => tLabel(lang, en, bn);
   const [gameState, setGameState] = useState<GameState>('TITLE_MENU');
   const [category, setCategory] = useState<CategoryFilter>('All');
   const [deck, setDeck] = useState<HscMcqQuestion[]>(() => shuffleQuestions(HSC_MCQ_BANK));
@@ -116,7 +125,16 @@ export function HscFormulaRushGame({
   }, []);
 
   const currentQuestion = deck[index % deck.length] || HSC_MCQ_BANK[0];
+  const translatedQuestion = translateMcqQuestion(currentQuestion, lang);
+  const translatedStream = translateStreamLabel(currentQuestion.stream, lang);
   const multiplier = Math.min(4, 1 + Math.floor(streak / 3));
+
+  const categoryLabel = (cat: CategoryFilter) => {
+    if (cat === 'All') return t('All', 'সকল');
+    if (cat === 'Science') return t('Science', 'বিজ্ঞান');
+    if (cat === 'Commerce & Humanities') return t('Commerce & Humanities', 'ব্যবসায় ও মানবিক');
+    return t('ICT & English', 'ICT ও ইংরেজি');
+  };
 
   const handleAnswer = (optIdx: number) => {
     if (gameState !== 'PLAYING' || pickedOption !== null) return;
@@ -159,7 +177,7 @@ export function HscFormulaRushGame({
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 px-3.5 py-2.5">
         <div className="flex flex-wrap items-center gap-3 text-xs">
           <div>
-            <span className="text-zinc-500 dark:text-zinc-400">Score </span>
+            <span className="text-zinc-500 dark:text-zinc-400">{t('Score', 'স্কোর')} </span>
             <span className="font-mono font-bold tabular-nums">{score}</span>
           </div>
           <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-700">·</span>
@@ -182,7 +200,7 @@ export function HscFormulaRushGame({
           </div>
           <span aria-hidden="true" className="text-zinc-300 dark:text-zinc-700">·</span>
           <div>
-            <span className="text-zinc-500 dark:text-zinc-400">Best </span>
+            <span className="text-zinc-500 dark:text-zinc-400">{t('Best', 'সেরা')} </span>
             <span className="font-mono font-bold tabular-nums">{Math.max(personalBest, score)}</span>
           </div>
         </div>
@@ -195,7 +213,7 @@ export function HscFormulaRushGame({
               className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 dark:border-zinc-800 px-2.5 py-1.5 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800"
             >
               <Pause className="h-3.5 w-3.5" />
-              Pause
+              {t('Pause', 'বিরতি')}
             </button>
           )}
           {gameState === 'PAUSED' && (
@@ -205,7 +223,7 @@ export function HscFormulaRushGame({
               className="inline-flex items-center gap-1 rounded-xl bg-violet-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-violet-500"
             >
               <Play className="h-3.5 w-3.5" />
-              Resume
+              {t('Resume', 'চালু')}
             </button>
           )}
           <button
@@ -214,7 +232,7 @@ export function HscFormulaRushGame({
             className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 dark:border-zinc-800 px-2.5 py-1.5 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800"
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            Restart
+            {t('Restart', 'পুনরায়')}
           </button>
         </div>
       </div>
@@ -225,19 +243,19 @@ export function HscFormulaRushGame({
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-violet-600 dark:text-violet-400">
               <span>
-                {currentQuestion.subject} · {currentQuestion.stream}
+                {translatedQuestion.subject} · {translatedStream}
               </span>
               <span className="font-mono text-zinc-500">
-                {correctCount}/{answeredCount} correct
+                {correctCount}/{answeredCount} {t('correct', 'সঠিক')}
               </span>
             </div>
 
             <h4 className="font-display text-base sm:text-lg font-bold leading-snug text-zinc-950 dark:text-zinc-50">
-              {currentQuestion.question}
+              {translatedQuestion.question}
             </h4>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {currentQuestion.options.map((opt, optIdx) => {
+              {translatedQuestion.options.map((opt, optIdx) => {
                 const isPicked = pickedOption === optIdx;
                 const isRight = currentQuestion.correctIndex === optIdx;
                 let btnStyle =
@@ -280,7 +298,7 @@ export function HscFormulaRushGame({
 
             {pickedOption !== null && (
               <p className="text-[11px] text-zinc-600 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-900 rounded-xl px-3.5 py-2">
-                {currentQuestion.explanation}
+                {translatedQuestion.explanation}
               </p>
             )}
           </div>
@@ -294,15 +312,21 @@ export function HscFormulaRushGame({
             <div className="space-y-1.5">
               <h3 className="font-display text-xl font-bold tracking-tight">
                 {gameState === 'TITLE_MENU'
-                  ? 'HSC Formula Rush'
+                  ? t('HSC Formula Rush', 'HSC ফর্মুলা রাশ (র‍্যাপিড ফায়ার)')
                   : gameState === 'PAUSED'
-                    ? 'Quiz Paused'
-                    : 'Time Up!'}
+                    ? t('Quiz Paused', 'কুইজ বিরতিতে আছে')
+                    : t('Time Up!', 'সময় শেষ!')}
               </h3>
               <p className="text-xs text-zinc-500 dark:text-zinc-400 max-w-sm leading-relaxed">
                 {gameState === 'GAME_OVER'
-                  ? `Final Score: ${score} pts · ${correctCount}/${answeredCount} accurate · Max Streak ${maxStreak}x`
-                  : 'Answer as many NCTB HSC formulas and concepts as possible in 60 seconds. Build streaks up to 4x multiplier!'}
+                  ? t(
+                      `Final Score: ${score} pts · ${correctCount}/${answeredCount} accurate · Max Streak ${maxStreak}x`,
+                      `চূড়ান্ত স্কোর: ${score} পয়েন্ট · ${correctCount}/${answeredCount} সঠিক · সর্বোচ্চ স্ট্রিক ${maxStreak}x`
+                    )
+                  : t(
+                      'Answer as many NCTB HSC formulas and concepts as possible in 60 seconds. Build streaks up to 4x multiplier!',
+                      '৬০ সেকেন্ডে যত বেশি সম্ভব NCTB HSC সূত্র ও MCQ প্রশ্নের সঠিক উত্তর দিন। টানা সঠিক উত্তরে ৪x পর্যন্ত স্ট্রিক বোনাস পান!'
+                    )}
               </p>
             </div>
 
@@ -320,7 +344,7 @@ export function HscFormulaRushGame({
                           : 'border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300'
                       }`}
                     >
-                      {cat}
+                      {categoryLabel(cat)}
                     </button>
                   )
                 )}
@@ -334,10 +358,10 @@ export function HscFormulaRushGame({
             >
               <Play className="h-4 w-4" />
               {gameState === 'PAUSED'
-                ? 'Resume Rush'
+                ? t('Resume Rush', 'আবার শুরু করুন')
                 : gameState === 'GAME_OVER'
-                  ? 'Play Again'
-                  : 'Start 60s Rush'}
+                  ? t('Play Again', 'আবার খেলুন')
+                  : t('Start 60s Rush', '৬০ সেকেন্ডের র‍্যাপিড কুইজ শুরু করুন')}
             </button>
           </div>
         )}
