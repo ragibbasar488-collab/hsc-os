@@ -209,3 +209,75 @@ export function generateProAiPack(payload: {
   });
 }
 
+export type DecisionTask = 'grade_answer' | 'categorize_question' | 'verify_claim';
+
+export interface DecisionAnswerItem {
+  questionId?: string;
+  type?: 'noul' | 'choice' | 'score' | string;
+  noul?: number;
+  choice?: string;
+  score?: number;
+  legend?: Record<string, string>;
+  probabilities?: Record<string, number>;
+  confidence?: number;
+}
+
+export interface DecisionEvaluationResponse {
+  modelUsed: string;
+  task: DecisionTask;
+  answers: DecisionAnswerItem[];
+}
+
+export function evaluateWithDecisionApi(payload: {
+  task: DecisionTask;
+  text: string;
+  subject?: string;
+  referencePrompt?: string;
+}): Promise<DecisionEvaluationResponse> {
+  return authedJsonFetch<DecisionEvaluationResponse>('/api/ai/decision', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export type DocAnalysisMode = 'summary' | 'extract' | 'qa';
+
+export interface DocumentAnalysisResponse {
+  answer: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  modelUsed: string;
+}
+
+export async function analyzeDocumentWithAi(params: {
+  file: File;
+  mode: DocAnalysisMode;
+  language: 'en' | 'bn';
+  question?: string;
+}): Promise<DocumentAnalysisResponse> {
+  const token = await getFreshIdToken();
+  const formData = new FormData();
+  formData.append('file', params.file);
+  formData.append('mode', params.mode);
+  formData.append('language', params.language);
+  if (params.question?.trim()) {
+    formData.append('question', params.question.trim());
+  }
+
+  const res = await fetch('/api/ai/analyze-doc', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+    body: formData,
+  });
+
+  const data = (await res.json().catch(() => ({}))) as DocumentAnalysisResponse & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || `Document analysis failed (${res.status})`);
+  }
+  return data;
+}
+
+

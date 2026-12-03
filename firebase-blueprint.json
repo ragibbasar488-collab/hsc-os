@@ -279,7 +279,10 @@
       "description": "Student personal best score per mini-game for HSC ULTIMATE OS leaderboards",
       "type": "object",
       "properties": {
-        "game_id": { "type": "string", "enum": ["snake", "2048", "memory", "reaction", "formula_rush"] },
+        "game_id": {
+          "type": "string",
+          "enum": ["snake", "2048", "memory", "reaction", "formula_rush", "stroop", "matrix", "equation_duel"]
+        },
         "user_id": { "type": "string" },
         "player_name": { "type": "string" },
         "player_section": { "type": "string" },
@@ -351,6 +354,12 @@
         "adsense_slot_rail": { "type": "string", "maxLength": 64 },
         "adsense_slot_interstitial": { "type": "string", "maxLength": 64 },
         "interstitial_enabled": { "type": "boolean" },
+        "auto_sync_enabled": { "type": "boolean" },
+        "adsense_auto_ads": { "type": "boolean" },
+        "ad_rotation_seconds": { "type": "number" },
+        "ad_source_mode": { "type": "string", "enum": ["auto", "adsense_first", "sponsors_first"] },
+        "auto_hide_unfilled": { "type": "boolean" },
+        "ad_feed_url": { "type": "string", "maxLength": 512 },
         "bkash_enabled": { "type": "boolean" },
         "nagad_enabled": { "type": "boolean" },
         "rocket_enabled": { "type": "boolean" },
@@ -587,6 +596,54 @@
         "updated_at": { "type": "string" }
       },
       "required": ["uid", "plan_tier", "source", "expires_at", "updated_at"]
+    },
+    "MockTestScore": {
+      "title": "HSC Pro Mock Test Score & Leaderboard Record",
+      "description": "Student personal-best timed mock test performance per subject for Academic Hub leaderboard ranking",
+      "type": "object",
+      "properties": {
+        "subject_id": {
+          "type": "string",
+          "enum": [
+            "all_science",
+            "physics",
+            "chemistry",
+            "higher_math",
+            "biology",
+            "ict",
+            "commerce",
+            "humanities",
+            "english_bangla"
+          ]
+        },
+        "subject_name": { "type": "string", "maxLength": 60 },
+        "user_id": { "type": "string" },
+        "student_name": { "type": "string", "maxLength": 120 },
+        "student_section": { "type": "string", "maxLength": 80 },
+        "student_avatar": { "type": "string", "maxLength": 1024 },
+        "best_score": { "type": "number" },
+        "total_questions": { "type": "number" },
+        "accuracy_pct": { "type": "number" },
+        "time_taken_sec": { "type": "number" },
+        "rating_points": { "type": "number" },
+        "attempts": { "type": "number" },
+        "updated_at": { "type": "string" }
+      },
+      "required": [
+        "subject_id",
+        "subject_name",
+        "user_id",
+        "student_name",
+        "student_section",
+        "student_avatar",
+        "best_score",
+        "total_questions",
+        "accuracy_pct",
+        "time_taken_sec",
+        "rating_points",
+        "attempts",
+        "updated_at"
+      ]
     }
   },
   "firestore": {
@@ -617,6 +674,7 @@
     "/study_streaks/{uid}": { "schema": "StudyStreak", "description": "Daily student study streaks and board exam countdown targets" },
     "/sponsor_ads/{adId}": { "schema": "SponsorAd", "description": "Sponsored study banners, video spotlight breaks, and affiliate book/course offers" },
     "/pro_orders/{orderId}": { "schema": "ProOrder", "description": "Student Pro membership mobile payment orders" },
-    "/pro_passes/{uid}": { "schema": "ProPass", "description": "Active student HSC Pro or Rewarded Ad-Free passes" }
+    "/pro_passes/{uid}": { "schema": "ProPass", "description": "Active student HSC Pro or Rewarded Ad-Free passes" },
+    "/mock_test_scores/{scoreId}": { "schema": "MockTestScore", "description": "Subject-wise HSC Pro Mock Test personal bests and live leaderboard ranks" }
   }
 }

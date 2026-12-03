@@ -23,7 +23,9 @@ import {
   sanitizeFilename,
   validateSafeExternalUrl,
 } from '../lib/api';
+import type { AppLanguage } from '../lib/i18n';
 import {
+  MAX_STUDENT_FILE_BYTES,
   downloadCloudMedia,
   getFileTypeBadge,
   isInlinePreviewableFile,
@@ -56,6 +58,7 @@ interface MessagingViewProps {
   currentUser: User;
   onlineUserIds: string[];
   initialPeerId?: string | null;
+  appLang?: AppLanguage;
   onViewProfile: (userId: string) => void;
 }
 
@@ -63,8 +66,10 @@ export function MessagingView({
   currentUser,
   onlineUserIds,
   initialPeerId = null,
+  appLang = 'en',
   onViewProfile,
 }: MessagingViewProps) {
+  const isBn = appLang === 'bn';
   const [activeRoom, setActiveRoom] = useState<'batch' | 'dm'>(initialPeerId ? 'dm' : 'batch');
   const [activePeerId, setActivePeerId] = useState<string | null>(initialPeerId);
   const [mobileShowThread, setMobileShowThread] = useState(Boolean(initialPeerId));
@@ -274,6 +279,16 @@ export function MessagingView({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    if (file.size > MAX_STUDENT_FILE_BYTES) {
+      const mb = (file.size / (1024 * 1024)).toFixed(1);
+      setFailedFile(null);
+      setError(
+        isBn
+          ? `ফাইলটির আকার ${mb} MB — গ্রুপ ও ব্যক্তিগত চ্যাটে সর্বোচ্চ ১৫ MB (15 MB) পর্যন্ত PDF বা ডকুমেন্ট পাঠানো যাবে।`
+          : `Selected file is ${mb} MB — maximum allowed attachment size in Group & DM chat is 15 MB.`
+      );
+      return;
+    }
     await startStudentFileUpload(file);
   };
 
@@ -791,9 +806,9 @@ export function MessagingView({
             </div>
           )}
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2">
             <label
-              title="Upload photo"
+              title={isBn ? 'ছবি আপলোড করুন' : 'Upload photo'}
               className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:border-violet-500/50 hover:text-violet-600"
             >
               <ImagePlus className="h-4 w-4" />
@@ -807,8 +822,27 @@ export function MessagingView({
             </label>
 
             <label
+              className="inline-flex h-10 shrink-0 cursor-pointer items-center gap-1 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/25 px-2.5 text-rose-700 dark:text-rose-300 hover:border-rose-400 text-[11px] font-semibold"
+              title={isBn ? 'PDF পাঠান (সর্বোচ্চ ১৫ MB)' : 'Attach PDF (Max 15 MB)'}
+            >
+              <FileText className="h-3.5 w-3.5 shrink-0" />
+              <span>PDF</span>
+              <input
+                type="file"
+                accept=".pdf,application/pdf"
+                onChange={handleFileUpload}
+                disabled={uploading}
+                className="sr-only"
+              />
+            </label>
+
+            <label
               className="flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:border-violet-500/50 hover:text-violet-600"
-              title="Attach PDF, Office doc, TXT, or image (max 15 MB)"
+              title={
+                isBn
+                  ? 'PDF, DOC, PPT, XLS বা ছবি সংযুক্ত করুন (সর্বোচ্চ ১৫ MB)'
+                  : 'Attach PDF, Office doc, TXT, or image (max 15 MB)'
+              }
             >
               <Paperclip className="h-4 w-4" />
               <input
@@ -835,23 +869,34 @@ export function MessagingView({
               onChange={(e) => setText(e.target.value)}
               placeholder={
                 activeRoom === 'batch'
-                  ? 'Message the study community...'
+                  ? isBn
+                    ? 'স্টাডি কমিউনিটিতে লিখুন (সর্বোচ্চ ১৫ MB PDF)...'
+                    : 'Message the study community (PDF max 15 MB)...'
                   : activePeer
-                    ? `Message ${activePeer.full_name}...`
-                    : 'Type a message...'
+                    ? isBn
+                      ? `${activePeer.full_name}-কে মেসেজ করুন...`
+                      : `Message ${activePeer.full_name}...`
+                    : isBn
+                      ? 'মেসেজ লিখুন...'
+                      : 'Type a message...'
               }
-              className="flex-1 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-3.5 py-2.5 text-sm focus:border-violet-500 focus:outline-none"
+              className="min-w-0 flex-1 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-3.5 py-2.5 text-sm focus:border-violet-500 focus:outline-none"
             />
 
             <button
               type="submit"
               disabled={sending || uploading || (!text.trim() && !imageUrl && !voiceUrl && !attachment)}
-              aria-label="Send message"
+              aria-label={isBn ? 'মেসেজ পাঠান' : 'Send message'}
               className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-600 text-white hover:bg-violet-500 disabled:opacity-40 transition-colors"
             >
               <Send className="h-4 w-4" />
             </button>
           </div>
+          <p className="text-[10px] text-zinc-400 px-0.5">
+            {isBn
+              ? 'সাপোর্টেড ফাইল: PDF, DOCX, PPTX, XLSX, TXT ও ছবি · প্রতি ফাইলের সর্বোচ্চ সীমা ১৫ MB (15 MB)'
+              : 'Supported attachments: PDF, DOCX, PPTX, XLSX, TXT & images · Strict 15 MB max per file'}
+          </p>
         </form>
       </section>
 

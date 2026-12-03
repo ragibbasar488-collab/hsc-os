@@ -238,7 +238,15 @@ export interface ModerationBundle {
   }>;
 }
 
-export type GameId = 'snake' | '2048' | 'memory' | 'reaction' | 'formula_rush';
+export type GameId =
+  | 'snake'
+  | '2048'
+  | 'memory'
+  | 'reaction'
+  | 'formula_rush'
+  | 'stroop'
+  | 'matrix'
+  | 'equation_duel';
 
 export interface GameScore {
   id: string;
@@ -311,6 +319,7 @@ export interface FlashcardDeck {
 
 export type AdPlacement = 'feed' | 'rail' | 'games' | 'formulas' | 'interstitial';
 export type AdCategory = 'Sponsor' | 'Affiliate' | 'Course' | 'Video Spotlight';
+export type AdSourceMode = 'auto' | 'adsense_first' | 'sponsors_first';
 
 export interface MonetizationSettings {
   ads_enabled: boolean;
@@ -319,6 +328,12 @@ export interface MonetizationSettings {
   adsense_slot_rail: string;
   adsense_slot_interstitial: string;
   interstitial_enabled: boolean;
+  auto_sync_enabled: boolean;
+  adsense_auto_ads: boolean;
+  ad_rotation_seconds: number;
+  ad_source_mode: AdSourceMode;
+  auto_hide_unfilled: boolean;
+  ad_feed_url: string;
   bkash_enabled: boolean;
   nagad_enabled: boolean;
   rocket_enabled: boolean;
@@ -429,3 +444,56 @@ export interface ProPass {
   expires_at: string;
   updated_at: string;
 }
+
+export type MockTestSubjectId =
+  | 'all_science'
+  | 'physics'
+  | 'chemistry'
+  | 'higher_math'
+  | 'biology'
+  | 'ict'
+  | 'commerce'
+  | 'humanities'
+  | 'english_bangla';
+
+export interface MockTestScore {
+  id: string;
+  subject_id: MockTestSubjectId;
+  subject_name: string;
+  user_id: string;
+  student_name: string;
+  student_section: string;
+  student_avatar: string;
+  best_score: number;
+  total_questions: number;
+  accuracy_pct: number;
+  time_taken_sec: number;
+  rating_points: number;
+  attempts: number;
+  updated_at: string;
+}
+
+export interface PdfPackSection {
+  heading: string;
+  keyPoints: string[];
+  formulas?: string[];
+  examTip?: string;
+}
+
+export interface CuratedPdfPack {
+  id: string;
+  title: string;
+  titleBn: string;
+  subject: string;
+  subjectBn?: string;
+  stream: 'Science' | 'Commerce' | 'Humanities' | 'Common';
+  paper: string;
+  paperBn?: string;
+  edition: string;
+  pagesCount: number;
+  highlights: string[];
+  highlightsBn?: string[];
+  sections: PdfPackSection[];
+  sectionsBn?: PdfPackSection[];
+}
+

@@ -9,7 +9,15 @@ import {
   Video,
   X,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ensureAdSenseScript,
+  isRemoteSyncedAd,
+  isValidAdsenseClient,
+  isValidAdsenseSlot,
+  pickSyncedSponsorAd,
+  resolveAdSenseSlotForPlacement,
+} from '../lib/adSync';
 import { tLabel, type AppLanguage } from '../lib/i18n';
 import { recordSponsorClick, recordSponsorImpression } from '../lib/store';
 import type { MonetizationSettings, SponsorAd } from '../types';
@@ -47,23 +55,28 @@ export function SponsorInterstitialModal({
   const [secondsLeft, setSecondsLeft] = useState(BREAK_SECONDS);
   const [claiming, setClaiming] = useState(false);
   const [claimed, setClaimed] = useState(false);
+  const [rotationOffset, setRotationOffset] = useState(0);
+  const [adsenseUnfilled, setAdsenseUnfilled] = useState(false);
   const insRef = useRef<HTMLModElement | null>(null);
   const pushedAdsenseRef = useRef(false);
 
-  const activeAds = ads.filter((a) => a.active);
-  const spotlightAd =
-    preferredAd ||
-    activeAds.find((a) => a.placement === 'interstitial' || a.category === 'Video Spotlight') ||
-    activeAds[0] ||
-    null;
-
   const adsenseClient = settings.adsense_client_id.trim();
-  const interstitialSlot = (
-    settings.adsense_slot_interstitial || settings.adsense_slot_feed
-  ).trim();
-  const hasValidAdsense =
-    /^ca-pub-\d{10,20}$/.test(adsenseClient) && /^\d{6,20}$/.test(interstitialSlot);
+  const interstitialSlot = resolveAdSenseSlotForPlacement(settings, 'interstitial');
+  const hasValidAdsense = isValidAdsenseClient(adsenseClient) && isValidAdsenseSlot(interstitialSlot);
 
+  const pickedSponsor = useMemo(
+    () => preferredAd || pickSyncedSponsorAd(ads, 'interstitial', rotationOffset),
+    [preferredAd, ads, rotationOffset]
+  );
+
+  const preferAdsense =
+    hasValidAdsense &&
+    !adsenseUnfilled &&
+    !preferredAd &&
+    (settings.ad_source_mode === 'adsense_first' ||
+      (settings.ad_source_mode === 'auto' && !pickedSponsor));
+
+  const spotlightAd = preferAdsense ? null : pickedSponsor;
   const blockedForPro = isPro && !allowPreview;
 
   useEffect(() => {
@@ -71,11 +84,14 @@ export function SponsorInterstitialModal({
     setSecondsLeft(BREAK_SECONDS);
     setClaimed(false);
     setClaiming(false);
+    setAdsenseUnfilled(false);
     pushedAdsenseRef.current = false;
+    setRotationOffset((prev) => prev + 1);
+  }, [open, blockedForPro]);
 
-    if (spotlightAd) {
-      void recordSponsorImpression(spotlightAd.id);
-    }
+  useEffect(() => {
+    if (!open || blockedForPro || !spotlightAd || isRemoteSyncedAd(spotlightAd)) return;
+    void recordSponsorImpression(spotlightAd.id);
   }, [open, blockedForPro, spotlightAd?.id]);
 
   useEffect(() => {
@@ -87,29 +103,51 @@ export function SponsorInterstitialModal({
   }, [open, blockedForPro, secondsLeft]);
 
   useEffect(() => {
-    if (!open || blockedForPro || spotlightAd || !hasValidAdsense || pushedAdsenseRef.current) return;
-    const existing = document.querySelector('script[data-hsc-adsense="1"]');
-    if (!existing) {
-      const script = document.createElement('script');
-      script.async = true;
-      script.src = `https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${encodeURIComponent(
-        adsenseClient
-      )}`;
-      script.crossOrigin = 'anonymous';
-      script.setAttribute('data-hsc-adsense', '1');
-      document.head.appendChild(script);
-    }
+    if (!open || blockedForPro || spotlightAd || !hasValidAdsense) return;
+    ensureAdSenseScript(adsenseClient);
     const insEl = insRef.current;
-    if (!insEl || insEl.dataset.adsbygoogleStatus) return;
-    try {
-      const q = (window.adsbygoogle = window.adsbygoogle || []);
-      q.pauseAdRequests = 0;
-      q.push({});
-      pushedAdsenseRef.current = true;
-    } catch {
-      // AdSense blocked or waiting for domain approval
+    if (!insEl) return;
+
+    const checkStatus = () => {
+      const status = insEl.getAttribute('data-ad-status');
+      if (status === 'unfilled' && settings.auto_sync_enabled) {
+        setAdsenseUnfilled(true);
+      }
+    };
+
+    const observer = new MutationObserver(checkStatus);
+    observer.observe(insEl, { attributes: true, attributeFilter: ['data-ad-status'] });
+
+    if (!insEl.dataset.adsbygoogleStatus && !pushedAdsenseRef.current) {
+      try {
+        const q = (window.adsbygoogle = window.adsbygoogle || []);
+        q.pauseAdRequests = 0;
+        q.push({});
+        pushedAdsenseRef.current = true;
+      } catch {
+        if (settings.auto_sync_enabled) setAdsenseUnfilled(true);
+      }
     }
-  }, [open, blockedForPro, spotlightAd, hasValidAdsense, adsenseClient, interstitialSlot]);
+
+    const fallbackTimer = window.setTimeout(() => {
+      if (insEl.getAttribute('data-ad-status') !== 'filled' && settings.auto_sync_enabled) {
+        setAdsenseUnfilled(true);
+      }
+    }, 3200);
+
+    return () => {
+      observer.disconnect();
+      window.clearTimeout(fallbackTimer);
+    };
+  }, [
+    open,
+    blockedForPro,
+    spotlightAd,
+    hasValidAdsense,
+    adsenseClient,
+    interstitialSlot,
+    settings.auto_sync_enabled,
+  ]);
 
   if (!open || blockedForPro) return null;
 
@@ -148,7 +186,9 @@ export function SponsorInterstitialModal({
               )}
               {spotlightAd
                 ? t('Paid Sponsor Spotlight', 'পেইড স্পন্সর স্পটলাইট')
-                : t('AdSense Web Interstitial', 'AdSense ওয়েব ইন্টারস্টিশিয়াল')}
+                : hasValidAdsense && !adsenseUnfilled
+                  ? t('AdSense Web Interstitial', 'AdSense ওয়েব ইন্টারস্টিশিয়াল')
+                  : t('HSC Reward Break', 'HSC রিওয়ার্ড বিরতি')}
             </span>
             <span className="font-mono text-xs font-bold tabular-nums text-zinc-600 dark:text-zinc-300">
               {secondsLeft > 0
@@ -224,7 +264,11 @@ export function SponsorInterstitialModal({
                       href={spotlightAd.video_url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      onClick={() => void recordSponsorClick(spotlightAd.id)}
+                      onClick={() => {
+                        if (!isRemoteSyncedAd(spotlightAd)) {
+                          void recordSponsorClick(spotlightAd.id);
+                        }
+                      }}
                       className="shrink-0 inline-flex items-center gap-1 rounded-lg bg-violet-600 hover:bg-violet-500 px-3 py-1.5 text-xs font-semibold text-white"
                     >
                       {t('Watch Video', 'ভিডিও দেখুন')}
@@ -243,7 +287,11 @@ export function SponsorInterstitialModal({
                   href={spotlightAd.cta_url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  onClick={() => void recordSponsorClick(spotlightAd.id)}
+                  onClick={() => {
+                    if (!isRemoteSyncedAd(spotlightAd)) {
+                      void recordSponsorClick(spotlightAd.id);
+                    }
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 px-4 py-2 text-xs font-semibold hover:opacity-90"
                 >
                   <span>{spotlightAd.cta_label || t('Visit Sponsor', 'স্পন্সর দেখুন')}</span>
@@ -251,7 +299,7 @@ export function SponsorInterstitialModal({
                 </a>
               </div>
             </div>
-          ) : hasValidAdsense ? (
+          ) : hasValidAdsense && !adsenseUnfilled ? (
             <div className="space-y-3">
               <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 p-3 min-h-[220px] flex flex-col justify-between">
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
@@ -266,30 +314,24 @@ export function SponsorInterstitialModal({
                   data-ad-format="auto"
                   data-full-width-responsive="true"
                 />
-                <p className="text-[11px] text-zinc-500">
-                  {t(
-                    'Note: Live AdSense creatives render only after domain approval in Google AdSense.',
-                    'দ্রষ্টব্য: আপনার ডোমেইন Google AdSense-এ অনুমোদিত হলেই এখানে লাইভ বিজ্ঞাপন প্রদর্শিত হবে।'
-                  )}
-                </p>
               </div>
             </div>
           ) : (
             <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 p-5 space-y-2">
               <p className="text-xs font-bold uppercase tracking-wider text-violet-600 dark:text-violet-400 flex items-center gap-1.5">
                 <Sparkles className="h-3.5 w-3.5" />
-                {t('HSC Focus & Sponsor Break', 'HSC ফোকাস ও স্পন্সর বিরতি')}
+                {t('HSC Focus & Reward Break', 'HSC ফোকাস ও রিওয়ার্ড বিরতি')}
               </p>
               <p className="font-display text-base font-bold text-zinc-950 dark:text-zinc-50">
                 {t(
-                  'Configure a Paid Sponsor Video or AdSense Interstitial Slot in Earn Studio.',
-                  'আর্ন স্টুডিও থেকে পেইড স্পন্সর ভিডিও বা AdSense ইন্টারস্টিশিয়াল স্লট যুক্ত করুন।'
+                  'Stay sharp—your HSC Pro study reward unlocks in a few seconds.',
+                  'আর মাত্র কয়েক সেকেন্ড—আপনার HSC প্রো স্টাডি পুরস্কার আনলক হচ্ছে।'
                 )}
               </p>
               <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
                 {t(
-                  'Once this 10-second break completes, your reward unlocks automatically—even while testing.',
-                  'এই ১০ সেকেন্ডের বিরতি শেষ হলেই আপনার পুরস্কার স্বয়ংক্রিয়ভাবে আনলক হবে।'
+                  'Enjoy AI-generated mock tests, downloadable PDF revision packs, and an ad-free workspace.',
+                  'AI মক টেস্ট, ডাউনলোডযোগ্য PDF নোটস এবং বিজ্ঞাপন-মুক্ত স্টাডি স্পেস উপভোগ করুন।'
                 )}
               </p>
             </div>

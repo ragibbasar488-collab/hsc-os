@@ -4,15 +4,19 @@ import {
   Circle,
   Clock3,
   GraduationCap,
+  Headphones,
   Plus,
   RotateCcw,
   Trash2,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { normalizeAcademicGroup } from '../lib/api';
-import type { AppLanguage } from '../lib/i18n';
-import type { User } from '../types';
+import { tLabel, type AppLanguage } from '../lib/i18n';
+import { subscribeToMockTestScores, subscribeToStudyStreaks } from '../lib/store';
+import type { MockTestScore, StudyStreak, User } from '../types';
 import { BoardCountdownStreakWidget } from './BoardCountdownStreakWidget';
+import { HscProMockTest } from './HscProMockTest';
+import { MilestoneBadgesPanel } from './MilestoneBadgesPanel';
 
 type Chapter = { id: string; subject: string; title: string; done: boolean };
 type StudyTask = { id: string; title: string; done: boolean; createdAt: number };
@@ -46,9 +50,13 @@ function makeId(): string {
 export function AcademicHubView({
   currentUser,
   appLang = 'en',
+  isPro = false,
+  onOpenMonetize = () => {},
 }: {
   currentUser: User;
   appLang?: AppLanguage;
+  isPro?: boolean;
+  onOpenMonetize?: () => void;
 }) {
   const normalizedGroup = normalizeAcademicGroup(currentUser.section);
   const track = STREAM_SUBJECTS[normalizedGroup] ? normalizedGroup : 'Science';
@@ -65,6 +73,81 @@ export function AcademicHubView({
   const [focusMinutes, setFocusMinutes] = useState(25);
   const [focusSeconds, setFocusSeconds] = useState(25 * 60);
   const [timerRunning, setTimerRunning] = useState(false);
+  const [soundMode, setSoundMode] = useState<'off' | 'rain' | 'brown'>('off');
+  const soundCtxRef = useRef<AudioContext | null>(null);
+  const [streaks, setStreaks] = useState<StudyStreak[]>([]);
+  const [mockScores, setMockScores] = useState<MockTestScore[]>([]);
+
+  useEffect(() => {
+    if (soundMode === 'off') {
+      if (soundCtxRef.current) {
+        void soundCtxRef.current.close().catch(() => {});
+        soundCtxRef.current = null;
+      }
+      return;
+    }
+
+    const Ctx =
+      typeof window !== 'undefined'
+        ? window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+        : undefined;
+    if (!Ctx) return;
+
+    const ctx = new Ctx();
+    soundCtxRef.current = ctx;
+
+    const bufferSize = ctx.sampleRate * 2;
+    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    let lastOut = 0;
+    for (let i = 0; i < bufferSize; i++) {
+      const white = Math.random() * 2 - 1;
+      if (soundMode === 'brown') {
+        lastOut = (lastOut + 0.02 * white) / 1.02;
+        data[i] = lastOut * 2.4;
+      } else {
+        data[i] = white * 0.45;
+      }
+    }
+
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.loop = true;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = soundMode === 'rain' ? 'bandpass' : 'lowpass';
+    filter.frequency.value = soundMode === 'rain' ? 1100 : 340;
+    filter.Q.value = soundMode === 'rain' ? 0.65 : 0.7;
+
+    const gain = ctx.createGain();
+    gain.gain.value = soundMode === 'rain' ? 0.06 : 0.12;
+
+    source.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    source.start();
+
+    return () => {
+      try {
+        source.stop();
+        source.disconnect();
+      } catch {
+        // ignore
+      }
+      void ctx.close().catch(() => {});
+      if (soundCtxRef.current === ctx) soundCtxRef.current = null;
+    };
+  }, [soundMode]);
+
+  useEffect(() => {
+    const unsubStreaks = subscribeToStudyStreaks(setStreaks, () => {});
+    const unsubMocks = subscribeToMockTestScores(setMockScores, () => {});
+    return () => {
+      unsubStreaks();
+      unsubMocks();
+    };
+  }, []);
 
   useEffect(() => {
     setNewSubject(STREAM_SUBJECTS[track][0]);
@@ -205,7 +288,28 @@ export function AcademicHubView({
         </div>
       </section>
 
-      <BoardCountdownStreakWidget currentUser={currentUser} appLang={appLang} />
+      <BoardCountdownStreakWidget
+        currentUser={currentUser}
+        appLang={appLang}
+        externalStreaks={streaks}
+        mockScores={mockScores}
+      />
+
+      <MilestoneBadgesPanel
+        currentUser={currentUser}
+        streaks={streaks}
+        mockScores={mockScores}
+        appLang={appLang}
+      />
+
+      <HscProMockTest
+        currentUser={currentUser}
+        isPro={isPro}
+        appLang={appLang}
+        onOpenMonetize={onOpenMonetize}
+        streaks={streaks}
+        mockScores={mockScores}
+      />
 
       <section className="grid gap-4 lg:grid-cols-[1.2fr_.8fr]">
         <article className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4 sm:p-5 space-y-4">
@@ -290,10 +394,18 @@ export function AcademicHubView({
         <article className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4 sm:p-5 space-y-4">
           <div>
             <p className="text-xs font-bold uppercase tracking-widest text-cyan-600 dark:text-cyan-400">
-              Focus session
+              {tLabel(appLang, 'Focus session', 'ফোকাস সেশন')}
             </p>
-            <h2 className="mt-1 font-display text-lg font-bold">Pomodoro timer</h2>
-            <p className="mt-1 text-xs text-zinc-500">Stay locked into a single topic until the bell.</p>
+            <h2 className="mt-1 font-display text-lg font-bold">
+              {tLabel(appLang, 'Pomodoro timer', 'পোমোডোরো টাইমার')}
+            </h2>
+            <p className="mt-1 text-xs text-zinc-500">
+              {tLabel(
+                appLang,
+                'Stay locked into a single topic with ambient study audio.',
+                'একটি নির্দিষ্ট টপিকে মনোযোগ ধরে রাখুন।'
+              )}
+            </p>
           </div>
           <div className="rounded-2xl bg-slate-950 p-5 text-center text-white">
             <Clock3 className="mx-auto h-5 w-5 text-cyan-300" />
@@ -306,7 +418,7 @@ export function AcademicHubView({
                 onClick={() => setTimerRunning((running) => !running)}
                 className="rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold hover:bg-violet-500"
               >
-                {timerRunning ? 'Pause' : 'Start focus'}
+                {timerRunning ? tLabel(appLang, 'Pause', 'বিরতি') : tLabel(appLang, 'Start focus', 'শুরু করুন')}
               </button>
               <button
                 type="button"
@@ -314,12 +426,44 @@ export function AcademicHubView({
                 className="rounded-xl border border-white/20 px-3 py-2 text-xs hover:bg-white/10"
               >
                 <RotateCcw className="inline h-3 w-3 mr-1" />
-                Reset
+                {tLabel(appLang, 'Reset', 'রিসেট')}
               </button>
             </div>
           </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300">
+              <Headphones className="h-3.5 w-3.5 text-cyan-500" />
+              {tLabel(appLang, 'Focus Soundscape', 'ফোকাস সাউন্ড')}
+            </span>
+            <div className="inline-flex rounded-lg bg-zinc-100 dark:bg-zinc-900 p-0.5 text-[11px] font-semibold">
+              {(
+                [
+                  { id: 'off', en: 'Off', bn: 'বন্ধ' },
+                  { id: 'rain', en: 'Soft Rain', bn: 'বৃষ্টি' },
+                  { id: 'brown', en: 'Deep Brown', bn: 'ফোকাস' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setSoundMode(opt.id)}
+                  className={`rounded-md px-2 py-0.5 transition-colors ${
+                    soundMode === opt.id
+                      ? 'bg-cyan-600 text-white'
+                      : 'text-zinc-600 dark:text-zinc-400'
+                  }`}
+                >
+                  {tLabel(appLang, opt.en, opt.bn)}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="flex items-center justify-between gap-2">
-            <label className="text-xs text-zinc-500">Session length</label>
+            <label className="text-xs text-zinc-500">
+              {tLabel(appLang, 'Session length', 'সেশনের সময়')}
+            </label>
             <select
               value={focusMinutes}
               onChange={(e) => {
@@ -338,7 +482,11 @@ export function AcademicHubView({
           </div>
           {focusSeconds === 0 && (
             <p className="rounded-lg bg-emerald-500/10 p-2 text-center text-xs text-emerald-600 dark:text-emerald-400">
-              Focus session complete. Take a short 5-minute break.
+              {tLabel(
+                appLang,
+                'Focus session complete. Take a short 5-minute break.',
+                'ফোকাস সেশন সম্পন্ন! ৫ মিনিট বিশ্রাম নিন।'
+              )}
             </p>
           )}
         </article>

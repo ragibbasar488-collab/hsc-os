@@ -1,14 +1,29 @@
-import { Gamepad2, Grid2X2, Layers, Sparkles, Trophy, Volume2, VolumeX, Zap } from 'lucide-react';
+import {
+  Brain,
+  Calculator,
+  Eye,
+  Gamepad2,
+  Grid2X2,
+  Layers,
+  Sparkles,
+  Trophy,
+  Volume2,
+  VolumeX,
+  Zap,
+} from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { formatRelativeTime } from '../lib/api';
 import { tLabel, type AppLanguage } from '../lib/i18n';
 import { submitGameScore, subscribeToGameLeaderboard } from '../lib/store';
 import type { GameId, GameScore, User } from '../types';
 import { Avatar } from './Avatar';
+import { EquationDuelGame } from './games/EquationDuelGame';
 import { HscFormulaRushGame } from './games/HscFormulaRushGame';
 import { MemoryFlipGame } from './games/MemoryFlipGame';
+import { PatternMatrixGame } from './games/PatternMatrixGame';
 import { ReactionDashGame } from './games/ReactionDashGame';
 import { SnakeGame } from './games/SnakeGame';
+import { StroopFocusGame } from './games/StroopFocusGame';
 import { Tile2048Game } from './games/Tile2048Game';
 
 interface GamingZoneViewProps {
@@ -64,6 +79,30 @@ const GAMES: Array<{
     subtitleEn: 'Academic · 60s rapid-fire NCTB formula & MCQ challenge',
     subtitleBn: 'একাডেমিক · ৬০ সেকেন্ডের র‍্যাপিড-ফায়ার NCTB সূত্র ও MCQ চ্যালেঞ্জ',
     icon: Sparkles,
+  },
+  {
+    id: 'stroop',
+    titleEn: 'Stroop Focus',
+    titleBn: 'স্ট্রুপ ফোকাস',
+    subtitleEn: 'Mind · 45s cognitive color-word interference trainer',
+    subtitleBn: 'মাইন্ড · ৪৫ সেকেন্ডের মনোযোগ ও রঙ-শব্দ ফোকাস চ্যালেঞ্জ',
+    icon: Brain,
+  },
+  {
+    id: 'matrix',
+    titleEn: 'Pattern Matrix',
+    titleBn: 'প্যাটার্ন ম্যাট্রিক্স',
+    subtitleEn: 'Mind · Visual spatial working memory recall grid',
+    subtitleBn: 'মাইন্ড · ভিজ্যুয়াল মেমোরি ও প্যাটার্ন রিকল গেম',
+    icon: Eye,
+  },
+  {
+    id: 'equation_duel',
+    titleEn: 'Equation Logic',
+    titleBn: 'সমীকরণ লজিক',
+    subtitleEn: 'Mind · 60s rapid Algebra, Binary & Log mental sprint',
+    subtitleBn: 'মাইন্ড · ৬০ সেকেন্ডের দ্রুত বীজগণিত, বাইনারি ও লগারিদম স্প্রিন্ট',
+    icon: Calculator,
   },
 ];
 
@@ -163,7 +202,7 @@ export function GamingZoneView({
       </div>
 
       {/* Game Selector Tabs */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
         {GAMES.map((g) => {
           const Icon = g.icon;
           const isSelected = g.id === activeGame;
@@ -242,6 +281,30 @@ export function GamingZoneView({
           )}
           {activeGame === 'formula_rush' && (
             <HscFormulaRushGame
+              muted={muted}
+              personalBest={personalBest}
+              lang={lang}
+              onFinishScore={handleFinishScore}
+            />
+          )}
+          {activeGame === 'stroop' && (
+            <StroopFocusGame
+              muted={muted}
+              personalBest={personalBest}
+              lang={lang}
+              onFinishScore={handleFinishScore}
+            />
+          )}
+          {activeGame === 'matrix' && (
+            <PatternMatrixGame
+              muted={muted}
+              personalBest={personalBest}
+              lang={lang}
+              onFinishScore={handleFinishScore}
+            />
+          )}
+          {activeGame === 'equation_duel' && (
+            <EquationDuelGame
               muted={muted}
               personalBest={personalBest}
               lang={lang}

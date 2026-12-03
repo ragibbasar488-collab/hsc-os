@@ -19,6 +19,7 @@ import {
   Pause,
   Play,
   Plus,
+  RefreshCw,
   Search,
   Settings2,
   ShieldCheck,
@@ -31,6 +32,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { fetchRemoteSyncedAds, isRemoteSyncedAd } from '../lib/adSync';
 import { formatRelativeTime } from '../lib/api';
 import { tLabel, type AppLanguage } from '../lib/i18n';
 import {
@@ -44,12 +46,13 @@ import {
   saveMonetizationSettings,
   savePayoutSecrets,
   submitProOrder,
-  subscribeToPayoutSecrets,
   toggleSponsorAdActive,
+  subscribeToPayoutSecrets,
 } from '../lib/store';
 import type {
   AdCategory,
   AdPlacement,
+  AdSourceMode,
   MonetizationSettings,
   PayoutSecrets,
   ProOrder,
@@ -111,6 +114,14 @@ export function MonetizationView({
   const [cfgSlotRail, setCfgSlotRail] = useState(settings.adsense_slot_rail);
   const [cfgSlotInterstitial, setCfgSlotInterstitial] = useState(settings.adsense_slot_interstitial);
   const [cfgInterstitialEnabled, setCfgInterstitialEnabled] = useState(settings.interstitial_enabled);
+  const [cfgAutoSyncEnabled, setCfgAutoSyncEnabled] = useState(settings.auto_sync_enabled);
+  const [cfgAdsenseAutoAds, setCfgAdsenseAutoAds] = useState(settings.adsense_auto_ads);
+  const [cfgRotationSeconds, setCfgRotationSeconds] = useState(String(settings.ad_rotation_seconds));
+  const [cfgSourceMode, setCfgSourceMode] = useState<AdSourceMode>(settings.ad_source_mode);
+  const [cfgAutoHideUnfilled, setCfgAutoHideUnfilled] = useState(settings.auto_hide_unfilled);
+  const [cfgAdFeedUrl, setCfgAdFeedUrl] = useState(settings.ad_feed_url);
+  const [testingFeed, setTestingFeed] = useState(false);
+  const [feedTestResult, setFeedTestResult] = useState<string>('');
   const [cfgHostedBkash, setCfgHostedBkash] = useState(settings.hosted_bkash_url);
   const [cfgHostedNagad, setCfgHostedNagad] = useState(settings.hosted_nagad_url);
   const [cfgMonthlyBdt, setCfgMonthlyBdt] = useState(String(settings.pro_monthly_bdt));
@@ -148,6 +159,12 @@ export function MonetizationView({
     setCfgSlotRail(settings.adsense_slot_rail);
     setCfgSlotInterstitial(settings.adsense_slot_interstitial);
     setCfgInterstitialEnabled(settings.interstitial_enabled);
+    setCfgAutoSyncEnabled(settings.auto_sync_enabled);
+    setCfgAdsenseAutoAds(settings.adsense_auto_ads);
+    setCfgRotationSeconds(String(settings.ad_rotation_seconds));
+    setCfgSourceMode(settings.ad_source_mode);
+    setCfgAutoHideUnfilled(settings.auto_hide_unfilled);
+    setCfgAdFeedUrl(settings.ad_feed_url);
     setCfgHostedBkash(settings.hosted_bkash_url);
     setCfgHostedNagad(settings.hosted_nagad_url);
     setCfgMonthlyBdt(String(settings.pro_monthly_bdt));
@@ -323,6 +340,12 @@ export function MonetizationView({
         adsense_slot_rail: cfgSlotRail,
         adsense_slot_interstitial: cfgSlotInterstitial,
         interstitial_enabled: cfgInterstitialEnabled,
+        auto_sync_enabled: cfgAutoSyncEnabled,
+        adsense_auto_ads: cfgAdsenseAutoAds,
+        ad_rotation_seconds: Math.max(15, Math.min(300, Number(cfgRotationSeconds) || 45)),
+        ad_source_mode: cfgSourceMode,
+        auto_hide_unfilled: cfgAutoHideUnfilled,
+        ad_feed_url: cfgAdFeedUrl.trim(),
         bkash_enabled: settings.bkash_enabled,
         nagad_enabled: settings.nagad_enabled,
         rocket_enabled: settings.rocket_enabled,
@@ -338,8 +361,8 @@ export function MonetizationView({
       setBannerMsg({
         type: 'ok',
         text: t(
-          'AdSense, hosted payment links & pricing saved live (including /ads.txt).',
-          'AdSense, হোস্টেড পেমেন্ট লিংক ও মূল্য সেটিংস সংরক্ষিত হয়েছে (/ads.txt আপডেটসহ)।'
+          'Auto-Sync Ad Engine, AdSense, hosted payment links & pricing saved live!',
+          'অটো-সিঙ্ক বিজ্ঞাপন, AdSense, হোস্টেড লিংক ও মূল্য সেটিংস লাইভ সংরক্ষিত হয়েছে!'
         ),
       });
     } catch (err) {
@@ -349,6 +372,33 @@ export function MonetizationView({
       });
     } finally {
       setSavingSettings(false);
+    }
+  };
+
+  const handleTestRemoteFeed = async () => {
+    const cleanUrl = cfgAdFeedUrl.trim();
+    if (!cleanUrl) {
+      setFeedTestResult(
+        t('Enter an https:// JSON ad feed URL first.', 'আগে একটি https:// JSON অ্যাড ফিড লিংক দিন।')
+      );
+      return;
+    }
+    setTestingFeed(true);
+    setFeedTestResult('');
+    try {
+      const res = await fetchRemoteSyncedAds({ testUrl: cleanUrl, refresh: true });
+      setFeedTestResult(
+        t(
+          `Synced ${res.ads.length} valid ad(s) from ${res.sourceHost}. Click Save to activate for all users.`,
+          `${res.sourceHost} থেকে ${res.ads.length}টি বিজ্ঞাপন পাওয়া গেছে। সবার জন্য চালু করতে সেভ করুন।`
+        )
+      );
+    } catch (err) {
+      setFeedTestResult(
+        err instanceof Error ? err.message : t('Remote feed test failed.', 'রিমোট ফিড পরীক্ষা ব্যর্থ হয়েছে।')
+      );
+    } finally {
+      setTestingFeed(false);
     }
   };
 
@@ -991,16 +1041,29 @@ export function MonetizationView({
                           {t('Watch Spotlight', 'স্পটলাইট দেখুন')}
                         </button>
                       )}
-                      <a
-                        href={ad.cta_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={() => void recordSponsorClick(ad.id)}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors"
-                      >
-                        <span>{ad.cta_label}</span>
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
+                      {!isRemoteSyncedAd(ad) && (
+                        <a
+                          href={ad.cta_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => void recordSponsorClick(ad.id)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors"
+                        >
+                          <span>{ad.cta_label}</span>
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
+                      {isRemoteSyncedAd(ad) && (
+                        <a
+                          href={ad.cta_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors"
+                        >
+                          <span>{ad.cta_label}</span>
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1468,6 +1531,112 @@ export function MonetizationView({
               </div>
             </div>
 
+            {/* Automatic Ad Sync & Auto-Pilot Controls */}
+            <div className="pt-4 border-t border-zinc-200 dark:border-zinc-800 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-bold text-zinc-950 dark:text-zinc-50 flex items-center gap-1.5">
+                  <RefreshCw className="h-3.5 w-3.5 text-emerald-500" />
+                  {t('Automatic Ad Sync & Auto-Controller', 'স্বয়ংক্রিয় বিজ্ঞাপন সিঙ্ক ও অটো-কন্ট্রোল')}
+                </p>
+                <span className="text-[11px] text-zinc-500">
+                  {t(
+                    `${activeAds.length} active ad(s) synced · AdSense Auto Ads ${cfgAdsenseAutoAds ? 'ON' : 'OFF'}`,
+                    `${activeAds.length}টি সক্রিয় বিজ্ঞাপন সিঙ্কড · AdSense অটো অ্যাড ${cfgAdsenseAutoAds ? 'চালু' : 'বন্ধ'}`
+                  )}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-5">
+                <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={cfgAutoSyncEnabled}
+                    onChange={(e) => setCfgAutoSyncEnabled(e.target.checked)}
+                    className="rounded border-zinc-300 text-violet-600 focus:ring-violet-500"
+                  />
+                  {t('Auto-Sync & Rotate Available Ads', 'উপলব্ধ বিজ্ঞাপন অটো-সিঙ্ক ও রোটেট করুন')}
+                </label>
+                <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={cfgAdsenseAutoAds}
+                    onChange={(e) => setCfgAdsenseAutoAds(e.target.checked)}
+                    className="rounded border-zinc-300 text-violet-600 focus:ring-violet-500"
+                  />
+                  {t('Google AdSense Auto Ads', 'Google AdSense অটো অ্যাডস')}
+                </label>
+                <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={cfgAutoHideUnfilled}
+                    onChange={(e) => setCfgAutoHideUnfilled(e.target.checked)}
+                    className="rounded border-zinc-300 text-violet-600 focus:ring-violet-500"
+                  />
+                  {t('Auto-Hide Unfilled Slots', 'ফাঁকা অ্যাড স্লট অটো-লুকান')}
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
+                    {t('Priority Mode', 'প্রায়োরিটি মোড')}
+                  </label>
+                  <select
+                    value={cfgSourceMode}
+                    onChange={(e) => setCfgSourceMode(e.target.value as AdSourceMode)}
+                    className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3 py-2 text-xs"
+                  >
+                    <option value="auto">{t('Auto (Best Available + Fallback)', 'অটো (সেরা উপলব্ধ + ফলব্যাক)')}</option>
+                    <option value="adsense_first">{t('AdSense First (Sponsor Fallback)', 'AdSense আগে (স্পন্সর ফলব্যাক)')}</option>
+                    <option value="sponsors_first">{t('Sponsors First (AdSense Fallback)', 'স্পন্সর আগে (AdSense ফলব্যাক)')}</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
+                    {t('Auto-Rotate Interval (sec)', 'অটো-রোটেশন সময় (সেকেন্ড)')}
+                  </label>
+                  <input
+                    type="number"
+                    min={15}
+                    max={300}
+                    value={cfgRotationSeconds}
+                    onChange={(e) => setCfgRotationSeconds(e.target.value)}
+                    className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3 py-2 text-xs font-mono"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-semibold text-zinc-500 mb-1">
+                    {t('Optional External JSON Ad Feed URL (https://...)', 'ঐচ্ছিক রিমোট JSON অ্যাড ফিড লিংক (https://...)')}
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="url"
+                      value={cfgAdFeedUrl}
+                      onChange={(e) => setCfgAdFeedUrl(e.target.value)}
+                      placeholder="https://example.com/hsc-ads.json (optional)"
+                      className="flex-1 min-w-0 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3 py-2 text-xs font-mono"
+                    />
+                    <button
+                      type="button"
+                      disabled={testingFeed}
+                      onClick={() => void handleTestRemoteFeed()}
+                      className="shrink-0 rounded-xl border border-zinc-300 dark:border-zinc-700 px-3 py-2 text-xs font-semibold hover:bg-zinc-100 dark:hover:bg-zinc-900 disabled:opacity-50"
+                    >
+                      {testingFeed ? '...' : t('Test Sync', 'সিঙ্ক পরীক্ষা')}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {feedTestResult && (
+                <p className="text-[11px] text-sky-700 dark:text-sky-300 font-medium">
+                  {feedTestResult}
+                </p>
+              )}
+            </div>
+
             <div className="flex justify-end">
               <button
                 type="submit"
@@ -1593,6 +1762,7 @@ export function MonetizationView({
             {ads.length > 0 && (
               <div className="pt-3 border-t border-zinc-200 dark:border-zinc-800 space-y-2.5">
                 {ads.map((ad) => {
+                  const isRemote = isRemoteSyncedAd(ad);
                   const adCtr =
                     ad.impressions > 0 ? ((ad.clicks / ad.impressions) * 100).toFixed(1) : '0.0';
                   const adEstBdt = ((ad.impressions / 1000) * (ad.estimated_cpm_bdt || 0)).toFixed(2);
@@ -1610,7 +1780,11 @@ export function MonetizationView({
                                 : 'bg-zinc-200 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400'
                             }`}
                           >
-                            {ad.active ? t('Active', 'সক্রিয়') : t('Paused', 'স্থগিত')}
+                            {isRemote
+                              ? t('Auto Feed', 'অটো ফিড')
+                              : ad.active
+                                ? t('Active', 'সক্রিয়')
+                                : t('Paused', 'স্থগিত')}
                           </span>
                           <span className="text-[11px] font-semibold text-violet-600 dark:text-violet-400">
                             {ad.category} · {ad.placement}
@@ -1620,37 +1794,41 @@ export function MonetizationView({
                           </span>
                         </div>
                         <p className="text-[11px] font-mono text-zinc-500">
-                          {ad.impressions} views · {ad.clicks} clicks · {adCtr}% CTR · Est. ৳{adEstBdt}
+                          {isRemote
+                            ? t('Synced automatically from external JSON ad feed', 'রিমোট JSON অ্যাড ফিড থেকে স্বয়ংক্রিয়ভাবে সিঙ্ক হয়েছে')
+                            : `${ad.impressions} views · ${ad.clicks} clicks · ${adCtr}% CTR · Est. ৳${adEstBdt}`}
                         </p>
                       </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => void toggleSponsorAdActive(currentUser, ad.id, !ad.active)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 dark:border-zinc-800 px-2.5 py-1.5 text-[11px] font-semibold hover:bg-zinc-100 dark:hover:bg-zinc-900"
-                        >
-                          {ad.active ? (
-                            <>
-                              <Pause className="h-3 w-3" />
-                              {t('Pause', 'বিরতি')}
-                            </>
-                          ) : (
-                            <>
-                              <Play className="h-3 w-3" />
-                              {t('Resume', 'চালু')}
-                            </>
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void deleteSponsorAd(currentUser, ad.id)}
-                          aria-label={t('Delete campaign', 'বিজ্ঞাপন মুছুন')}
-                          className="rounded-lg border border-rose-200 dark:border-rose-900/50 p-1.5 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
+                      {!isRemote && (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void toggleSponsorAdActive(currentUser, ad.id, !ad.active)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 dark:border-zinc-800 px-2.5 py-1.5 text-[11px] font-semibold hover:bg-zinc-100 dark:hover:bg-zinc-900"
+                          >
+                            {ad.active ? (
+                              <>
+                                <Pause className="h-3 w-3" />
+                                {t('Pause', 'বিরতি')}
+                              </>
+                            ) : (
+                              <>
+                                <Play className="h-3 w-3" />
+                                {t('Resume', 'চালু')}
+                              </>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void deleteSponsorAd(currentUser, ad.id)}
+                            aria-label={t('Delete campaign', 'বিজ্ঞাপন মুছুন')}
+                            className="rounded-lg border border-rose-200 dark:border-rose-900/50 p-1.5 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      )}
                     </div>
                   );
                 })}

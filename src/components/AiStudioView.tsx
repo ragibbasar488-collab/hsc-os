@@ -5,6 +5,7 @@ import {
   Copy,
   Download,
   Eraser,
+  FileText,
   Headphones,
   ImagePlus,
   Languages,
@@ -13,6 +14,7 @@ import {
   MicOff,
   PenTool,
   Play,
+  Scale,
   Send,
   Sparkles,
   Square,
@@ -23,6 +25,9 @@ import {
   Zap,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { DecisionGraderPanel } from './DecisionGraderPanel';
+import { DocumentAnalyzerPanel } from './DocumentAnalyzerPanel';
+import { LiveTranslatePanel } from './LiveTranslatePanel';
 import {
   containsBanglaScript,
   tLabel,
@@ -51,7 +56,7 @@ interface AiStudioViewProps {
   onChangeLang?: (lang: AppLanguage) => void;
 }
 
-type StudioTab = 'tutor' | 'solver' | 'diagram' | 'soundscape';
+type StudioTab = 'tutor' | 'solver' | 'docs' | 'translate' | 'decide' | 'diagram' | 'soundscape';
 
 const HSC_SUBJECTS = [
   'Physics 1st & 2nd Paper',
@@ -1130,8 +1135,8 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
           </h2>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
             {t(
-              'Live Voice Tutor, Photo STEM & CQ Solver with KaTeX math rendering, Read Aloud TTS, Vector Diagrams & Focus Synth.',
-              'লাইভ ভয়েস টিউটর, ছবি ও সৃজনশীল (CQ) সমাধান, KaTeX গণিত ফরম্যাটিং, অডিও উচ্চারণ, ভেক্টর ডায়াগ্রাম ও ফোকাস সাউন্ড।'
+              'Live Voice Tutor, Speech Translator, Doc Analyzer (PDF/DOCX/XLSX/PPTX), Calibrated Scorer, STEM Solver & Focus Synth.',
+              'লাইভ ভয়েস টিউটর, লাইভ অনুবাদক, ডকুমেন্ট বিশ্লেষক (PDF/DOCX/XLSX/PPTX), রুব্রিক মূল্যায়ন, STEM সলভার ও ফোকাস সাউন্ড।'
             )}
           </p>
         </div>
@@ -1181,6 +1186,21 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
           },
           { id: 'tutor' as StudioTab, label: t('Live Voice Tutor', 'লাইভ ভয়েস টিউটর'), icon: Mic },
           {
+            id: 'translate' as StudioTab,
+            label: t('Live Translate', 'লাইভ অনুবাদ'),
+            icon: Languages,
+          },
+          {
+            id: 'docs' as StudioTab,
+            label: t('Analyze Docs', 'ডকুমেন্ট বিশ্লেষণ'),
+            icon: FileText,
+          },
+          {
+            id: 'decide' as StudioTab,
+            label: t('Sort & Score', 'নম্বর ও যাচাই'),
+            icon: Scale,
+          },
+          {
             id: 'diagram' as StudioTab,
             label: t('Diagram & Whiteboard', 'ডায়াগ্রাম ও হোয়াইটবোর্ড'),
             icon: PenTool,
@@ -1210,6 +1230,10 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
           );
         })}
       </div>
+
+      {activeTab === 'translate' && <LiveTranslatePanel lang={lang} />}
+      {activeTab === 'docs' && <DocumentAnalyzerPanel lang={lang} />}
+      {activeTab === 'decide' && <DecisionGraderPanel lang={lang} />}
 
       {/* TAB 1: LIVE VOICE TUTOR */}
       {activeTab === 'tutor' && (

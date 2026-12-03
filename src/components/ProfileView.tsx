@@ -1,4 +1,16 @@
-import { Bookmark, Download, Edit3, ExternalLink, MessageSquare, Trash2, Upload, X } from 'lucide-react';
+import {
+  Bookmark,
+  Download,
+  Edit3,
+  ExternalLink,
+  Fingerprint,
+  Lock,
+  MessageSquare,
+  ShieldCheck,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BATCH_SECTIONS,
@@ -8,6 +20,7 @@ import {
   normalizeAcademicGroup,
   validateSafeExternalUrl,
 } from '../lib/api';
+import type { AppLanguage } from '../lib/i18n';
 import {
   downloadCloudMedia,
   getFileTypeBadge,
@@ -21,6 +34,15 @@ import {
   saveProfileData,
   subscribeToFeedPosts,
 } from '../lib/store';
+import {
+  checkPlatformBiometricAvailable,
+  getBiometricCredential,
+  isWebAuthnSupported,
+  registerBiometricCredential,
+  removeBiometricCredential,
+  verifyBiometricCredential,
+  type StoredBiometricCredential,
+} from '../lib/webauthn';
 import type { BookmarkItem, Post, User } from '../types';
 import { Avatar } from './Avatar';
 import { PostCard } from './PostCard';
@@ -31,9 +53,12 @@ interface ProfileViewProps {
   onlineUserIds: string[];
   bookmarks: BookmarkItem[];
   bookmarkedPostIds: Set<string>;
+  appLang?: AppLanguage;
   onProfileUpdated: (user: User) => void;
   onViewProfile: (userId: string) => void;
   onMessageUser: (userId: string) => void;
+  onBiometricChanged?: () => void;
+  onLockNow?: () => void;
 }
 
 type ProfileFeedTab = 'posts' | 'bookmarks';
@@ -45,9 +70,12 @@ export function ProfileView({
   onlineUserIds,
   bookmarks,
   bookmarkedPostIds,
+  appLang = 'en',
   onProfileUpdated,
   onViewProfile,
   onMessageUser,
+  onBiometricChanged,
+  onLockNow,
 }: ProfileViewProps) {
   const [student, setStudent] = useState<User | null>(null);
   const [posts, setPosts] = useState<Post[]>([]);
@@ -58,6 +86,75 @@ export function ProfileView({
   const [bookmarkFilter, setBookmarkFilter] = useState<BookmarkFilter>('all');
   const [savedPostsMap, setSavedPostsMap] = useState<Record<string, Post | null>>({});
   const [loadingSavedPosts, setLoadingSavedPosts] = useState(false);
+
+  const bn = appLang === 'bn';
+  const [bioCredential, setBioCredential] = useState<StoredBiometricCredential | null>(() =>
+    getBiometricCredential(currentUser.id)
+  );
+  const [bioSupported, setBioSupported] = useState<boolean>(() => isWebAuthnSupported());
+  const [bioBusy, setBioBusy] = useState(false);
+  const [bioMessage, setBioMessage] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    setBioCredential(getBiometricCredential(currentUser.id));
+    let active = true;
+    void checkPlatformBiometricAvailable().then((avail) => {
+      if (active) setBioSupported(isWebAuthnSupported() && avail);
+    });
+    return () => {
+      active = false;
+    };
+  }, [currentUser.id]);
+
+  const handleEnrollBiometric = async () => {
+    setBioBusy(true);
+    setBioMessage(null);
+    try {
+      const cred = await registerBiometricCredential(
+        currentUser.id,
+        currentUser.full_name,
+        currentUser.email,
+        appLang
+      );
+      setBioCredential(cred);
+      onBiometricChanged?.();
+      setBioMessage({
+        kind: 'ok',
+        text: bn
+          ? 'ফিঙ্গারপ্রিন্ট / বায়োমেট্রিক লক সক্রিয় হয়েছে। প্রোফাইল ও মেসেজ সুরক্ষিত থাকবে।'
+          : 'Biometric secondary lock enabled for your Profile and Messages.',
+      });
+    } catch (err) {
+      setBioMessage({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Could not enable biometric lock.',
+      });
+    } finally {
+      setBioBusy(false);
+    }
+  };
+
+  const handleDisableBiometric = async () => {
+    setBioBusy(true);
+    setBioMessage(null);
+    try {
+      await verifyBiometricCredential(currentUser.id, appLang);
+      removeBiometricCredential(currentUser.id);
+      setBioCredential(null);
+      onBiometricChanged?.();
+      setBioMessage({
+        kind: 'ok',
+        text: bn ? 'বায়োমেট্রিক লক বন্ধ করা হয়েছে।' : 'Biometric lock disabled.',
+      });
+    } catch (err) {
+      setBioMessage({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Biometric verification required to disable lock.',
+      });
+    } finally {
+      setBioBusy(false);
+    }
+  };
   const [bookmarkError, setBookmarkError] = useState('');
   const [removingBookmarkId, setRemovingBookmarkId] = useState<string | null>(null);
   const [downloadingBookmarkId, setDownloadingBookmarkId] = useState<string | null>(null);
@@ -344,6 +441,94 @@ export function ProfileView({
           <span aria-hidden="true">·</span>
           <span>{isOnline ? 'Active now' : 'Offline'}</span>
         </div>
+
+        {isOwn && (
+          <div className="mt-5 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/45 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-violet-600/15 text-violet-600 dark:text-violet-400">
+                  <Fingerprint className="h-4.5 w-4.5" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-zinc-950 dark:text-zinc-50">
+                    {bn
+                      ? 'দ্বিতীয় স্তরের বায়োমেট্রিক সুরক্ষা (WebAuthn)'
+                      : 'Secondary Biometric Lock (WebAuthn / Fingerprint)'}
+                  </p>
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                    {bioCredential
+                      ? bn
+                        ? 'সক্রিয় — আপনার প্রোফাইল ও মেসেজ খুলতে ফিঙ্গারপ্রিন্ট / পাসকি যাচাই প্রয়োজন হবে।'
+                        : 'Active — Fingerprint / Face ID verification is required to open Profile & Messages.'
+                      : bioSupported
+                        ? bn
+                          ? 'প্রোফাইল এবং ব্যক্তিগত মেসেজের জন্য ঐচ্ছিক ডিভাইস ফিঙ্গারপ্রিন্ট লক চালু করুন।'
+                          : 'Optional extra protection for your HSC profile and private messages using device biometrics.'
+                        : bn
+                          ? 'প্ল্যাটফর্ম ফিঙ্গারপ্রিন্ট বা পাসকি উপলব্ধ ব্রাউজার/ডিভাইসে ব্যবহারযোগ্য।'
+                          : 'Works on devices & browsers with built-in Touch ID, Face ID, Windows Hello, or Android Fingerprint.'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {bioCredential ? (
+                  <>
+                    {onLockNow && (
+                      <button
+                        type="button"
+                        onClick={onLockNow}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 px-3 py-1.5 text-xs font-semibold text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                      >
+                        <Lock className="h-3.5 w-3.5" />
+                        <span>{bn ? 'এখনই লক করুন' : 'Lock Now'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={bioBusy}
+                      onClick={() => void handleDisableBiometric()}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs font-semibold text-rose-600 dark:text-rose-300 hover:bg-rose-500/20 disabled:opacity-60"
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      <span>{bioBusy ? '...' : bn ? 'লক বন্ধ করুন' : 'Disable Lock'}</span>
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={bioBusy}
+                    onClick={() => void handleEnrollBiometric()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-60 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors"
+                  >
+                    <Fingerprint className="h-3.5 w-3.5" />
+                    <span>
+                      {bioBusy
+                        ? bn
+                          ? 'সেটআপ হচ্ছে...'
+                          : 'Enrolling...'
+                        : bn
+                          ? 'ফিঙ্গারপ্রিন্ট লক চালু করুন'
+                          : 'Enable Fingerprint Lock'}
+                    </span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {bioMessage && (
+              <p
+                className={`text-xs font-medium ${
+                  bioMessage.kind === 'ok'
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-rose-600 dark:text-rose-400'
+                }`}
+              >
+                {bioMessage.text}
+              </p>
+            )}
+          </div>
+        )}
       </div>
 
       <div>

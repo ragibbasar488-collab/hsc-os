@@ -433,7 +433,7 @@ service cloud.firestore {
           'game_id', 'user_id', 'player_name', 'player_section',
           'player_avatar', 'score', 'metric_label', 'updated_at'
         ]) &&
-        data.game_id in ['snake', '2048', 'memory', 'reaction', 'formula_rush'] &&
+        data.game_id in ['snake', '2048', 'memory', 'reaction', 'formula_rush', 'stroop', 'matrix', 'equation_duel'] &&
         data.user_id == request.auth.uid &&
         scoreId == data.game_id + '__' + request.auth.uid &&
         data.player_name is string && data.player_name.size() >= 1 && data.player_name.size() <= 120 &&
@@ -517,6 +517,8 @@ service cloud.firestore {
         data.keys().hasOnly([
           'ads_enabled', 'adsense_client_id', 'adsense_slot_feed', 'adsense_slot_rail',
           'adsense_slot_interstitial', 'interstitial_enabled',
+          'auto_sync_enabled', 'adsense_auto_ads', 'ad_rotation_seconds',
+          'ad_source_mode', 'auto_hide_unfilled', 'ad_feed_url',
           'bkash_enabled', 'nagad_enabled', 'rocket_enabled',
           'bkash_masked', 'nagad_masked', 'rocket_masked',
           'hosted_bkash_url', 'hosted_nagad_url',
@@ -528,6 +530,12 @@ service cloud.firestore {
         data.adsense_slot_rail is string && data.adsense_slot_rail.size() <= 64 &&
         data.adsense_slot_interstitial is string && data.adsense_slot_interstitial.size() <= 64 &&
         data.interstitial_enabled is bool &&
+        (!('auto_sync_enabled' in data.keys()) || data.auto_sync_enabled is bool) &&
+        (!('adsense_auto_ads' in data.keys()) || data.adsense_auto_ads is bool) &&
+        (!('ad_rotation_seconds' in data.keys()) || (data.ad_rotation_seconds is int && data.ad_rotation_seconds >= 15 && data.ad_rotation_seconds <= 300)) &&
+        (!('ad_source_mode' in data.keys()) || data.ad_source_mode in ['auto', 'adsense_first', 'sponsors_first']) &&
+        (!('auto_hide_unfilled' in data.keys()) || data.auto_hide_unfilled is bool) &&
+        (!('ad_feed_url' in data.keys()) || (data.ad_feed_url is string && data.ad_feed_url.size() <= 512 && (data.ad_feed_url == '' || data.ad_feed_url.matches('^https://.*')))) &&
         data.bkash_enabled is bool &&
         data.nagad_enabled is bool &&
         data.rocket_enabled is bool &&
@@ -693,6 +701,36 @@ service cloud.firestore {
         data.plan_tier in ['reward_pass', 'pro_monthly', 'pro_season'] &&
         data.source in ['rewarded_ad', 'bkash_order', 'admin_grant'] &&
         data.expires_at is string && data.expires_at.size() >= 10 && data.expires_at.size() <= 64 &&
+        data.updated_at is string && data.updated_at.size() >= 10 && data.updated_at.size() <= 64;
+    }
+
+    function isValidMockTestScore(scoreId, data) {
+      return data.keys().hasAll([
+          'subject_id', 'subject_name', 'user_id', 'student_name', 'student_section',
+          'student_avatar', 'best_score', 'total_questions', 'accuracy_pct',
+          'time_taken_sec', 'rating_points', 'attempts', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'subject_id', 'subject_name', 'user_id', 'student_name', 'student_section',
+          'student_avatar', 'best_score', 'total_questions', 'accuracy_pct',
+          'time_taken_sec', 'rating_points', 'attempts', 'updated_at'
+        ]) &&
+        data.subject_id in [
+          'all_science', 'physics', 'chemistry', 'higher_math', 'biology',
+          'ict', 'commerce', 'humanities', 'english_bangla'
+        ] &&
+        data.subject_name is string && data.subject_name.size() >= 1 && data.subject_name.size() <= 60 &&
+        data.user_id == request.auth.uid &&
+        scoreId == data.subject_id + '__' + request.auth.uid &&
+        data.student_name is string && data.student_name.size() >= 1 && data.student_name.size() <= 120 &&
+        data.student_section is string && data.student_section.size() <= 80 &&
+        data.student_avatar is string && data.student_avatar.size() <= 1024 &&
+        data.best_score is int && data.best_score >= 0 && data.best_score <= 50 &&
+        data.total_questions is int && data.total_questions >= 1 && data.total_questions <= 50 &&
+        data.accuracy_pct is int && data.accuracy_pct >= 0 && data.accuracy_pct <= 100 &&
+        data.time_taken_sec is int && data.time_taken_sec >= 0 && data.time_taken_sec <= 7200 &&
+        data.rating_points is int && data.rating_points >= 0 && data.rating_points <= 10000 &&
+        data.attempts is int && data.attempts >= 1 && data.attempts <= 10000 &&
         data.updated_at is string && data.updated_at.size() >= 10 && data.updated_at.size() <= 64;
     }
 
@@ -1142,6 +1180,18 @@ service cloud.firestore {
         )
       );
       allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    match /mock_test_scores/{scoreId} {
+      allow get: if isApprovedMember() && isValidId(scoreId);
+      allow list: if isApprovedMember();
+      allow create: if isApprovedMember() && isValidId(scoreId) && isValidMockTestScore(scoreId, incoming());
+      allow update: if isApprovedMember() && isValidId(scoreId) && isValidMockTestScore(scoreId, incoming()) &&
+        existing().user_id == request.auth.uid &&
+        incoming().subject_id == existing().subject_id &&
+        incoming().user_id == existing().user_id &&
+        incoming().attempts >= existing().attempts;
+      allow delete: if isApprovedMember() && isValidId(scoreId) && (existing().user_id == request.auth.uid || isAdmin());
     }
   }
 }

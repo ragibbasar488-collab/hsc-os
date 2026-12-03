@@ -42,6 +42,8 @@ import type {
   GameScore,
   GroupEnrollmentRow,
   InviteCode,
+  MockTestScore,
+  MockTestSubjectId,
   ModerationBundle,
   MonetizationSettings,
   Notice,
@@ -2232,6 +2234,12 @@ export const DEFAULT_MONETIZATION_SETTINGS: MonetizationSettings = {
   adsense_slot_rail: '',
   adsense_slot_interstitial: '',
   interstitial_enabled: true,
+  auto_sync_enabled: true,
+  adsense_auto_ads: true,
+  ad_rotation_seconds: 45,
+  ad_source_mode: 'auto',
+  auto_hide_unfilled: false,
+  ad_feed_url: '',
   bkash_enabled: true,
   nagad_enabled: true,
   rocket_enabled: false,
@@ -2265,6 +2273,16 @@ export function subscribeToMonetizationSettings(
         return;
       }
       const d = snap.data() as Record<string, unknown>;
+      const rawSourceMode = String(d.ad_source_mode || 'auto');
+      const adSourceMode: MonetizationSettings['ad_source_mode'] =
+        rawSourceMode === 'adsense_first' || rawSourceMode === 'sponsors_first'
+          ? rawSourceMode
+          : 'auto';
+      const rawRotation = Math.round(Number(d.ad_rotation_seconds || 45));
+      const rotationSec = Number.isFinite(rawRotation)
+        ? Math.max(15, Math.min(300, rawRotation))
+        : 45;
+
       onUpdate({
         ads_enabled: d.ads_enabled !== false,
         adsense_client_id: String(d.adsense_client_id || 'ca-pub-2880234657225511'),
@@ -2272,6 +2290,12 @@ export function subscribeToMonetizationSettings(
         adsense_slot_rail: String(d.adsense_slot_rail || ''),
         adsense_slot_interstitial: String(d.adsense_slot_interstitial || ''),
         interstitial_enabled: d.interstitial_enabled !== false,
+        auto_sync_enabled: d.auto_sync_enabled !== false,
+        adsense_auto_ads: d.adsense_auto_ads !== false,
+        ad_rotation_seconds: rotationSec,
+        ad_source_mode: adSourceMode,
+        auto_hide_unfilled: Boolean(d.auto_hide_unfilled),
+        ad_feed_url: String(d.ad_feed_url || ''),
         bkash_enabled: d.bkash_enabled !== false,
         nagad_enabled: d.nagad_enabled !== false,
         rocket_enabled: Boolean(d.rocket_enabled),
@@ -2293,11 +2317,11 @@ export function subscribeToMonetizationSettings(
   );
 }
 
-function normalizeHttpsUrl(raw: string): string {
+function normalizeHttpsUrl(raw: string, label = 'URL'): string {
   const trimmed = clampString(raw, 512);
   if (!trimmed) return '';
   if (!trimmed.startsWith('https://')) {
-    throw new Error('Hosted payment links must begin with https://');
+    throw new Error(`${label} must begin with https://`);
   }
   return trimmed;
 }
@@ -2306,8 +2330,9 @@ export async function saveMonetizationSettings(
   actor: User,
   payload: Omit<MonetizationSettings, 'updated_at'>
 ): Promise<void> {
-  const hostedBkash = normalizeHttpsUrl(payload.hosted_bkash_url || '');
-  const hostedNagad = normalizeHttpsUrl(payload.hosted_nagad_url || '');
+  const hostedBkash = normalizeHttpsUrl(payload.hosted_bkash_url || '', 'Hosted bKash link');
+  const hostedNagad = normalizeHttpsUrl(payload.hosted_nagad_url || '', 'Hosted Nagad link');
+  const adFeedUrl = normalizeHttpsUrl(payload.ad_feed_url || '', 'Remote Ad Feed URL');
   const clean: MonetizationSettings = {
     ads_enabled: Boolean(payload.ads_enabled),
     adsense_client_id: clampString(payload.adsense_client_id, 64),
@@ -2315,6 +2340,18 @@ export async function saveMonetizationSettings(
     adsense_slot_rail: clampString(payload.adsense_slot_rail, 64),
     adsense_slot_interstitial: clampString(payload.adsense_slot_interstitial, 64),
     interstitial_enabled: Boolean(payload.interstitial_enabled),
+    auto_sync_enabled: payload.auto_sync_enabled !== false,
+    adsense_auto_ads: payload.adsense_auto_ads !== false,
+    ad_rotation_seconds: Math.max(
+      15,
+      Math.min(300, Math.round(Number(payload.ad_rotation_seconds) || 45))
+    ),
+    ad_source_mode:
+      payload.ad_source_mode === 'adsense_first' || payload.ad_source_mode === 'sponsors_first'
+        ? payload.ad_source_mode
+        : 'auto',
+    auto_hide_unfilled: Boolean(payload.auto_hide_unfilled),
+    ad_feed_url: adFeedUrl,
     bkash_enabled: Boolean(payload.bkash_enabled),
     nagad_enabled: Boolean(payload.nagad_enabled),
     rocket_enabled: Boolean(payload.rocket_enabled),
@@ -2344,6 +2381,7 @@ export async function saveMonetizationSettings(
           hostedBkashUrl: hostedBkash,
           hostedNagadUrl: hostedNagad,
           adsenseClientId: clean.adsense_client_id,
+          adFeedUrl,
         }),
       }).catch(() => {});
     }
@@ -3096,4 +3134,100 @@ export async function reviewProOrder(
     handleFirestoreError(err, OperationType.UPDATE, `pro_orders/${order.id}`);
   }
 }
+
+// =============================================================================
+// Academic Hub: HSC Pro Mock Test Scores & Live Subject Leaderboard
+// =============================================================================
+
+export function subscribeToMockTestScores(
+  onUpdate: (scores: MockTestScore[]) => void,
+  onErr?: (err: Error) => void
+): Unsubscribe {
+  const q = query(collection(db, 'mock_test_scores'), orderBy('rating_points', 'desc'), limit(250));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: MockTestScore[] = snap.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        return {
+          id: d.id,
+          subject_id: String(data.subject_id || 'physics') as MockTestSubjectId,
+          subject_name: String(data.subject_name || 'Physics'),
+          user_id: String(data.user_id || ''),
+          student_name: String(data.student_name || 'HSC Student'),
+          student_section: normalizeAcademicGroup(String(data.student_section || 'Science')),
+          student_avatar: String(data.student_avatar || ''),
+          best_score: Math.max(0, Math.round(Number(data.best_score || 0))),
+          total_questions: Math.max(1, Math.round(Number(data.total_questions || 1))),
+          accuracy_pct: Math.max(0, Math.min(100, Math.round(Number(data.accuracy_pct || 0)))),
+          time_taken_sec: Math.max(0, Math.round(Number(data.time_taken_sec || 0))),
+          rating_points: Math.max(0, Math.round(Number(data.rating_points || 0))),
+          attempts: Math.max(1, Math.round(Number(data.attempts || 1))),
+          updated_at: String(data.updated_at || ''),
+        };
+      });
+      onUpdate(list);
+    },
+    (err) => {
+      console.error('Mock test leaderboard subscription error:', err);
+      onErr?.(err);
+    }
+  );
+}
+
+export async function submitMockTestScore(
+  user: User,
+  payload: {
+    subject_id: MockTestSubjectId;
+    subject_name: string;
+    score: number;
+    total_questions: number;
+    accuracy_pct: number;
+    time_taken_sec: number;
+    rating_points: number;
+  }
+): Promise<{ record: MockTestScore; isNewPersonalBest: boolean }> {
+  const scoreId = `${payload.subject_id}__${user.id}`;
+  const ref = doc(db, 'mock_test_scores', scoreId);
+  const ts = nowIso();
+
+  try {
+    const existingSnap = await getDoc(ref);
+    const prev = existingSnap.exists() ? (existingSnap.data() as Partial<MockTestScore>) : null;
+    const prevRating = Number(prev?.rating_points || 0);
+    const isNewPersonalBest = !prev || payload.rating_points >= prevRating;
+
+    const record: MockTestScore = {
+      id: scoreId,
+      subject_id: payload.subject_id,
+      subject_name: clampString(payload.subject_name, 60) || 'HSC Mock Test',
+      user_id: user.id,
+      student_name: clampString(user.full_name || 'HSC Student', 120),
+      student_section: clampString(normalizeAcademicGroup(user.section) || 'Science', 80),
+      student_avatar: clampString(user.avatar_url || '', 1024),
+      best_score: isNewPersonalBest
+        ? Math.max(0, Math.min(50, Math.round(payload.score)))
+        : Math.max(0, Math.min(50, Math.round(Number(prev?.best_score || payload.score)))),
+      total_questions: isNewPersonalBest
+        ? Math.max(1, Math.min(50, Math.round(payload.total_questions)))
+        : Math.max(1, Math.min(50, Math.round(Number(prev?.total_questions || payload.total_questions)))),
+      accuracy_pct: isNewPersonalBest
+        ? Math.max(0, Math.min(100, Math.round(payload.accuracy_pct)))
+        : Math.max(0, Math.min(100, Math.round(Number(prev?.accuracy_pct || payload.accuracy_pct)))),
+      time_taken_sec: isNewPersonalBest
+        ? Math.max(0, Math.min(7200, Math.round(payload.time_taken_sec)))
+        : Math.max(0, Math.min(7200, Math.round(Number(prev?.time_taken_sec || payload.time_taken_sec)))),
+      rating_points: Math.max(0, Math.min(10000, Math.round(Math.max(prevRating, payload.rating_points)))),
+      attempts: Math.min(10000, Math.max(1, Number(prev?.attempts || 0) + 1)),
+      updated_at: ts,
+    };
+
+    const { id: _ignoredId, ...firestoreBody } = record;
+    await setDoc(ref, firestoreBody);
+    return { record, isNewPersonalBest };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `mock_test_scores/${scoreId}`);
+  }
+}
+
 

@@ -1,8 +1,16 @@
 import 'dotenv/config';
-import { GoogleGenAI, Modality, ThinkingLevel, Type, type LiveServerMessage } from '@google/genai';
+import {
+  GoogleGenAI,
+  Modality,
+  ThinkingLevel,
+  Type,
+  type Decisions,
+  type LiveServerMessage,
+} from '@google/genai';
 import express, { type Request } from 'express';
 import fs from 'fs';
 import http from 'http';
+import multer from 'multer';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -883,6 +891,7 @@ async function startServer(): Promise<void> {
     const hostedBkashUrl = cleanPushText(req.body?.hostedBkashUrl, '', 512);
     const hostedNagadUrl = cleanPushText(req.body?.hostedNagadUrl, '', 512);
     const adsenseClientId = cleanPushText(req.body?.adsenseClientId, '', 64);
+    const adFeedUrl = cleanPushText(req.body?.adFeedUrl, '', 512);
 
     if (bkashRaw && !/^[0-9+\-\s]{6,20}$/.test(bkashRaw)) {
       res.status(400).json({ error: 'Invalid bKash number format.' });
@@ -900,6 +909,10 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: 'Hosted Nagad link must start with https://.' });
       return;
     }
+    if (adFeedUrl && !isSafePublicHttpsFeedUrl(adFeedUrl)) {
+      res.status(400).json({ error: 'Remote Ad Feed URL must be a public https:// URL.' });
+      return;
+    }
     if (typeof req.body?.bkashNumber === 'string') {
       pushStore.setKv('support_bkash_number', bkashRaw);
     }
@@ -915,6 +928,10 @@ async function startServer(): Promise<void> {
     if (typeof req.body?.adsenseClientId === 'string') {
       pushStore.setKv('adsense_client_id', adsenseClientId);
     }
+    if (typeof req.body?.adFeedUrl === 'string') {
+      pushStore.setKv('ads_remote_feed_url', adFeedUrl);
+      remoteFeedCache = null;
+    }
     const next = getServerPayoutNumbers();
     res.json({
       ok: true,
@@ -923,6 +940,163 @@ async function startServer(): Promise<void> {
       hostedBkashReady: Boolean(next.hostedBkashUrl),
       hostedNagadReady: Boolean(next.hostedNagadUrl),
     });
+  });
+
+  function isSafePublicHttpsFeedUrl(raw: string): boolean {
+    try {
+      const u = new URL(raw);
+      if (u.protocol !== 'https:') return false;
+      const host = u.hostname.toLowerCase();
+      if (
+        !host ||
+        host === 'localhost' ||
+        host === '0.0.0.0' ||
+        host.endsWith('.local') ||
+        host.endsWith('.internal') ||
+        host.includes(':')
+      ) {
+        return false;
+      }
+      if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  let remoteFeedCache: {
+    url: string;
+    fetchedAt: number;
+    ads: Array<Record<string, unknown>>;
+    sourceHost: string;
+  } | null = null;
+
+  app.get('/api/ads/remote-feed', async (req, res) => {
+    const ipLimit = supportLimiter(`ads_feed:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ error: 'Too many requests.' });
+      return;
+    }
+    const authCtx = await verifyBearerAuth(req);
+    if (!authCtx) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const queryUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    let targetUrl = (pushStore.getKv('ads_remote_feed_url') || '').trim();
+    if (queryUrl) {
+      if (!(await isCallerAdmin(authCtx))) {
+        res.status(403).json({ error: 'Only admin can test custom feed URLs.' });
+        return;
+      }
+      targetUrl = queryUrl;
+    }
+
+    if (!targetUrl) {
+      res.json({ ads: [], syncedAt: new Date().toISOString(), sourceHost: '' });
+      return;
+    }
+    if (!isSafePublicHttpsFeedUrl(targetUrl)) {
+      res.status(400).json({ error: 'Remote Ad Feed URL must be a public https:// endpoint.' });
+      return;
+    }
+
+    const forceRefresh = req.query.refresh === '1';
+    if (
+      !forceRefresh &&
+      remoteFeedCache &&
+      remoteFeedCache.url === targetUrl &&
+      Date.now() - remoteFeedCache.fetchedAt < 90_000
+    ) {
+      res.json({
+        ads: remoteFeedCache.ads,
+        syncedAt: new Date(remoteFeedCache.fetchedAt).toISOString(),
+        sourceHost: remoteFeedCache.sourceHost,
+      });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    try {
+      const upstream = await fetch(targetUrl, {
+        signal: controller.signal,
+        headers: { Accept: 'application/json' },
+      });
+      if (!upstream.ok) {
+        res.status(502).json({ error: `Remote ad feed responded with HTTP ${upstream.status}.` });
+        return;
+      }
+      const raw = (await upstream.json()) as unknown;
+      const rawItems = Array.isArray(raw)
+        ? raw
+        : raw && typeof raw === 'object' && Array.isArray((raw as { ads?: unknown[] }).ads)
+          ? (raw as { ads: unknown[] }).ads
+          : [];
+
+      const validPlacements = new Set(['feed', 'rail', 'games', 'formulas', 'interstitial']);
+      const validCategories = new Set(['Sponsor', 'Affiliate', 'Course', 'Video Spotlight']);
+      const now = new Date().toISOString();
+      const normalized: Array<Record<string, unknown>> = [];
+
+      for (let idx = 0; idx < Math.min(rawItems.length, 20); idx += 1) {
+        const item = rawItems[idx];
+        if (!item || typeof item !== 'object') continue;
+        const r = item as Record<string, unknown>;
+        const sponsorName = cleanPushText(r.sponsor_name ?? r.sponsor, '', 80);
+        const title = cleanPushText(r.title, '', 140);
+        const description = cleanPushText(r.description, '', 320);
+        const ctaUrl = cleanPushText(r.cta_url ?? r.url, '', 1024);
+        const videoUrl = cleanPushText(r.video_url, '', 512);
+        if (!sponsorName || !title || !description || !ctaUrl.startsWith('https://')) continue;
+        const rawPlacement = String(r.placement || 'feed');
+        const rawCategory = String(r.category || 'Sponsor');
+        const idSlug = cleanPushText(r.id, `${idx}`, 48).replace(/[^a-zA-Z0-9_-]/g, '_');
+
+        normalized.push({
+          id: `remote_${idSlug}`,
+          sponsor_name: sponsorName,
+          title,
+          description,
+          cta_label: cleanPushText(r.cta_label, 'Learn More', 40),
+          cta_url: ctaUrl,
+          video_url: videoUrl.startsWith('https://') ? videoUrl : '',
+          placement: validPlacements.has(rawPlacement) ? rawPlacement : 'feed',
+          category: validCategories.has(rawCategory) ? rawCategory : 'Sponsor',
+          price_badge: cleanPushText(r.price_badge, '', 40),
+          active: r.active !== false,
+          impressions: 0,
+          clicks: 0,
+          estimated_cpm_bdt: Math.max(0, Math.min(100000, Number(r.estimated_cpm_bdt || 0) || 0)),
+          created_by: 'remote_sync',
+          created_at: now,
+          updated_at: now,
+        });
+      }
+
+      const parsedUrl = new URL(targetUrl);
+      remoteFeedCache = {
+        url: targetUrl,
+        fetchedAt: Date.now(),
+        ads: normalized,
+        sourceHost: parsedUrl.hostname,
+      };
+      res.json({
+        ads: normalized,
+        syncedAt: now,
+        sourceHost: parsedUrl.hostname,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Failed to sync remote ad feed.',
+      });
+    } finally {
+      clearTimeout(timeout);
+    }
   });
 
   app.post('/api/support/initiate', async (req, res) => {
@@ -1545,6 +1719,345 @@ Each question must have exactly 4 plausible options and correctIndex (0..3). Ret
     }
   });
 
+  // ---------------------------------------------------------------------------
+  // Sort, Score & Decide (gemini-decision-1 via ai.decisions.create)
+  // ---------------------------------------------------------------------------
+  app.post('/api/ai/decision', async (req, res) => {
+    const ipLimit = aiLimiter(`ai_decision:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ error: 'AI rate limit reached. Please wait a moment.' });
+      return;
+    }
+    const authCtx = await verifyBearerAuth(req);
+    if (!authCtx) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const ai = getGeminiClient('v1beta');
+    if (!ai) {
+      res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+
+    const rawTask = String(req.body?.task || 'grade_answer');
+    const task = (['grade_answer', 'categorize_question', 'verify_claim'] as const).includes(
+      rawTask as 'grade_answer' | 'categorize_question' | 'verify_claim'
+    )
+      ? (rawTask as 'grade_answer' | 'categorize_question' | 'verify_claim')
+      : 'grade_answer';
+    const text = String(req.body?.text || '').trim().slice(0, 6000);
+    const subject = cleanPushText(req.body?.subject, 'HSC General', 80);
+    const referencePrompt = String(req.body?.referencePrompt || '').trim().slice(0, 2000);
+
+    if (!text || text.length < 3) {
+      res.status(400).json({ error: 'Please enter text, an answer, or a claim to evaluate.' });
+      return;
+    }
+
+    let input = text;
+    let questions: Record<string, Decisions.Question> = {};
+
+    if (task === 'grade_answer') {
+      input = referencePrompt
+        ? `Subject: ${subject}\nQuestion: ${referencePrompt}\nStudent Answer:\n${text}`
+        : `Subject: ${subject}\nStudent Answer:\n${text}`;
+      questions = {
+        rubric_score: {
+          type: 'score',
+          instructions: 'Score the student answer on a 0 to 4 Bangladesh HSC exam quality scale.',
+          criteria: [
+            '0 - Blank, off-topic, or fundamentally incorrect',
+            '1 - Minimal attempt with major conceptual or formula errors',
+            '2 - Partial understanding missing key derivation steps or units',
+            '3 - Solid, mostly accurate answer with minor presentation gaps',
+            '4 - Complete, rigorous, board-exam top-mark answer',
+          ],
+        },
+        accurate_logic: {
+          type: 'noul',
+          instructions: 'Is the scientific or academic reasoning in this answer factually accurate?',
+        },
+        focus_area: {
+          type: 'choice',
+          instructions: 'Which aspect most needs improvement in this response?',
+          criteria: {
+            Concepts: 'Core concepts, definitions, or governing formulas need correction',
+            Derivation: 'Intermediate steps, calculations, or units are incomplete',
+            Strong: 'Conceptually sound and well-structured with minimal gaps',
+          },
+        },
+      };
+    } else if (task === 'categorize_question') {
+      input = `HSC Academic Question / Topic:\n${text}`;
+      questions = {
+        stream_subject: {
+          type: 'choice',
+          instructions: 'Which Bangladesh HSC subject group best fits this question or note?',
+          criteria: {
+            Physics: 'Mechanics, waves, optics, thermodynamics, electricity, or modern physics',
+            Chemistry: 'Atomic structure, bonding, reactions, stoichiometry, or organic chemistry',
+            Math: 'Calculus, vectors, matrices, conics, trigonometry, or probability',
+            Biology: 'Cell biology, genetics, plant/animal physiology, or biotechnology',
+            ICT: 'Number systems, digital logic, HTML, C programming, or SQL databases',
+            Humanities: 'Bangla, English, Economics, Accounting, Finance, or Civics',
+          },
+        },
+        difficulty: {
+          type: 'score',
+          instructions: 'Rate the cognitive difficulty level for an HSC board examinee (0 to 3).',
+          criteria: [
+            '0 - Knowledge recall (CQ-a / basic definition)',
+            '1 - Comprehension (CQ-b / direct understanding)',
+            '2 - Application (CQ-c / multi-step problem)',
+            '3 - Higher-order analysis (CQ-d / admission synthesis)',
+          ],
+        },
+        needs_math: {
+          type: 'noul',
+          instructions: 'Does solving this item require numerical calculation or symbolic derivation?',
+        },
+      };
+    } else {
+      input = `Subject Context: ${subject}\nClaim to Verify:\n${text}`;
+      questions = {
+        is_true: {
+          type: 'noul',
+          instructions:
+            'Is this statement scientifically or factually accurate according to standard HSC textbooks?',
+        },
+        rigor_score: {
+          type: 'score',
+          instructions: 'Rate the factual precision and completeness of this claim (0 to 3).',
+          criteria: [
+            '0 - False or contradicts established textbook science',
+            '1 - Misleading or omits essential boundary conditions',
+            '2 - Mostly accurate with minor imprecision',
+            '3 - Completely accurate and exam-safe',
+          ],
+        },
+        exam_verdict: {
+          type: 'choice',
+          instructions: 'How should a student handle this claim in an HSC board exam?',
+          criteria: {
+            Accept: 'Accurate textbook principle — safe to state directly',
+            Qualify: 'Conditionally true — must specify assumptions or constraints',
+            Reject: 'Contains a misconception — rewrite before using in an answer',
+          },
+        },
+      };
+    }
+
+    try {
+      const result = await ai.decisions.create({
+        model: 'gemini-decision-1',
+        input,
+        questions,
+      });
+
+      const answerMap = result?.answers ?? {};
+      const entries = Object.keys(questions)
+        .filter((qId) => Boolean(answerMap[qId]))
+        .map((qId) => ({
+          questionId: qId,
+          ...answerMap[qId],
+        }));
+
+      if (entries.length === 0) {
+        res.status(502).json({ error: 'Decision model returned no calibrated answers.' });
+        return;
+      }
+
+      res.json({
+        modelUsed: 'gemini-decision-1',
+        task,
+        answers: entries,
+      });
+    } catch (err) {
+      console.error('Gemini decision failed:', err);
+      res.status(502).json({
+        error: formatFriendlyAiError(err, 'Calibrated Decision engine could not evaluate this input.'),
+      });
+    }
+  });
+
+  // ---------------------------------------------------------------------------
+  // Document & File Analyzer (gemini-4-hydrogen: PDF, DOCX, XLSX, PPTX)
+  // ---------------------------------------------------------------------------
+  const ALLOWED_DOC_MIMES = new Set([
+    'application/pdf',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  ]);
+  const EXT_TO_MIME: Record<string, string> = {
+    '.pdf': 'application/pdf',
+    '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  };
+  const docUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 20 * 1024 * 1024 },
+  });
+
+  app.post('/api/ai/analyze-doc', async (req, res) => {
+    const ipLimit = aiLimiter(`ai_doc:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ error: 'AI rate limit reached. Please wait a moment.' });
+      return;
+    }
+    const authCtx = await verifyBearerAuth(req);
+    if (!authCtx) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const ai = getGeminiClient('v1beta');
+    if (!ai) {
+      res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        docUpload.single('file')(req, res, (err) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+    } catch (uploadErr) {
+      const msg =
+        uploadErr instanceof multer.MulterError && uploadErr.code === 'LIMIT_FILE_SIZE'
+          ? 'File exceeds the 20 MB upload limit.'
+          : uploadErr instanceof Error
+            ? uploadErr.message
+            : 'Invalid multipart upload.';
+      res.status(400).json({ error: msg });
+      return;
+    }
+
+    const file = req.file;
+    if (!file || !file.buffer || file.buffer.length === 0) {
+      res.status(400).json({ error: 'Please upload a PDF, DOCX, XLSX, or PPTX file.' });
+      return;
+    }
+
+    const originalName = cleanPushText(file.originalname, 'document.pdf', 140);
+    const ext = path.extname(originalName).toLowerCase();
+    const resolvedMime =
+      ALLOWED_DOC_MIMES.has(file.mimetype) ? file.mimetype : EXT_TO_MIME[ext] || '';
+
+    if (!ALLOWED_DOC_MIMES.has(resolvedMime) || !(ext in EXT_TO_MIME)) {
+      res.status(400).json({
+        error: 'Unsupported document type. Upload only .pdf, .docx, .xlsx, or .pptx files.',
+      });
+      return;
+    }
+
+    const rawMode = String(req.body?.mode || 'summary');
+    const mode = (['summary', 'extract', 'qa'] as const).includes(
+      rawMode as 'summary' | 'extract' | 'qa'
+    )
+      ? (rawMode as 'summary' | 'extract' | 'qa')
+      : 'summary';
+    const language = req.body?.language === 'bn' ? 'bn' : 'en';
+    const question = String(req.body?.question || '').trim().slice(0, 2000);
+
+    if (mode === 'qa' && !question) {
+      res.status(400).json({ error: 'Enter a question to ask about your uploaded document.' });
+      return;
+    }
+
+    const langLine =
+      language === 'bn'
+        ? 'Write your response in clear, academic Bangla (বাংলা) with equations formatted in LaTeX ($...$ / $$...$$).'
+        : 'Write your response in clear, well-structured English with equations formatted in LaTeX ($...$ / $$...$$).';
+
+    const taskLine =
+      mode === 'extract'
+        ? 'Extract all key tables, formulas, numerical datasets, definitions, and structured revision points from this document cleanly.'
+        : mode === 'qa'
+          ? `Answer the student's specific question strictly grounded in this document:\n${question}`
+          : 'Provide an executive HSC study summary: 1) Core Topic Overview, 2) Key Points & Formulas, 3) Important Exam Takeaways, 4) Quick Self-Check Questions.';
+
+    let uploadedFileName: string | null = null;
+    try {
+      let filePart:
+        | { inlineData: { data: string; mimeType: string } }
+        | { fileData: { fileUri: string; mimeType: string } };
+
+      if (file.buffer.length <= 12 * 1024 * 1024) {
+        filePart = {
+          inlineData: {
+            mimeType: resolvedMime,
+            data: file.buffer.toString('base64'),
+          },
+        };
+      } else {
+        const uploaded = await ai.files.upload({
+          file: new Blob([new Uint8Array(file.buffer)], { type: resolvedMime }),
+          config: { mimeType: resolvedMime, displayName: originalName },
+        });
+        if (!uploaded.uri) {
+          throw new Error('File upload service did not return a valid file URI.');
+        }
+        uploadedFileName = uploaded.name || null;
+        filePart = {
+          fileData: {
+            fileUri: uploaded.uri,
+            mimeType: uploaded.mimeType || resolvedMime,
+          },
+        };
+      }
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              filePart,
+              {
+                text: `File Name: ${originalName}\n${langLine}\n\n${taskLine}${
+                  mode !== 'qa' && question ? `\n\nAdditional Focus Request: ${question}` : ''
+                }`,
+              },
+            ],
+          },
+        ],
+        config: {
+          systemInstruction:
+            'You are an academic document analyst for HSC students. Stay strictly grounded in the uploaded file content; do not invent facts not supported by the file. Use clean markdown headings, bullet lists, and valid LaTeX ($...$ / $$...$$) where needed.',
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+
+      const answer = (response.text || '').trim();
+      if (!answer) {
+        res.status(502).json({ error: 'The document analyzer returned an empty response.' });
+        return;
+      }
+
+      res.json({
+        answer,
+        fileName: originalName,
+        mimeType: resolvedMime,
+        sizeBytes: file.buffer.length,
+        modelUsed: 'gemini-4-hydrogen',
+      });
+    } catch (err) {
+      console.error('Gemini analyze-doc failed:', err);
+      res.status(502).json({
+        error: formatFriendlyAiError(err, 'Could not analyze the uploaded document. Please try again.'),
+      });
+    } finally {
+      if (uploadedFileName) {
+        await ai.files.delete({ name: uploadedFileName }).catch(() => {});
+      }
+    }
+  });
+
   app.get('/ads.txt', (_req, res) => {
     const rawId = (
       pushStore.getKv('adsense_client_id') ||
@@ -1636,14 +2149,28 @@ Each question must have exactly 4 plausible options and correctIndex (0..3). Ret
 
   const server = http.createServer(app);
 
-  // Real-Time Gemini Live Voice Tutor WebSocket (/ws/live)
+  // Real-Time Gemini Live Voice Tutor (/ws/live) & Live Speech Translator (/ws/translate)
   const wss = new WebSocketServer({ noServer: true });
+  const translateWss = new WebSocketServer({ noServer: true });
   const allowedLiveVoices = new Set(['Zephyr', 'Kore', 'Puck', 'Charon', 'Fenrir']);
+  const allowedTranslateLangs = new Set([
+    'en',
+    'bn',
+    'hi',
+    'ar',
+    'es',
+    'fr',
+    'de',
+    'ja',
+    'ko',
+    'zh',
+    'ur',
+  ]);
 
   server.on('upgrade', async (req, socket, head) => {
     try {
       const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
-      if (url.pathname !== '/ws/live') {
+      if (url.pathname !== '/ws/live' && url.pathname !== '/ws/translate') {
         return;
       }
       const token = url.searchParams.get('token') || '';
@@ -1653,6 +2180,16 @@ Each question must have exactly 4 plausible options and correctIndex (0..3). Ret
         socket.destroy();
         return;
       }
+
+      if (url.pathname === '/ws/translate') {
+        const rawTarget = (url.searchParams.get('targetLang') || 'bn').trim().toLowerCase();
+        const targetLang = allowedTranslateLangs.has(rawTarget) ? rawTarget : 'bn';
+        translateWss.handleUpgrade(req, socket, head, (ws: WebSocket) => {
+          translateWss.emit('connection', ws, req, { authCtx, targetLang });
+        });
+        return;
+      }
+
       const subject = cleanPushText(url.searchParams.get('subject'), 'HSC Science & Math', 80);
       const rawVoice = url.searchParams.get('voice') || 'Zephyr';
       const voiceName = allowedLiveVoices.has(rawVoice) ? rawVoice : 'Zephyr';
@@ -1665,6 +2202,143 @@ Each question must have exactly 4 plausible options and correctIndex (0..3). Ret
       socket.destroy();
     }
   });
+
+  translateWss.on(
+    'connection',
+    async (
+      clientWs: WebSocket,
+      _req: http.IncomingMessage,
+      meta: { authCtx: { uid: string; name: string }; targetLang: string }
+    ) => {
+      const ai = getGeminiClient('v1beta');
+      if (!ai) {
+        clientWs.send(JSON.stringify({ error: 'GEMINI_API_KEY is not configured on the server.' }));
+        clientWs.close();
+        return;
+      }
+
+      let session: Awaited<ReturnType<typeof ai.live.connect>> | null = null;
+      let closed = false;
+      const keepAliveTimer = setInterval(() => {
+        if (clientWs.readyState === 1) {
+          try {
+            clientWs.ping();
+          } catch {
+            // ignore
+          }
+        }
+      }, 20_000);
+
+      try {
+        session = await ai.live.connect({
+          model: 'gemini-3.5-live-translate-preview',
+          config: {
+            responseModalities: [Modality.AUDIO],
+            inputAudioTranscription: {},
+            outputAudioTranscription: {},
+            translationConfig: {
+              targetLanguageCode: meta.targetLang,
+              echoTargetLanguage: false,
+            },
+          } as unknown as Record<string, unknown>,
+          callbacks: {
+            onmessage: (message: LiveServerMessage) => {
+              if (closed || clientWs.readyState !== 1) return;
+              const content = message.serverContent;
+              if (content?.inputTranscription?.text) {
+                clientWs.send(
+                  JSON.stringify({ inputTranscript: content.inputTranscription.text })
+                );
+              }
+              if (content?.outputTranscription?.text) {
+                clientWs.send(
+                  JSON.stringify({ outputTranscript: content.outputTranscription.text })
+                );
+              }
+              for (const part of content?.modelTurn?.parts ?? []) {
+                if (part.inlineData?.data) {
+                  const mime = part.inlineData.mimeType || '';
+                  const rateMatch = mime.match(/rate=(\d+)/i);
+                  const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
+                  clientWs.send(
+                    JSON.stringify({
+                      audio: part.inlineData.data,
+                      sampleRate: Number.isFinite(sampleRate) && sampleRate >= 8000 ? sampleRate : 24000,
+                    })
+                  );
+                }
+              }
+              if (content?.interrupted) {
+                clientWs.send(JSON.stringify({ interrupted: true }));
+              }
+              if (content?.turnComplete) {
+                clientWs.send(JSON.stringify({ turnComplete: true }));
+              }
+            },
+            onerror: (err: unknown) => {
+              console.error('Gemini Live Translate stream error:', err);
+              if (!closed && clientWs.readyState === 1) {
+                clientWs.send(
+                  JSON.stringify({
+                    error: formatFriendlyAiError(err, 'Live translation stream error.'),
+                  })
+                );
+              }
+            },
+            onclose: () => {
+              clearInterval(keepAliveTimer);
+              if (!closed && clientWs.readyState === 1) {
+                clientWs.close();
+              }
+            },
+          },
+        });
+
+        if (clientWs.readyState === 1) {
+          clientWs.send(JSON.stringify({ ready: true }));
+        }
+      } catch (err) {
+        clearInterval(keepAliveTimer);
+        console.error('Gemini Live Translate connect failed:', err);
+        if (clientWs.readyState === 1) {
+          clientWs.send(
+            JSON.stringify({
+              error: formatFriendlyAiError(
+                err,
+                'Unable to connect Live Speech Translation right now.'
+              ),
+            })
+          );
+          clientWs.close();
+        }
+        return;
+      }
+
+      clientWs.on('message', (raw) => {
+        if (!session || closed) return;
+        try {
+          const parsed = JSON.parse(raw.toString()) as { audio?: string };
+          if (typeof parsed.audio === 'string' && parsed.audio.length > 0) {
+            session.sendRealtimeInput({
+              audio: { data: parsed.audio, mimeType: 'audio/pcm;rate=16000' },
+            });
+          }
+        } catch {
+          // ignore malformed audio frames
+        }
+      });
+
+      clientWs.on('close', () => {
+        closed = true;
+        clearInterval(keepAliveTimer);
+        try {
+          session?.close();
+        } catch {
+          // ignore close errors
+        }
+      });
+    }
+  );
 
   wss.on(
     'connection',

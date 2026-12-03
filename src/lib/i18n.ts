@@ -78,7 +78,7 @@ export function translateConstantEntry(
 export function translateSyllabusChapter(
   entry: HscSyllabusChapter,
   lang: AppLanguage
-): { subject: string; chapter: string; weightage: string } {
+): { subject: string; chapter: string; weightage: string; explanation?: string } {
   if (lang === 'bn') {
     const bn = SYLLABUS_BANGLA[entry.id];
     if (bn) return bn;
@@ -87,6 +87,7 @@ export function translateSyllabusChapter(
     subject: entry.subject,
     chapter: entry.chapter,
     weightage: entry.weightage,
+    explanation: entry.explanation,
   };
 }
 

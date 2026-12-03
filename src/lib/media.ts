@@ -152,7 +152,8 @@ export function validateStudentAttachmentFile(file: File): {
     throw new Error('Selected file is empty (0 bytes).');
   }
   if (file.size > MAX_STUDENT_FILE_BYTES) {
-    throw new Error('File size exceeds the 15 MB limit.');
+    const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+    throw new Error(`File is ${sizeMb} MB — maximum allowed size is 15 MB.`);
   }
 
   const safeName = sanitizeFilename(file.name);
@@ -166,7 +167,23 @@ export function validateStudentAttachmentFile(file: File): {
     );
   }
 
-  const rawMime = (file.type || '').trim().toLowerCase().split(';')[0];
+  let rawMime = (file.type || '').trim().toLowerCase().split(';')[0];
+  // Many Android/Windows browsers report alternative or generic MIME types for .pdf files
+  if (
+    extension === 'pdf' &&
+    (!rawMime ||
+      rawMime === 'application/x-pdf' ||
+      rawMime === 'application/acrobat' ||
+      rawMime === 'application/vnd.pdf' ||
+      rawMime === 'application/octet-stream')
+  ) {
+    rawMime = 'application/pdf';
+  }
+  // Some browsers tag plain documents as octet-stream when extension is explicitly allowed
+  if (rawMime === 'application/octet-stream') {
+    rawMime = inferredMime;
+  }
+
   if (rawMime && !ALLOWED_MIME_TYPES.has(rawMime)) {
     throw new Error(
       'Unsupported file MIME type. Allowed: PDF, DOC, DOCX, PPT, PPTX, XLS, XLSX, TXT, JPG, PNG, WEBP.'

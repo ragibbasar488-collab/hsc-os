@@ -2316,6 +2316,11 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
                             >
                               {chT.chapter}
                             </p>
+                            {chT.explanation && (
+                              <p className="mt-1 text-[11px] leading-relaxed text-zinc-600 dark:text-zinc-400">
+                                {chT.explanation}
+                              </p>
+                            )}
                           </div>
                         </label>
                         <button

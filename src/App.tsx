@@ -3,6 +3,7 @@ import {
   Atom,
   BarChart3,
   Bell,
+  BellOff,
   BellRing,
   BookOpen,
   Box,
@@ -17,9 +18,11 @@ import {
   MessageCircle,
   Moon,
   Pin,
+  Search,
   ShieldCheck,
   Sparkles,
   Sun,
+  Target,
   User as UserIcon,
   Users,
   WifiOff,
@@ -28,6 +31,7 @@ import {
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AuthGate } from './components/AuthGate';
 import { Avatar } from './components/Avatar';
+import { BiometricLockGate } from './components/BiometricLockGate';
 import { BoardCountdownStreakWidget } from './components/BoardCountdownStreakWidget';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { FeedView } from './components/FeedView';
@@ -40,8 +44,17 @@ import {
 import { ReadingProgressBar } from './components/ReadingProgressBar';
 import { SponsorAdBanner } from './components/SponsorAdBanner';
 import { SponsorInterstitialModal } from './components/SponsorInterstitialModal';
+import { StudyCommandPalette } from './components/StudyCommandPalette';
+import type { BioModelKey, LabModule } from './components/ThreeLabView';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import type { AppLanguage } from './data/hscBanglaTranslations';
+import { useActivityAdPacer } from './lib/adPacer';
+import {
+  fetchRemoteSyncedAds,
+  isValidAdsenseClient,
+  isValidAdsenseSlot,
+  syncAdSenseEngine,
+} from './lib/adSync';
 import { isOfficialAcademicGroup } from './lib/api';
 import { firebaseAuth, persistenceReady, testConnection } from './lib/firebase';
 import {
@@ -70,6 +83,7 @@ import {
   syncAuthenticatedUser,
   updateLastSeenHeartbeat,
 } from './lib/store';
+import { isBiometricLockEnabled } from './lib/webauthn';
 import type {
   BookmarkItem,
   MonetizationSettings,
@@ -201,6 +215,18 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>(initialRoute.tab);
   const [profileUserId, setProfileUserId] = useState<string | null>(null);
   const [dmPeerId, setDmPeerId] = useState<string | null>(initialRoute.peerId);
+  const [spotlightOpen, setSpotlightOpen] = useState(false);
+  const [focusMode, setFocusMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.localStorage.getItem('hsc_os_focus_mode') === '1';
+  });
+  const [biometricEnrolled, setBiometricEnrolled] = useState(false);
+  const [biometricUnlocked, setBiometricUnlocked] = useState(false);
+  const [labTarget, setLabTarget] = useState<{
+    module: LabModule;
+    bioModel?: BioModelKey;
+    nonce: number;
+  }>({ module: 'biology', bioModel: 'DNA', nonce: 0 });
 
   const [pinnedNotices, setPinnedNotices] = useState<Notice[]>([]);
   const [featuredPoll, setFeaturedPoll] = useState<Poll | null>(null);
@@ -211,6 +237,8 @@ export default function App() {
     DEFAULT_MONETIZATION_SETTINGS
   );
   const [sponsorAds, setSponsorAds] = useState<SponsorAd[]>([]);
+  const [remoteSyncedAds, setRemoteSyncedAds] = useState<SponsorAd[]>([]);
+  const [remoteAdsLoading, setRemoteAdsLoading] = useState(false);
   const [myProPass, setMyProPass] = useState<ProPass | null>(null);
   const [proOrders, setProOrders] = useState<ProOrder[]>([]);
 
@@ -237,6 +265,8 @@ export default function App() {
   dmPeerIdRef.current = dmPeerId;
   const alertsSoundRef = useRef(alertsSound);
   alertsSoundRef.current = alertsSound;
+  const focusModeRef = useRef(focusMode);
+  focusModeRef.current = focusMode;
   const approvedPeersRef = useRef<User[]>([]);
   approvedPeersRef.current = approvedPeers;
 
@@ -263,6 +293,17 @@ export default function App() {
     return () => {
       window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
     };
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSpotlightOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
   useEffect(() => {
@@ -322,6 +363,46 @@ export default function App() {
       isOfficialAcademicGroup(currentUser.section)
   );
 
+  const toggleFocusMode = useCallback(() => {
+    setFocusMode((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('hsc_os_focus_mode', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      if (next) {
+        setToasts([]);
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (focusMode && (activeTab === 'feed' || activeTab === 'games')) {
+      setActiveTab('hub');
+    }
+  }, [focusMode, activeTab]);
+
+  useEffect(() => {
+    if (!currentUser?.id) {
+      setBiometricEnrolled(false);
+      setBiometricUnlocked(false);
+      return;
+    }
+    setBiometricEnrolled(isBiometricLockEnabled(currentUser.id));
+    setBiometricUnlocked(false);
+  }, [currentUser?.id]);
+
+  const refreshBiometricStatus = useCallback(() => {
+    if (!currentUser?.id) return;
+    const enrolled = isBiometricLockEnabled(currentUser.id);
+    setBiometricEnrolled(enrolled);
+    if (enrolled) {
+      setBiometricUnlocked(true);
+    }
+  }, [currentUser?.id]);
+
   const openProfile = useCallback((userId: string) => {
     setProfileUserId(userId);
     setActiveTab('profile');
@@ -338,6 +419,7 @@ export default function App() {
 
   const pushPopupNotification = useCallback(
     (item: AppPopupNotification, onOpen: () => void) => {
+      if (focusModeRef.current) return;
       setToasts((prev) => {
         if (prev.some((t) => t.id === item.id)) return prev;
         return [item, ...prev].slice(0, 3);
@@ -598,87 +680,109 @@ export default function App() {
     setBookmarks([]);
     setMyProPass(null);
     setProOrders([]);
+    setBiometricEnrolled(false);
+    setBiometricUnlocked(false);
   };
 
   const hasProPass = useMemo(() => isProPassActive(myProPass), [myProPass]);
   const [interstitialOpen, setInterstitialOpen] = useState(false);
   const [interstitialAd, setInterstitialAd] = useState<SponsorAd | null>(null);
-  const navTransitionsRef = useRef(0);
-  const prevTabForAdRef = useRef<NavTab>(activeTab);
 
-  // Enforce AdSense request pause/unpause & hide interstitials for Pro pass holders
+  const mergedAds = useMemo(() => {
+    if (remoteSyncedAds.length === 0) return sponsorAds;
+    const seen = new Set(sponsorAds.map((a) => a.id));
+    return [...sponsorAds, ...remoteSyncedAds.filter((a) => !seen.has(a.id))];
+  }, [sponsorAds, remoteSyncedAds]);
+
+  // Auto-sync external JSON ad feed when configured
+  useEffect(() => {
+    const feedUrl = monetizationSettings.ad_feed_url.trim();
+    if (!isFullyReady || !monetizationSettings.ads_enabled || !monetizationSettings.auto_sync_enabled || !feedUrl) {
+      setRemoteSyncedAds([]);
+      setRemoteAdsLoading(false);
+      return;
+    }
+    let cancelled = false;
+    const runSync = (initial = false) => {
+      if (initial) setRemoteAdsLoading(true);
+      void fetchRemoteSyncedAds()
+        .then((res) => {
+          if (!cancelled) setRemoteSyncedAds(res.ads);
+        })
+        .catch(() => {
+          // Keep existing synced ads if temporary network error
+        })
+        .finally(() => {
+          if (!cancelled) setRemoteAdsLoading(false);
+        });
+    };
+    runSync(true);
+    const timer = window.setInterval(() => runSync(false), 180_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [
+    isFullyReady,
+    monetizationSettings.ads_enabled,
+    monetizationSettings.auto_sync_enabled,
+    monetizationSettings.ad_feed_url,
+  ]);
+
+  // Enforce AdSense Auto Ads + pause/unpause & hide interstitials for Pro pass holders
   useEffect(() => {
     const suppressAds = !isFullyReady || hasProPass || !monetizationSettings.ads_enabled;
     if (suppressAds) {
       setInterstitialOpen(false);
     }
-    try {
-      const q = (window.adsbygoogle = window.adsbygoogle || []);
-      q.pauseAdRequests = suppressAds ? 1 : 0;
-    } catch {
-      // Ignore if AdSense global is blocked
-    }
-  }, [isFullyReady, hasProPass, monetizationSettings.ads_enabled]);
+    syncAdSenseEngine({
+      isReady: isFullyReady,
+      isPro: hasProPass,
+      settings: monetizationSettings,
+    });
+  }, [isFullyReady, hasProPass, monetizationSettings]);
 
-  // Dynamic rate-limited interstitial trigger for free-tier users on content tab transitions
-  useEffect(() => {
-    if (prevTabForAdRef.current === activeTab) return;
-    prevTabForAdRef.current = activeTab;
+  const interstitialEligibleTabs = useMemo<ReadonlySet<string>>(
+    () => new Set(['formulas', 'games', 'resources', 'hub', 'notices', 'polls']),
+    []
+  );
 
-    if (
-      !isFullyReady ||
-      hasProPass ||
-      !monetizationSettings.ads_enabled ||
-      !monetizationSettings.interstitial_enabled
-    ) {
-      return;
-    }
-
-    const eligibleTabs: ReadonlySet<NavTab> = new Set([
-      'formulas',
-      'games',
-      'resources',
-      'hub',
-      'notices',
-      'polls',
-    ]);
-    if (!eligibleTabs.has(activeTab)) return;
-
+  const hasEligibleInterstitialAd = useMemo(() => {
     const hasAdsenseInterstitial =
-      /^ca-pub-\d{10,20}$/.test(monetizationSettings.adsense_client_id.trim()) &&
-      /^\d{6,20}$/.test(
-        (monetizationSettings.adsense_slot_interstitial || monetizationSettings.adsense_slot_feed).trim()
+      isValidAdsenseClient(monetizationSettings.adsense_client_id) &&
+      isValidAdsenseSlot(
+        monetizationSettings.adsense_slot_interstitial || monetizationSettings.adsense_slot_feed
       );
-    const hasInterstitialSponsor = sponsorAds.some(
-      (a) => a.active && (a.placement === 'interstitial' || a.category === 'Video Spotlight')
+    const hasInterstitialSponsor = mergedAds.some(
+      (a) =>
+        a.active &&
+        (monetizationSettings.auto_sync_enabled ||
+          a.placement === 'interstitial' ||
+          a.category === 'Video Spotlight')
     );
-    if (!hasAdsenseInterstitial && !hasInterstitialSponsor) return;
+    return hasAdsenseInterstitial || hasInterstitialSponsor;
+  }, [monetizationSettings, mergedAds]);
 
-    navTransitionsRef.current += 1;
-    if (navTransitionsRef.current < 3) return;
-
-    try {
-      const lastShown = Number(window.sessionStorage.getItem('hsc_os_last_interstitial_at') || '0');
-      if (Date.now() - lastShown < 180_000) return;
-      window.sessionStorage.setItem('hsc_os_last_interstitial_at', String(Date.now()));
-    } catch {
-      // Ignore sessionStorage restrictions
-    }
-
-    navTransitionsRef.current = 0;
+  const triggerPacedInterstitial = useCallback(() => {
     setInterstitialAd(null);
     setInterstitialOpen(true);
-  }, [
+  }, []);
+
+  // Activity-intensity ad-pacing algorithm: waits for natural calm breaks instead of interrupting high-activity bursts
+  useActivityAdPacer({
+    enabled:
+      isFullyReady &&
+      !hasProPass &&
+      !focusMode &&
+      monetizationSettings.ads_enabled &&
+      monetizationSettings.interstitial_enabled,
+    hasEligibleAd: hasEligibleInterstitialAd,
     activeTab,
-    isFullyReady,
-    hasProPass,
-    monetizationSettings.ads_enabled,
-    monetizationSettings.interstitial_enabled,
-    monetizationSettings.adsense_client_id,
-    monetizationSettings.adsense_slot_interstitial,
-    monetizationSettings.adsense_slot_feed,
-    sponsorAds,
-  ]);
+    eligibleTabs: interstitialEligibleTabs,
+    calmDelayMs: 2500,
+    cooldownMs: 180_000,
+    onShowInterstitial: triggerPacedInterstitial,
+  });
 
   const handleOpenWatchBreak = useCallback(
     (ad: SponsorAd) => {
@@ -752,9 +856,15 @@ export default function App() {
       : []),
   ];
 
-  const mobileTabIds: readonly NavTab[] = ['feed', 'messages', 'hub', 'formulas', 'ai-studio'];
+  const visibleNavItems = focusMode
+    ? navItems.filter((item) => item.id !== 'feed' && item.id !== 'games')
+    : navItems;
+
+  const mobileTabIds: readonly NavTab[] = focusMode
+    ? ['hub', 'messages', 'formulas', 'ai-studio', 'resources']
+    : ['feed', 'messages', 'hub', 'formulas', 'ai-studio'];
   const mobileTabs = mobileTabIds
-    .map((id) => navItems.find((n) => n.id === id))
+    .map((id) => visibleNavItems.find((n) => n.id === id))
     .filter((item): item is NonNullable<typeof item> => Boolean(item));
 
   const mobileQuickLinks: Array<{ id: NavTab; label: string; icon: typeof Home }> = [
@@ -767,6 +877,11 @@ export default function App() {
     { id: 'games', label: bn ? 'গেমস' : 'Games', icon: Gamepad2 },
     { id: 'directory', label: bn ? 'শিক্ষার্থী' : 'Students', icon: Users },
   ];
+  const visibleMobileQuickLinks = focusMode
+    ? mobileQuickLinks.filter((item) => item.id !== 'games')
+    : mobileQuickLinks;
+
+  const requiresBiometricUnlock = Boolean(currentUser && biometricEnrolled && !biometricUnlocked);
 
   const wideWorkspace =
     activeTab === 'messages' ||
@@ -864,7 +979,7 @@ export default function App() {
           <div className="flex items-center justify-between px-2">
             <button
               type="button"
-              onClick={() => setActiveTab('feed')}
+              onClick={() => setActiveTab(focusMode ? 'hub' : 'feed')}
               className="flex items-center gap-2.5 text-left"
             >
               <img
@@ -893,7 +1008,7 @@ export default function App() {
           </div>
 
           <nav className="space-y-1">
-            {navItems.map((item) => {
+            {visibleNavItems.map((item) => {
               const Icon = item.icon;
               const isActive =
                 activeTab === item.id &&
@@ -996,7 +1111,7 @@ export default function App() {
       <header className="md:hidden sticky top-0 z-30 h-13 px-3 border-b border-zinc-200 dark:border-zinc-800 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md flex items-center justify-between gap-2">
         <button
           type="button"
-          onClick={() => setActiveTab('feed')}
+          onClick={() => setActiveTab(focusMode ? 'hub' : 'feed')}
           className="flex items-center gap-2 min-w-0"
         >
           <img
@@ -1012,6 +1127,28 @@ export default function App() {
         <div className="flex items-center gap-0.5 shrink-0">
           <button
             type="button"
+            onClick={toggleFocusMode}
+            aria-label={bn ? 'ফোকাস মোড' : 'Focus Mode'}
+            title={bn ? 'ফোকাস মোড চালু/বন্ধ' : 'Toggle Focus Mode'}
+            className={`h-8 px-2 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 transition-colors ${
+              focusMode
+                ? 'border-emerald-500 bg-emerald-600 text-white'
+                : 'border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300'
+            }`}
+          >
+            <Target className="h-3.5 w-3.5" />
+            <span>{focusMode ? (bn ? 'ফোকাস' : 'Focus') : bn ? 'ফোকাস' : 'Focus'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSpotlightOpen(true)}
+            aria-label={bn ? 'দ্রুত খুঁজুন' : 'Quick Search'}
+            className="h-9 w-9 flex items-center justify-center rounded-xl text-zinc-600 dark:text-zinc-300"
+          >
+            <Search className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
             onClick={() => handleChangeLang(bn ? 'en' : 'bn')}
             aria-label={bn ? 'Switch to English' : 'বাংলা মোডে পরিবর্তন করুন'}
             className="h-8 px-2 rounded-lg border border-zinc-200 dark:border-zinc-800 text-[11px] font-semibold text-violet-600 dark:text-violet-400 hover:bg-zinc-100 dark:hover:bg-zinc-900"
@@ -1025,48 +1162,28 @@ export default function App() {
             title={alertsLabel}
             className="h-9 w-9 flex items-center justify-center rounded-xl text-zinc-600 dark:text-zinc-300"
           >
-            {alertsSound ? (
+            {focusMode ? (
+              <BellOff className="h-4 w-4 text-emerald-500" />
+            ) : alertsSound ? (
               <BellRing className="h-4 w-4 text-violet-500" />
             ) : (
               <Bell className="h-4 w-4" />
             )}
           </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('polls')}
-            aria-label="Student Polls"
-            className={`h-9 w-9 flex items-center justify-center rounded-xl ${
-              activeTab === 'polls'
-                ? 'text-violet-600 dark:text-violet-400 bg-violet-50 dark:bg-violet-950/40'
-                : 'text-zinc-600 dark:text-zinc-300'
-            }`}
-          >
-            <BarChart3 className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('games')}
-            aria-label="Study Break Arena"
-            className={`h-9 w-9 flex items-center justify-center rounded-xl ${
-              activeTab === 'games'
-                ? 'text-violet-600 dark:text-violet-400 bg-violet-50 dark:bg-violet-950/40'
-                : 'text-zinc-600 dark:text-zinc-300'
-            }`}
-          >
-            <Gamepad2 className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('directory')}
-            aria-label="HSC Student Directory"
-            className={`h-9 w-9 flex items-center justify-center rounded-xl ${
-              activeTab === 'directory'
-                ? 'text-violet-600 dark:text-violet-400 bg-violet-50 dark:bg-violet-950/40'
-                : 'text-zinc-600 dark:text-zinc-300'
-            }`}
-          >
-            <Users className="h-4 w-4" />
-          </button>
+          {!focusMode && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('games')}
+              aria-label="Study Break Arena"
+              className={`h-9 w-9 flex items-center justify-center rounded-xl ${
+                activeTab === 'games'
+                  ? 'text-violet-600 dark:text-violet-400 bg-violet-50 dark:bg-violet-950/40'
+                  : 'text-zinc-600 dark:text-zinc-300'
+              }`}
+            >
+              <Gamepad2 className="h-4 w-4" />
+            </button>
+          )}
           {currentUser?.role === 'admin' && (
             <button
               type="button"
@@ -1109,7 +1226,7 @@ export default function App() {
         >
           {/* Mobile Scrollable Tool Strip (non-sticky) */}
           <div className="md:hidden flex items-center gap-1.5 overflow-x-auto px-3 py-2 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/40">
-            {mobileQuickLinks.map((item) => {
+            {visibleMobileQuickLinks.map((item) => {
               const Icon = item.icon;
               const isActive = activeTab === item.id;
               return (
@@ -1133,7 +1250,43 @@ export default function App() {
           {/* Desktop Top Contextual Strip */}
           <div className="hidden md:flex items-center justify-between gap-3 px-6 h-14 border-b border-zinc-200 dark:border-zinc-800 sticky top-0 z-20 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md">
             <h1 className="font-display text-sm font-bold truncate">{pageHeadingMap[activeTab]}</h1>
-            <div className="flex items-center gap-3 shrink-0">
+            <div className="flex items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={toggleFocusMode}
+                aria-pressed={focusMode}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                  focusMode
+                    ? 'border-emerald-500 bg-emerald-600 text-white'
+                    : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:border-emerald-500'
+                }`}
+              >
+                {focusMode ? (
+                  <BellOff className="h-3.5 w-3.5" />
+                ) : (
+                  <Target className="h-3.5 w-3.5 text-emerald-500" />
+                )}
+                <span>
+                  {focusMode
+                    ? bn
+                      ? 'ফোকাস মোড চালু'
+                      : 'Focus ON'
+                    : bn
+                      ? 'ফোকাস মোড'
+                      : 'Focus Mode'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSpotlightOpen(true)}
+                className="inline-flex items-center gap-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-3 py-1.5 text-xs text-zinc-500 hover:border-violet-400 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
+              >
+                <Search className="h-3.5 w-3.5 text-violet-500" />
+                <span>{bn ? 'দ্রুত খুঁজুন...' : 'Study Spotlight...'}</span>
+                <kbd className="rounded bg-zinc-200/80 dark:bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px]">
+                  ⌘K
+                </kbd>
+              </button>
               <div
                 role="group"
                 aria-label={bn ? 'ভাষা মোড' : 'Language mode'}
@@ -1179,6 +1332,24 @@ export default function App() {
               </span>
             </div>
           </div>
+
+          {focusMode && (
+            <div className="border-b border-emerald-500/30 bg-emerald-50/90 dark:bg-emerald-950/35 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900 dark:text-emerald-200">
+              <span className="inline-flex items-center gap-2 font-medium">
+                <BellOff className="h-3.5 w-3.5 shrink-0" />
+                {bn
+                  ? 'ডিপ ফোকাস মোড সক্রিয় — পপআপ নোটিফিকেশন মিউট এবং স্টাডি ফিড ও গেমস ট্যাব লুকানো আছে।'
+                  : 'Deep Focus Mode active — incoming alerts are muted and Study Feed & Break Arena tabs are hidden.'}
+              </span>
+              <button
+                type="button"
+                onClick={toggleFocusMode}
+                className="rounded-lg border border-emerald-500/40 px-2.5 py-0.5 text-[11px] font-semibold hover:bg-emerald-500/15"
+              >
+                {bn ? 'ফোকাস বন্ধ করুন' : 'Exit Focus'}
+              </button>
+            </div>
+          )}
 
           {/* Offline Notice Banner */}
           {isOffline && (
@@ -1273,11 +1444,12 @@ export default function App() {
                     <SponsorAdBanner
                       placement="feed"
                       settings={monetizationSettings}
-                      ads={sponsorAds}
+                      ads={mergedAds}
                       isPro={hasProPass}
                       appLang={appLang}
                       onOpenMonetize={() => setActiveTab('monetize')}
                       onWatchSpotlight={handleOpenWatchBreak}
+                      adsLoading={remoteAdsLoading}
                       compact
                     />
                   </div>
@@ -1293,12 +1465,25 @@ export default function App() {
               )}
 
               {activeTab === 'messages' && currentUser && (
-                <MessagingView
-                  currentUser={currentUser}
-                  onlineUserIds={onlineUserIds}
-                  initialPeerId={dmPeerId}
-                  onViewProfile={openProfile}
-                />
+                requiresBiometricUnlock ? (
+                  <BiometricLockGate
+                    userId={currentUser.id}
+                    studentName={currentUser.full_name}
+                    areaLabelEn="Messages & Group Chat"
+                    areaLabelBn="মেসেজ ও গ্রুপ চ্যাট"
+                    appLang={appLang}
+                    onUnlocked={() => setBiometricUnlocked(true)}
+                    onReturnToStudy={() => setActiveTab('hub')}
+                  />
+                ) : (
+                  <MessagingView
+                    currentUser={currentUser}
+                    onlineUserIds={onlineUserIds}
+                    initialPeerId={dmPeerId}
+                    appLang={appLang}
+                    onViewProfile={openProfile}
+                  />
+                )
               )}
 
               {activeTab === 'notices' && currentUser && <NoticesView currentUser={currentUser} />}
@@ -1311,23 +1496,32 @@ export default function App() {
                     <SponsorAdBanner
                       placement="feed"
                       settings={monetizationSettings}
-                      ads={sponsorAds}
+                      ads={mergedAds}
                       isPro={hasProPass}
                       appLang={appLang}
                       onOpenMonetize={() => setActiveTab('monetize')}
                       onWatchSpotlight={handleOpenWatchBreak}
+                      adsLoading={remoteAdsLoading}
                       compact
                     />
                   </div>
                   <ResourceLibraryView
                     currentUser={currentUser}
                     bookmarkedResourceIds={bookmarkedResourceIds}
+                    isPro={hasProPass || currentUser.role === 'admin'}
+                    appLang={appLang}
+                    onOpenMonetize={() => setActiveTab('monetize')}
                   />
                 </div>
               )}
 
               {activeTab === 'hub' && currentUser && (
-                <AcademicHubView currentUser={currentUser} appLang={appLang} />
+                <AcademicHubView
+                  currentUser={currentUser}
+                  appLang={appLang}
+                  isPro={hasProPass || currentUser.role === 'admin'}
+                  onOpenMonetize={() => setActiveTab('monetize')}
+                />
               )}
 
               {activeTab === 'formulas' && currentUser && (
@@ -1336,11 +1530,12 @@ export default function App() {
                     <SponsorAdBanner
                       placement="formulas"
                       settings={monetizationSettings}
-                      ads={sponsorAds}
+                      ads={mergedAds}
                       isPro={hasProPass}
                       appLang={appLang}
                       onOpenMonetize={() => setActiveTab('monetize')}
                       onWatchSpotlight={handleOpenWatchBreak}
+                      adsLoading={remoteAdsLoading}
                       compact
                     />
                   </div>
@@ -1360,7 +1555,14 @@ export default function App() {
                 />
               )}
 
-              {activeTab === 'lab3d' && <ThreeLabView />}
+              {activeTab === 'lab3d' && (
+                <ThreeLabView
+                  key={labTarget.nonce}
+                  appLang={appLang}
+                  initialModule={labTarget.module}
+                  initialBioModel={labTarget.bioModel}
+                />
+              )}
 
               {activeTab === 'campus-map' && <CampusMapView />}
 
@@ -1370,11 +1572,12 @@ export default function App() {
                     <SponsorAdBanner
                       placement="games"
                       settings={monetizationSettings}
-                      ads={sponsorAds}
+                      ads={mergedAds}
                       isPro={hasProPass}
                       appLang={appLang}
                       onOpenMonetize={() => setActiveTab('monetize')}
                       onWatchSpotlight={handleOpenWatchBreak}
+                      adsLoading={remoteAdsLoading}
                       compact
                     />
                   </div>
@@ -1391,7 +1594,7 @@ export default function App() {
                   currentUser={currentUser}
                   appLang={appLang}
                   settings={monetizationSettings}
-                  ads={sponsorAds}
+                  ads={mergedAds}
                   myProPass={myProPass}
                   orders={proOrders}
                 />
@@ -1407,29 +1610,44 @@ export default function App() {
               )}
 
               {activeTab === 'profile' && currentUser && (
-                <div className="space-y-4">
-                  <ProfileView
-                    profileUserId={profileUserId ?? currentUser.id}
-                    currentUser={currentUser}
-                    onlineUserIds={onlineUserIds}
-                    bookmarks={bookmarks}
-                    bookmarkedPostIds={bookmarkedPostIds}
-                    onProfileUpdated={(u) => setCurrentUser(u)}
-                    onViewProfile={openProfile}
-                    onMessageUser={openDirectMessage}
+                (profileUserId === null || profileUserId === currentUser.id) && requiresBiometricUnlock ? (
+                  <BiometricLockGate
+                    userId={currentUser.id}
+                    studentName={currentUser.full_name}
+                    areaLabelEn="Student Profile"
+                    areaLabelBn="শিক্ষার্থী প্রোফাইল"
+                    appLang={appLang}
+                    onUnlocked={() => setBiometricUnlocked(true)}
+                    onReturnToStudy={() => setActiveTab('hub')}
                   />
-                  {(profileUserId === null || profileUserId === currentUser.id) && (
-                    <div className="px-6 pb-8 md:hidden">
-                      <button
-                        type="button"
-                        onClick={handleLogout}
-                        className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 py-2.5 text-xs font-medium text-zinc-600 dark:text-zinc-400"
-                      >
-                        Sign Out of HSC ULTIMATE OS
-                      </button>
-                    </div>
-                  )}
-                </div>
+                ) : (
+                  <div className="space-y-4">
+                    <ProfileView
+                      profileUserId={profileUserId ?? currentUser.id}
+                      currentUser={currentUser}
+                      onlineUserIds={onlineUserIds}
+                      bookmarks={bookmarks}
+                      bookmarkedPostIds={bookmarkedPostIds}
+                      appLang={appLang}
+                      onProfileUpdated={(u) => setCurrentUser(u)}
+                      onViewProfile={openProfile}
+                      onMessageUser={openDirectMessage}
+                      onBiometricChanged={refreshBiometricStatus}
+                      onLockNow={() => setBiometricUnlocked(false)}
+                    />
+                    {(profileUserId === null || profileUserId === currentUser.id) && (
+                      <div className="px-6 pb-8 md:hidden">
+                        <button
+                          type="button"
+                          onClick={handleLogout}
+                          className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 py-2.5 text-xs font-medium text-zinc-600 dark:text-zinc-400"
+                        >
+                          Sign Out of HSC ULTIMATE OS
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )
               )}
 
               {activeTab === 'admin' && currentUser?.role === 'admin' && (
@@ -1483,11 +1701,12 @@ export default function App() {
           <SponsorAdBanner
             placement="rail"
             settings={monetizationSettings}
-            ads={sponsorAds}
+            ads={mergedAds}
             isPro={hasProPass}
             appLang={appLang}
             onOpenMonetize={() => setActiveTab('monetize')}
             onWatchSpotlight={handleOpenWatchBreak}
+            adsLoading={remoteAdsLoading}
             compact
           />
 
@@ -1647,10 +1866,23 @@ export default function App() {
           rewardLabelEn={`Unlock ${monetizationSettings.rewarded_pass_hours}h Ad-Free Pro Pass`}
           rewardLabelBn={`${monetizationSettings.rewarded_pass_hours} ঘণ্টার প্রো পাস চালু করুন`}
           settings={monetizationSettings}
-          ads={sponsorAds}
+          ads={mergedAds}
           appLang={appLang}
           preferredAd={interstitialAd}
           isPro={hasProPass}
+        />
+      )}
+
+      {currentUser && (
+        <StudyCommandPalette
+          open={spotlightOpen}
+          appLang={appLang}
+          onClose={() => setSpotlightOpen(false)}
+          onNavigateTab={(tab) => setActiveTab(tab)}
+          onOpenLabModel={(module, bioModel) => {
+            setLabTarget((prev) => ({ module, bioModel, nonce: prev.nonce + 1 }));
+            setActiveTab('lab3d');
+          }}
         />
       )}
     </div>

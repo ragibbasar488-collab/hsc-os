@@ -1,17 +1,22 @@
 import {
   BookOpen,
   Bookmark,
+  Crown,
   Download,
   ExternalLink,
   FileText,
+  FlaskConical,
   Globe,
   Layers,
   Paperclip,
   Youtube,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { HSC_CURATED_PDF_PACKS } from '../data/hscPdfPacks';
+import { HSC_PRACTICAL_PDFS } from '../data/hscPracticalPdfs';
 import { formatFileSize, formatRelativeTime, validateSafeExternalUrl } from '../lib/api';
 import { getDeckStats } from '../lib/flashcards';
+import { tLabel, type AppLanguage } from '../lib/i18n';
 import { downloadCloudMedia, getFileTypeBadge, isInlinePreviewableFile } from '../lib/media';
 import {
   subscribeToSharedResourceDocuments,
@@ -20,6 +25,8 @@ import {
 } from '../lib/store';
 import type { FlashcardDeck, SharedStudyDocument, User } from '../types';
 import { FlashcardsTool } from './FlashcardsTool';
+import { PdfPackDownloader } from './PdfPackDownloader';
+import { PracticalPdfLibrary } from './PracticalPdfLibrary';
 
 interface EducationResource {
   id: string;
@@ -65,14 +72,30 @@ const RAW_RESOURCES: EducationResource[] = [
   },
 ];
 
-type ResourceFilter = 'All' | 'Official Bangladesh' | 'Learning' | 'Shared Documents' | 'Flashcards';
+type ResourceFilter =
+  | 'All'
+  | 'Practical'
+  | 'PDF Packs'
+  | 'Official Bangladesh'
+  | 'Learning'
+  | 'Shared Documents'
+  | 'Flashcards';
 
 interface ResourceLibraryViewProps {
   currentUser: User;
   bookmarkedResourceIds: Set<string>;
+  isPro?: boolean;
+  appLang?: AppLanguage;
+  onOpenMonetize?: () => void;
 }
 
-export function ResourceLibraryView({ currentUser, bookmarkedResourceIds }: ResourceLibraryViewProps) {
+export function ResourceLibraryView({
+  currentUser,
+  bookmarkedResourceIds,
+  isPro = false,
+  appLang = 'en',
+  onOpenMonetize = () => {},
+}: ResourceLibraryViewProps) {
   const [filter, setFilter] = useState<ResourceFilter>('All');
   const [sharedDocs, setSharedDocs] = useState<SharedStudyDocument[]>([]);
   const [loadingDocs, setLoadingDocs] = useState(true);
@@ -126,8 +149,14 @@ export function ResourceLibraryView({ currentUser, bookmarkedResourceIds }: Reso
       Boolean(item.safeUrl) && (filter === 'All' || item.category === filter)
   );
 
+  const showPractical = filter === 'Practical';
+  const showPdfPacks = filter === 'PDF Packs';
   const showFlashcards = filter === 'Flashcards';
-  const showCurated = filter !== 'Shared Documents' && filter !== 'Flashcards';
+  const showCurated =
+    filter !== 'Practical' &&
+    filter !== 'Shared Documents' &&
+    filter !== 'Flashcards' &&
+    filter !== 'PDF Packs';
   const showSharedDocs = filter === 'All' || filter === 'Shared Documents';
 
   const handleBookmarkResource = async (res: {
@@ -177,7 +206,17 @@ export function ResourceLibraryView({ currentUser, bookmarkedResourceIds }: Reso
         </div>
 
         <div className="inline-flex flex-wrap rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 p-1 text-xs">
-          {(['All', 'Official Bangladesh', 'Learning', 'Shared Documents', 'Flashcards'] as const).map((tab) => (
+          {(
+            [
+              'All',
+              'Practical',
+              'PDF Packs',
+              'Official Bangladesh',
+              'Learning',
+              'Shared Documents',
+              'Flashcards',
+            ] as const
+          ).map((tab) => (
             <button
               key={tab}
               type="button"
@@ -188,7 +227,27 @@ export function ResourceLibraryView({ currentUser, bookmarkedResourceIds }: Reso
                   : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
               }`}
             >
-              <span>{tab}</span>
+              {tab === 'Practical' && <FlaskConical className="h-3.5 w-3.5 text-emerald-500" />}
+              {tab === 'PDF Packs' && <Crown className="h-3.5 w-3.5 text-amber-500" />}
+              <span>
+                {tab === 'All'
+                  ? tLabel(appLang, 'All', 'সকল')
+                  : tab === 'Practical'
+                    ? tLabel(appLang, 'Practical PDF', 'ব্যবহারিক PDF')
+                    : tab === 'PDF Packs'
+                      ? tLabel(appLang, 'PDF Packs', 'PDF প্যাক')
+                      : tab}
+              </span>
+              {tab === 'Practical' && (
+                <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-700 dark:text-emerald-300 tabular-nums">
+                  {HSC_PRACTICAL_PDFS.length}
+                </span>
+              )}
+              {tab === 'PDF Packs' && (
+                <span className="rounded-md bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-700 dark:text-amber-300 tabular-nums">
+                  {HSC_CURATED_PDF_PACKS.length}
+                </span>
+              )}
               {tab === 'Flashcards' && totalDueFlashcards > 0 && (
                 <span className="rounded-md bg-violet-600 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white tabular-nums">
                   {totalDueFlashcards}
@@ -206,32 +265,106 @@ export function ResourceLibraryView({ currentUser, bookmarkedResourceIds }: Reso
       )}
 
       {filter === 'All' && (
-        <section className="rounded-2xl border border-violet-200 dark:border-violet-800/60 bg-violet-50/60 dark:bg-violet-950/20 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-start gap-3 min-w-0">
-            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-600 text-white">
-              <Layers className="h-5 w-5" />
-            </span>
-            <div className="min-w-0">
-              <h2 className="font-display text-sm font-bold text-zinc-950 dark:text-zinc-50">
-                Study Flashcards & Spaced Repetition
-              </h2>
-              <p className="text-xs text-zinc-600 dark:text-zinc-400 mt-0.5">
-                {decks.length === 0
-                  ? 'Create custom card decks with 3D flip animations and SM-2 spaced repetition scheduling.'
-                  : `${decks.length} custom ${decks.length === 1 ? 'deck' : 'decks'} · ${totalDueFlashcards} card${totalDueFlashcards === 1 ? '' : 's'} due for review.`}
-              </p>
+        <div className="grid gap-3 lg:grid-cols-3">
+          <section className="rounded-2xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/70 dark:bg-emerald-950/20 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-start gap-3 min-w-0">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white">
+                <FlaskConical className="h-5 w-5" />
+              </span>
+              <div className="min-w-0">
+                <h2 className="font-display text-sm font-bold text-zinc-950 dark:text-zinc-50">
+                  {tLabel(appLang, 'HSC Practical PDFs', 'HSC ব্যবহারিক (Practical) PDF')}
+                </h2>
+                <p className="text-xs text-zinc-600 dark:text-zinc-400 mt-0.5">
+                  {tLabel(
+                    appLang,
+                    `${HSC_PRACTICAL_PDFS.length} NCTB lab sheets + Viva Q&A & classmate PDFs.`,
+                    `${HSC_PRACTICAL_PDFS.length}টি NCTB ল্যাব শিট, ভাইভা ও সহপাঠীদের শেয়ারকৃত PDF।`
+                  )}
+                </p>
+              </div>
             </div>
-          </div>
 
-          <button
-            type="button"
-            onClick={() => setFilter('Flashcards')}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-500 transition-colors shrink-0"
-          >
-            <Layers className="h-3.5 w-3.5" />
-            <span>Open Flashcards</span>
-          </button>
-        </section>
+            <button
+              type="button"
+              onClick={() => setFilter('Practical')}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 transition-colors shrink-0"
+            >
+              <FlaskConical className="h-3.5 w-3.5" />
+              <span>{tLabel(appLang, 'Open Practicals', 'ব্যবহারিক খুলুন')}</span>
+            </button>
+          </section>
+
+          <section className="rounded-2xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/20 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-start gap-3 min-w-0">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500 text-white">
+                <Crown className="h-5 w-5" />
+              </span>
+              <div className="min-w-0">
+                <h2 className="font-display text-sm font-bold text-zinc-950 dark:text-zinc-50">
+                  {tLabel(appLang, 'HSC Pro PDF Study Packs', 'HSC প্রো PDF স্টাডি প্যাক')}
+                </h2>
+                <p className="text-xs text-zinc-600 dark:text-zinc-400 mt-0.5">
+                  {HSC_CURATED_PDF_PACKS.length} curated exam notes &amp; formula sheets ready for{' '}
+                  {isPro ? 'instant .pdf download.' : 'Pro pass holders.'}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setFilter('PDF Packs')}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-500 transition-colors shrink-0"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>{tLabel(appLang, 'Browse PDF Packs', 'PDF প্যাক দেখুন')}</span>
+            </button>
+          </section>
+
+          <section className="rounded-2xl border border-violet-200 dark:border-violet-800/60 bg-violet-50/60 dark:bg-violet-950/20 p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-start gap-3 min-w-0">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-600 text-white">
+                <Layers className="h-5 w-5" />
+              </span>
+              <div className="min-w-0">
+                <h2 className="font-display text-sm font-bold text-zinc-950 dark:text-zinc-50">
+                  {tLabel(appLang, 'Study Flashcards', 'স্টাডি ফ্ল্যাশকার্ড')}
+                </h2>
+                <p className="text-xs text-zinc-600 dark:text-zinc-400 mt-0.5">
+                  {decks.length === 0
+                    ? 'Create custom card decks with 3D flip animations and SM-2 spaced repetition scheduling.'
+                    : `${decks.length} custom ${decks.length === 1 ? 'deck' : 'decks'} · ${totalDueFlashcards} card${totalDueFlashcards === 1 ? '' : 's'} due for review.`}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setFilter('Flashcards')}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-500 transition-colors shrink-0"
+            >
+              <Layers className="h-3.5 w-3.5" />
+              <span>{tLabel(appLang, 'Open Flashcards', 'ফ্ল্যাশকার্ড খুলুন')}</span>
+            </button>
+          </section>
+        </div>
+      )}
+
+      {showPractical && (
+        <PracticalPdfLibrary
+          studentName={currentUser.full_name}
+          sharedDocs={sharedDocs}
+          appLang={appLang}
+        />
+      )}
+
+      {showPdfPacks && (
+        <PdfPackDownloader
+          currentUser={currentUser}
+          isPro={isPro}
+          appLang={appLang}
+          onOpenMonetize={onOpenMonetize}
+        />
       )}
 
       {showFlashcards && (
