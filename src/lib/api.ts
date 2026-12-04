@@ -107,6 +107,33 @@ export function sanitizeFilename(name?: string | null): string {
   return safe.slice(0, 120);
 }
 
+export const HSC_BATCH_OPTIONS = [
+  'HSC 2024',
+  'HSC 2025',
+  'HSC 2026',
+  'HSC 2027',
+  'HSC 2028',
+  'HSC 2029',
+  'HSC 2030',
+] as const;
+
+export type HscBatchOption = (typeof HSC_BATCH_OPTIONS)[number];
+
+export function isValidHscBatch(val?: string | null): val is HscBatchOption {
+  const trimmed = (val || '').trim();
+  return (HSC_BATCH_OPTIONS as readonly string[]).includes(trimmed);
+}
+
+export function isValidDateOfBirth(val?: string | null): boolean {
+  const trimmed = (val || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return false;
+  const parsed = Date.parse(`${trimmed}T00:00:00Z`);
+  if (Number.isNaN(parsed)) return false;
+  const year = Number(trimmed.slice(0, 4));
+  const currentYear = new Date().getUTCFullYear();
+  return year >= 1990 && year <= currentYear - 10;
+}
+
 export function validateSafeExternalUrl(raw?: string | null): string | null {
   const trimmed = (raw || '').trim();
   if (!trimmed) return null;
@@ -120,6 +147,17 @@ export function validateSafeExternalUrl(raw?: string | null): string | null {
   } catch {
     return null;
   }
+}
+
+export function validateSafeAttachmentUrl(raw?: string | null): string | null {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('/api/files/')) {
+    if (/[<>'"`\s\\]/.test(trimmed)) return null;
+    if (!/^\/api\/files\/[a-zA-Z0-9_.\-/]+$/.test(trimmed)) return null;
+    return trimmed;
+  }
+  return validateSafeExternalUrl(trimmed);
 }
 
 export function getInitials(name?: string): string {

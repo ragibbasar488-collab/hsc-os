@@ -13,7 +13,14 @@ import {
   Upload,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { BATCH_SECTIONS, isOfficialAcademicGroup, normalizeAcademicGroup } from '../lib/api';
+import {
+  BATCH_SECTIONS,
+  HSC_BATCH_OPTIONS,
+  isOfficialAcademicGroup,
+  isValidDateOfBirth,
+  isValidHscBatch,
+  normalizeAcademicGroup,
+} from '../lib/api';
 import {
   firebaseAuth,
   getStoredRememberMe,
@@ -21,12 +28,13 @@ import {
   setAuthPersistence,
 } from '../lib/firebase';
 import { uploadCloudMedia } from '../lib/media';
+import { isValidGender } from '../lib/social';
 import {
   redeemInviteCodeForPendingUser,
   saveProfileData,
   syncAuthenticatedUser,
 } from '../lib/store';
-import type { User } from '../types';
+import type { User, UserGender } from '../types';
 import { Avatar } from './Avatar';
 
 interface AuthGateProps {
@@ -36,6 +44,8 @@ interface AuthGateProps {
   onAuthenticated: (user: User) => void;
   onRefreshStatus: () => Promise<void>;
   onLogout: () => Promise<void>;
+  onBackToPublic?: () => void;
+  initialMode?: 'login' | 'register';
 }
 
 export function AuthGate({
@@ -45,18 +55,30 @@ export function AuthGate({
   onAuthenticated,
   onRefreshStatus,
   onLogout,
+  onBackToPublic,
+  initialMode = 'login',
 }: AuthGateProps) {
-  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [mode, setMode] = useState<'login' | 'register'>(initialMode);
+  useEffect(() => {
+    setMode(initialMode);
+  }, [initialMode]);
   const [joinMethod, setJoinMethod] = useState<'invite' | 'approval'>('invite');
+  const [joinGender, setJoinGender] = useState<UserGender | ''>('');
   const [inviteCode, setInviteCode] = useState('');
   const [pendingInviteCode, setPendingInviteCode] = useState('');
 
   const [setupName, setSetupName] = useState(currentUser?.full_name || '');
   const [setupNickname, setSetupNickname] = useState(currentUser?.nickname || '');
+  const [setupDob, setSetupDob] = useState(currentUser?.date_of_birth || '');
+  const [setupBatch, setSetupBatch] = useState(currentUser?.hsc_batch || '');
+  const [setupCollege, setSetupCollege] = useState(currentUser?.college_name || '');
   const [setupSection, setSetupSection] = useState(() => {
     const norm = normalizeAcademicGroup(currentUser?.section);
     return isOfficialAcademicGroup(norm) ? norm : '';
   });
+  const [setupGender, setSetupGender] = useState<UserGender | ''>(() =>
+    isValidGender(currentUser?.gender) ? currentUser.gender : ''
+  );
   const [setupBio, setSetupBio] = useState(currentUser?.bio || '');
   const [setupAvatar, setSetupAvatar] = useState(currentUser?.avatar_url || '');
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
@@ -71,11 +93,29 @@ export function AuthGate({
     if (!currentUser) return;
     setSetupName((prev) => prev || currentUser.full_name || '');
     setSetupNickname((prev) => prev || currentUser.nickname || '');
+    setSetupDob((prev) => prev || currentUser.date_of_birth || '');
+    setSetupBatch((prev) => prev || currentUser.hsc_batch || '');
+    setSetupCollege((prev) => prev || currentUser.college_name || '');
     const norm = normalizeAcademicGroup(currentUser.section);
     setSetupSection(isOfficialAcademicGroup(norm) ? norm : '');
+    setSetupGender((prev) =>
+      isValidGender(currentUser.gender) ? currentUser.gender : prev || joinGender || ''
+    );
     setSetupBio((prev) => prev || currentUser.bio || '');
     setSetupAvatar((prev) => prev || currentUser.avatar_url || '');
-  }, [currentUser?.id, currentUser?.section, currentUser?.full_name, currentUser?.nickname, currentUser?.bio, currentUser?.avatar_url]);
+  }, [
+    currentUser?.id,
+    currentUser?.section,
+    currentUser?.gender,
+    currentUser?.full_name,
+    currentUser?.nickname,
+    currentUser?.date_of_birth,
+    currentUser?.hsc_batch,
+    currentUser?.college_name,
+    currentUser?.bio,
+    currentUser?.avatar_url,
+    joinGender,
+  ]);
 
   if (
     currentUser &&
@@ -230,7 +270,13 @@ export function AuthGate({
   const needsProfileCompletion = Boolean(
     currentUser &&
       currentUser.status === 'approved' &&
-      (currentUser.profile_completed === 0 || !isOfficialAcademicGroup(currentUser.section))
+      (currentUser.profile_completed === 0 ||
+        !currentUser.full_name?.trim() ||
+        !isValidDateOfBirth(currentUser.date_of_birth) ||
+        !isValidHscBatch(currentUser.hsc_batch) ||
+        !currentUser.college_name?.trim() ||
+        !isOfficialAcademicGroup(currentUser.section) ||
+        !isValidGender(currentUser.gender))
   );
 
   if (currentUser && needsProfileCompletion) {
@@ -251,17 +297,42 @@ export function AuthGate({
 
     const handleCompleteProfile = async (e: React.FormEvent) => {
       e.preventDefault();
+      if (!setupName.trim()) {
+        setError('Please enter your Full Name.');
+        return;
+      }
+      if (!isValidDateOfBirth(setupDob)) {
+        setError('Please enter your Date of Birth.');
+        return;
+      }
+      if (!isValidHscBatch(setupBatch)) {
+        setError('Please select your HSC Batch (e.g. HSC 2027).');
+        return;
+      }
+      if (!setupCollege.trim()) {
+        setError('Please enter your College Name.');
+        return;
+      }
       if (!isOfficialAcademicGroup(setupSection)) {
         setError('Please select your HSC academic group (Science, Arts / Humanities, or Commerce / Business Studies).');
+        return;
+      }
+      const effectiveGender = isValidGender(currentUser.gender) ? currentUser.gender : setupGender;
+      if (!isValidGender(effectiveGender)) {
+        setError('Please select Male or Female. Gender cannot be changed once selected.');
         return;
       }
       setLoading(true);
       setError('');
       try {
         const updated = await saveProfileData(currentUser.id, {
-          fullName: setupName || currentUser.full_name,
-          nickname: setupNickname,
+          fullName: setupName.trim(),
+          nickname: setupNickname.trim(),
           section: setupSection,
+          gender: effectiveGender,
+          dateOfBirth: setupDob,
+          hscBatch: setupBatch,
+          collegeName: setupCollege.trim(),
           bio: setupBio,
           avatarUrl: setupAvatar || currentUser.avatar_url,
         });
@@ -341,6 +412,58 @@ export function AuthGate({
               </div>
             </div>
 
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                  Date of Birth <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={setupDob}
+                  max={new Date().toISOString().split('T')[0]}
+                  min="1990-01-01"
+                  onChange={(e) => setSetupDob(e.target.value)}
+                  className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3.5 py-2.5 text-sm focus:border-violet-500 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                  HSC Batch <span className="text-red-500">*</span>
+                </label>
+                <select
+                  required
+                  value={setupBatch}
+                  onChange={(e) => setSetupBatch(e.target.value)}
+                  className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3.5 py-2.5 text-sm focus:border-violet-500 focus:outline-none"
+                >
+                  <option value="" disabled>
+                    Select HSC Batch (e.g. HSC 2027)
+                  </option>
+                  {HSC_BATCH_OPTIONS.map((batch) => (
+                    <option key={batch} value={batch}>
+                      {batch}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                College Name <span className="text-red-500">*</span>
+              </label>
+              <input
+                type="text"
+                required
+                maxLength={140}
+                value={setupCollege}
+                onChange={(e) => setSetupCollege(e.target.value)}
+                placeholder="e.g. Dhaka College / Viqarunnisa Noon College"
+                className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3.5 py-2.5 text-sm focus:border-violet-500 focus:outline-none"
+              />
+            </div>
+
             <div>
               <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
                 HSC Academic Group <span className="text-red-500">*</span>
@@ -360,6 +483,40 @@ export function AuthGate({
                   </option>
                 ))}
               </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">
+                Gender (Permanent · Locked once selected) <span className="text-red-500">*</span>
+              </label>
+              <div className="grid grid-cols-2 gap-2.5">
+                {(['male', 'female'] as const).map((g) => {
+                  const locked = isValidGender(currentUser.gender);
+                  const active = setupGender === g;
+                  return (
+                    <button
+                      key={g}
+                      type="button"
+                      disabled={locked}
+                      onClick={() => setSetupGender(g)}
+                      className={`rounded-xl border px-3.5 py-2.5 text-sm font-semibold transition-all ${
+                        active
+                          ? g === 'male'
+                            ? 'border-sky-500 bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300'
+                            : 'border-rose-500 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
+                          : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-zinc-700 dark:text-zinc-300 hover:border-violet-400'
+                      } disabled:opacity-60`}
+                    >
+                      {g === 'male' ? 'Male' : 'Female'}
+                    </button>
+                  );
+                })}
+              </div>
+              {isValidGender(currentUser.gender) && (
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1">
+                  Gender selection is permanently locked and cannot be switched.
+                </p>
+              )}
             </div>
 
             <div>
@@ -395,12 +552,20 @@ export function AuthGate({
   const handleGoogleClick = async () => {
     setError('');
     setInfoNotice('');
+    if (mode === 'register' && !isValidGender(joinGender)) {
+      setError('Please select Male or Female before joining HSC Ultimate OS.');
+      return;
+    }
     setGoogleLoading(true);
     try {
       await setAuthPersistence(rememberMe);
       const cred = await signInWithPopup(firebaseAuth, googleProvider);
       const codeToUse = mode === 'register' && joinMethod === 'invite' ? inviteCode.trim() : '';
-      const user = await syncAuthenticatedUser(cred.user, codeToUse);
+      const user = await syncAuthenticatedUser(
+        cred.user,
+        codeToUse,
+        mode === 'register' ? joinGender : undefined
+      );
       onAuthenticated(user);
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code;
@@ -439,14 +604,25 @@ export function AuthGate({
               HSC ULTIMATE OS
             </span>
           </div>
-          <button
-            type="button"
-            onClick={onToggleDark}
-            aria-label="Toggle color mode"
-            className="h-10 w-10 flex items-center justify-center rounded-xl border border-white/15 bg-black/40 text-zinc-200 hover:bg-white/10 transition-colors"
-          >
-            {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-          </button>
+          <div className="flex items-center gap-2">
+            {onBackToPublic && (
+              <button
+                type="button"
+                onClick={onBackToPublic}
+                className="rounded-xl border border-white/15 bg-black/40 px-3 py-2 text-xs font-semibold text-zinc-200 hover:bg-white/10 transition-colors"
+              >
+                Study Guides
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onToggleDark}
+              aria-label="Toggle color mode"
+              className="h-10 w-10 flex items-center justify-center rounded-xl border border-white/15 bg-black/40 text-zinc-200 hover:bg-white/10 transition-colors"
+            >
+              {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+          </div>
         </div>
 
         <div className="relative z-10 my-10 lg:my-0 max-w-xl">
@@ -518,6 +694,36 @@ export function AuthGate({
 
           {mode === 'register' && (
             <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-zinc-700 dark:text-zinc-300 mb-1.5">
+                  Select Gender (Required) <span className="text-red-500">*</span>
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  {(['male', 'female'] as const).map((g) => {
+                    const selected = joinGender === g;
+                    return (
+                      <button
+                        key={g}
+                        type="button"
+                        onClick={() => {
+                          setJoinGender(g);
+                          setError('');
+                        }}
+                        className={`rounded-xl border px-3 py-2.5 text-xs font-semibold transition-colors ${
+                          selected
+                            ? g === 'male'
+                              ? 'border-sky-500 bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300'
+                              : 'border-rose-500 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
+                            : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:border-violet-400'
+                        }`}
+                      >
+                        {g === 'male' ? 'Male (Male-Only Group)' : 'Female (Female-Only Group)'}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
                 <button
                   type="button"

@@ -4,19 +4,25 @@ import {
   Check,
   Edit3,
   Eye,
+  FileText,
+  FileUp,
   Flame,
+  Gamepad2,
   Layers,
   Lightbulb,
   ListPlus,
+  Loader2,
   Plus,
   RotateCcw,
   Search,
   Shuffle,
   Sparkles,
   Trash2,
+  Trophy,
+  X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { formatRelativeTime } from '../lib/api';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { formatFileSize, formatRelativeTime } from '../lib/api';
 import {
   FLASHCARD_SUBJECT_PRESETS,
   MAX_CARDS_PER_DECK,
@@ -30,25 +36,44 @@ import {
   previewNextIntervalLabel,
   resetCardProgress,
 } from '../lib/flashcards';
+import { tLabel, type AppLanguage } from '../lib/i18n';
 import {
   createFlashcardDeck,
   deleteFlashcardDeck,
   updateFlashcardDeck,
 } from '../lib/store';
+import { generateFlashcardsFromPdf } from '../lib/studyApi';
 import type { FlashcardDeck, FlashcardItem, FlashcardRating, User } from '../types';
+import { InteractiveFlashcardArena } from './InteractiveFlashcardArena';
 
 interface FlashcardsToolProps {
   currentUser: User;
   decks: FlashcardDeck[];
   loading: boolean;
+  appLang?: AppLanguage;
+  openPdfGeneratorNonce?: number;
 }
 
 type FlashcardWorkspaceMode =
   | { kind: 'library' }
   | { kind: 'edit'; deckId: string }
-  | { kind: 'study'; deckId: string; studyType: 'due' | 'all' };
+  | { kind: 'study'; deckId: string; studyType: 'due' | 'all' }
+  | { kind: 'arena'; deckId: string };
 
-export function FlashcardsTool({ currentUser, decks, loading }: FlashcardsToolProps) {
+interface DraftGeneratedCard {
+  tempId: string;
+  front: string;
+  back: string;
+  hint: string;
+}
+
+export function FlashcardsTool({
+  currentUser,
+  decks,
+  loading,
+  appLang = 'en',
+  openPdfGeneratorNonce = 0,
+}: FlashcardsToolProps) {
   const [mode, setMode] = useState<FlashcardWorkspaceMode>({ kind: 'library' });
   const [searchQuery, setSearchQuery] = useState('');
   const [subjectFilter, setSubjectFilter] = useState<string>('All');
@@ -62,9 +87,37 @@ export function FlashcardsTool({ currentUser, decks, loading }: FlashcardsToolPr
   const [newDeckBulk, setNewDeckBulk] = useState('');
   const [creatingDeck, setCreatingDeck] = useState(false);
 
+  // PDF-to-Flashcards AI Generator State
+  const [pdfCreateOpen, setPdfCreateOpen] = useState(false);
+  const [pdfFile, setPdfFile] = useState<File | null>(null);
+  const [pdfCardCount, setPdfCardCount] = useState<number>(12);
+  const [pdfSubject, setPdfSubject] = useState<string>(FLASHCARD_SUBJECT_PRESETS[0]);
+  const [pdfLang, setPdfLang] = useState<'en' | 'bn'>(appLang);
+  const [pdfFocusTopic, setPdfFocusTopic] = useState('');
+  const [generatingFromPdf, setGeneratingFromPdf] = useState(false);
+  const [savingGeneratedDeck, setSavingGeneratedDeck] = useState(false);
+  const [generatedTitle, setGeneratedTitle] = useState('');
+  const [generatedSubject, setGeneratedSubject] = useState<string>(FLASHCARD_SUBJECT_PRESETS[0]);
+  const [generatedDescription, setGeneratedDescription] = useState('');
+  const [generatedCards, setGeneratedCards] = useState<DraftGeneratedCard[]>([]);
+  const pdfInputRef = useRef<HTMLInputElement | null>(null);
+
   // Delete Deck Confirmation State
   const [confirmDeleteDeckId, setConfirmDeleteDeckId] = useState<string | null>(null);
   const [deletingDeckId, setDeletingDeckId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (openPdfGeneratorNonce > 0) {
+      setMode({ kind: 'library' });
+      setCreateOpen(false);
+      setPdfCreateOpen(true);
+      setError('');
+    }
+  }, [openPdfGeneratorNonce]);
+
+  useEffect(() => {
+    setPdfLang(appLang);
+  }, [appLang]);
 
   const activeDeck = useMemo(() => {
     if (mode.kind === 'library') return null;
@@ -164,6 +217,116 @@ export function FlashcardsTool({ currentUser, decks, loading }: FlashcardsToolPr
     }
   };
 
+  const handlePdfFileSelect = (file: File | null | undefined) => {
+    if (!file) return;
+    const isPdf =
+      file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+    if (!isPdf) {
+      setError('Only PDF (.pdf) files are supported for flashcard generation.');
+      return;
+    }
+    if (file.size > 20 * 1024 * 1024) {
+      setError('PDF exceeds the 20 MB limit. Please select a smaller PDF file.');
+      return;
+    }
+    setError('');
+    setPdfFile(file);
+  };
+
+  const handleGenerateFromPdf = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pdfFile) {
+      setError('Please upload a PDF file first.');
+      return;
+    }
+    setGeneratingFromPdf(true);
+    setError('');
+    try {
+      const result = await generateFlashcardsFromPdf({
+        file: pdfFile,
+        cardCount: pdfCardCount,
+        subject: pdfSubject,
+        language: pdfLang,
+        focusTopic: pdfFocusTopic,
+      });
+      if (!result.cards || result.cards.length === 0) {
+        throw new Error('Could not extract study concepts from this PDF. Try another file or focus topic.');
+      }
+      setGeneratedTitle(result.title || pdfFile.name.replace(/\.pdf$/i, ''));
+      setGeneratedSubject(result.subject || pdfSubject);
+      setGeneratedDescription(result.description || `Generated from ${pdfFile.name}`);
+      setGeneratedCards(
+        result.cards.map((c, idx) => ({
+          tempId: `pdf_${Date.now()}_${idx}`,
+          front: c.front,
+          back: c.back,
+          hint: c.hint || '',
+        }))
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'PDF flashcard generation failed.');
+    } finally {
+      setGeneratingFromPdf(false);
+    }
+  };
+
+  const handleSaveGeneratedDeck = async (startArenaImmediately: boolean) => {
+    const cleanTitle = generatedTitle.trim();
+    const validCards = generatedCards.filter((c) => c.front.trim() && c.back.trim());
+    if (!cleanTitle) {
+      setError('Please provide a deck title before saving.');
+      return;
+    }
+    if (validCards.length === 0) {
+      setError('Keep at least one valid flashcard before saving.');
+      return;
+    }
+    setSavingGeneratedDeck(true);
+    setError('');
+    try {
+      const items = validCards.slice(0, MAX_CARDS_PER_DECK).map((c) =>
+        createFlashcardItem({
+          front: c.front,
+          back: c.back,
+          hint: c.hint,
+        })
+      );
+      const created = await createFlashcardDeck(currentUser.id, {
+        title: cleanTitle,
+        subject: generatedSubject || pdfSubject,
+        description: generatedDescription.trim(),
+        cards: items,
+      });
+      setPdfFile(null);
+      setPdfFocusTopic('');
+      setGeneratedCards([]);
+      setGeneratedTitle('');
+      setGeneratedDescription('');
+      setPdfCreateOpen(false);
+      setMode(
+        startArenaImmediately
+          ? { kind: 'arena', deckId: created.id }
+          : { kind: 'edit', deckId: created.id }
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save generated flashcard deck.');
+    } finally {
+      setSavingGeneratedDeck(false);
+    }
+  };
+
+  if (mode.kind === 'arena' && activeDeck) {
+    return (
+      <InteractiveFlashcardArena
+        currentUser={currentUser}
+        deck={activeDeck}
+        appLang={appLang}
+        onBack={() => setMode({ kind: 'library' })}
+        onOpenSm2Study={() => setMode({ kind: 'study', deckId: activeDeck.id, studyType: 'all' })}
+      />
+    );
+  }
+
   if (mode.kind === 'study' && activeDeck) {
     return (
       <FlashcardStudySession
@@ -173,6 +336,7 @@ export function FlashcardsTool({ currentUser, decks, loading }: FlashcardsToolPr
         onBack={() => setMode({ kind: 'library' })}
         onOpenEditor={() => setMode({ kind: 'edit', deckId: activeDeck.id })}
         onSwitchToAll={() => setMode({ kind: 'study', deckId: activeDeck.id, studyType: 'all' })}
+        onStartArena={() => setMode({ kind: 'arena', deckId: activeDeck.id })}
       />
     );
   }
@@ -186,6 +350,7 @@ export function FlashcardsTool({ currentUser, decks, loading }: FlashcardsToolPr
         onStartStudy={(studyType) =>
           setMode({ kind: 'study', deckId: activeDeck.id, studyType })
         }
+        onStartArena={() => setMode({ kind: 'arena', deckId: activeDeck.id })}
       />
     );
   }
@@ -244,22 +409,364 @@ export function FlashcardsTool({ currentUser, decks, loading }: FlashcardsToolPr
           </select>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setError('');
-            setCreateOpen((v) => !v);
-          }}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-500 transition-colors"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          <span>{createOpen ? 'Close Creator' : 'New Flashcard Deck'}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setError('');
+              setCreateOpen(false);
+              setPdfCreateOpen((v) => !v);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-violet-300 dark:border-violet-700 bg-violet-500/10 px-4 py-2 text-xs font-semibold text-violet-700 dark:text-violet-300 hover:bg-violet-500/20 transition-colors"
+          >
+            <FileUp className="h-3.5 w-3.5" />
+            <span>
+              {pdfCreateOpen
+                ? tLabel(appLang, 'Close PDF Generator', 'PDF জেনারেটর বন্ধ করুন')
+                : tLabel(appLang, 'Generate from PDF', 'PDF থেকে ফ্ল্যাশকার্ড')}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setError('');
+              setPdfCreateOpen(false);
+              setCreateOpen((v) => !v);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-500 transition-colors"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>
+              {createOpen
+                ? tLabel(appLang, 'Close Creator', 'ক্রিয়েটর বন্ধ করুন')
+                : tLabel(appLang, 'New Flashcard Deck', 'নতুন ফ্ল্যাশকার্ড ডেক')}
+            </span>
+          </button>
+        </div>
       </div>
 
       {error && (
         <div className="rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 px-4 py-2.5 text-xs text-red-700 dark:text-red-300">
           {error}
+        </div>
+      )}
+
+      {/* PDF-to-Flashcards AI Generator Panel */}
+      {pdfCreateOpen && (
+        <div className="rounded-2xl border border-violet-300 dark:border-violet-800/70 bg-gradient-to-br from-violet-50/60 via-white to-sky-50/40 dark:from-violet-950/25 dark:via-zinc-950 dark:to-slate-950 p-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-600 text-white">
+                <Sparkles className="h-5 w-5" />
+              </span>
+              <div>
+                <h3 className="font-display text-sm font-bold text-zinc-950 dark:text-zinc-50">
+                  {tLabel(appLang, 'PDF to Interactive Flashcards', 'PDF থেকে ইন্টারেক্টিভ ফ্ল্যাশকার্ড তৈরি করুন')}
+                </h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                  {tLabel(
+                    appLang,
+                    'Upload lecture notes, board chapters, or PDF handouts (max 20 MB) to auto-build study cards & launch the Quiz Challenge.',
+                    'লেকচার নোট বা অধ্যায়ের PDF আপলোড করুন (সর্বোচ্চ ২০ MB) — স্বয়ংক্রিয়ভাবে ফ্ল্যাশকার্ড তৈরি হয়ে কুইজ চ্যালেঞ্জে খেলা যাবে।'
+                  )}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPdfCreateOpen(false)}
+              aria-label="Close PDF generator"
+              className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-900"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          {generatedCards.length === 0 ? (
+            <form onSubmit={handleGenerateFromPdf} className="space-y-4">
+              {/* Dropzone / File Picker */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  handlePdfFileSelect(e.dataTransfer.files?.[0]);
+                }}
+                onClick={() => pdfInputRef.current?.click()}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    pdfInputRef.current?.click();
+                  }
+                }}
+                className="cursor-pointer rounded-2xl border-2 border-dashed border-violet-300 dark:border-violet-800 bg-white/70 dark:bg-zinc-900/50 p-5 text-center hover:border-violet-500 transition-colors"
+              >
+                <input
+                  ref={pdfInputRef}
+                  type="file"
+                  accept=".pdf,application/pdf"
+                  className="hidden"
+                  onChange={(e) => handlePdfFileSelect(e.target.files?.[0])}
+                />
+                {pdfFile ? (
+                  <div className="flex flex-wrap items-center justify-center gap-3">
+                    <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-violet-500/15 text-violet-600 dark:text-violet-400">
+                      <FileText className="h-5 w-5" />
+                    </span>
+                    <div className="text-left">
+                      <p className="text-xs font-bold text-zinc-900 dark:text-zinc-100">
+                        {pdfFile.name}
+                      </p>
+                      <p className="font-mono text-[11px] text-zinc-500 tabular-nums">
+                        {formatFileSize(pdfFile.size)} · Click to swap PDF
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    <FileUp className="h-6 w-6 text-violet-500 mx-auto" />
+                    <p className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                      {tLabel(
+                        appLang,
+                        'Click or drop an HSC PDF file here (up to 20 MB)',
+                        'এখানে PDF ফাইল সিলেক্ট বা ড্রপ করুন (সর্বোচ্চ ২০ MB)'
+                      )}
+                    </p>
+                    <p className="text-[11px] text-zinc-400">
+                      Formulas, definitions, biology diagrams text, board notes, or chapter sheets
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                    {tLabel(appLang, 'Subject', 'বিষয়')}
+                  </label>
+                  <select
+                    value={pdfSubject}
+                    onChange={(e) => setPdfSubject(e.target.value)}
+                    className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3 py-2 text-xs focus:border-violet-500 focus:outline-none"
+                  >
+                    {FLASHCARD_SUBJECT_PRESETS.map((sub) => (
+                      <option key={sub} value={sub}>
+                        {sub}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                    {tLabel(appLang, 'Card Count', 'কার্ড সংখ্যা')}
+                  </label>
+                  <select
+                    value={pdfCardCount}
+                    onChange={(e) => setPdfCardCount(Number(e.target.value))}
+                    className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3 py-2 text-xs focus:border-violet-500 focus:outline-none"
+                  >
+                    {[6, 10, 12, 16, 20].map((count) => (
+                      <option key={count} value={count}>
+                        {count} Flashcards
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                    {tLabel(appLang, 'Card Language', 'কার্ডের ভাষা')}
+                  </label>
+                  <select
+                    value={pdfLang}
+                    onChange={(e) => setPdfLang(e.target.value === 'bn' ? 'bn' : 'en')}
+                    className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3 py-2 text-xs focus:border-violet-500 focus:outline-none"
+                  >
+                    <option value="en">English</option>
+                    <option value="bn">বাংলা (Bangla)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                  {tLabel(appLang, 'Topic Focus (optional)', 'নির্দিষ্ট টপিক ফোকাস (ঐচ্ছিক)')}
+                </label>
+                <input
+                  type="text"
+                  maxLength={160}
+                  value={pdfFocusTopic}
+                  onChange={(e) => setPdfFocusTopic(e.target.value)}
+                  placeholder="e.g. Organic reaction mechanisms, or only formulas & SI units"
+                  className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3 py-2 text-xs focus:border-violet-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPdfCreateOpen(false);
+                    setPdfFile(null);
+                  }}
+                  className="rounded-xl px-3.5 py-2 text-xs font-medium text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-900"
+                >
+                  {tLabel(appLang, 'Cancel', 'বাতিল')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={!pdfFile || generatingFromPdf}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-50"
+                >
+                  {generatingFromPdf ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <span>{tLabel(appLang, 'Extracting Flashcards...', 'ফ্ল্যাশকার্ড তৈরি হচ্ছে...')}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="h-3.5 w-3.5" />
+                      <span>{tLabel(appLang, 'Generate Flashcards', 'ফ্ল্যাশকার্ড তৈরি করুন')}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          ) : (
+            /* Preview & Edit Generated Cards before Saving */
+            <div className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-[11px] font-medium text-zinc-500 mb-1">
+                    Deck Title
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={generatedTitle}
+                    onChange={(e) => setGeneratedTitle(e.target.value)}
+                    className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3 py-2 text-xs font-semibold focus:border-violet-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-medium text-zinc-500 mb-1">
+                    Subject
+                  </label>
+                  <select
+                    value={generatedSubject}
+                    onChange={(e) => setGeneratedSubject(e.target.value)}
+                    className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3 py-2 text-xs focus:border-violet-500 focus:outline-none"
+                  >
+                    {FLASHCARD_SUBJECT_PRESETS.map((sub) => (
+                      <option key={sub} value={sub}>
+                        {sub}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-emerald-700 dark:text-emerald-300">
+                  {generatedCards.length} cards extracted from {pdfFile?.name || 'PDF'} — review or edit below:
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setGeneratedCards([])}
+                  className="text-xs font-medium text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200"
+                >
+                  Choose Different PDF
+                </button>
+              </div>
+
+              <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                {generatedCards.map((card, idx) => (
+                  <div
+                    key={card.tempId}
+                    className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-3 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[10px] font-bold text-violet-600 dark:text-violet-400">
+                        CARD #{idx + 1}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setGeneratedCards((prev) => prev.filter((c) => c.tempId !== card.tempId))
+                        }
+                        aria-label="Remove generated card"
+                        className="text-zinc-400 hover:text-red-500"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <input
+                        type="text"
+                        maxLength={600}
+                        value={card.front}
+                        onChange={(e) =>
+                          setGeneratedCards((prev) =>
+                            prev.map((c) =>
+                              c.tempId === card.tempId ? { ...c, front: e.target.value } : c
+                            )
+                          )
+                        }
+                        placeholder="Front prompt"
+                        className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-2.5 py-1.5 text-xs focus:border-violet-500 focus:outline-none"
+                      />
+                      <input
+                        type="text"
+                        maxLength={1200}
+                        value={card.back}
+                        onChange={(e) =>
+                          setGeneratedCards((prev) =>
+                            prev.map((c) =>
+                              c.tempId === card.tempId ? { ...c, back: e.target.value } : c
+                            )
+                          )
+                        }
+                        placeholder="Back answer"
+                        className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-2.5 py-1.5 text-xs focus:border-violet-500 focus:outline-none"
+                      />
+                    </div>
+                    {card.hint && (
+                      <p className="text-[11px] text-zinc-400">Hint: {card.hint}</p>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={savingGeneratedDeck || generatedCards.length === 0}
+                  onClick={() => void handleSaveGeneratedDeck(false)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 px-4 py-2 text-xs font-semibold hover:border-violet-400 disabled:opacity-50"
+                >
+                  <span>{savingGeneratedDeck ? 'Saving...' : 'Save to Library'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={savingGeneratedDeck || generatedCards.length === 0}
+                  onClick={() => void handleSaveGeneratedDeck(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-50"
+                >
+                  <Gamepad2 className="h-3.5 w-3.5" />
+                  <span>
+                    {savingGeneratedDeck
+                      ? 'Saving...'
+                      : tLabel(appLang, 'Save & Play Quiz Challenge', 'সেভ করে কুইজ খেলুন')}
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -380,14 +887,24 @@ export function FlashcardsTool({ currentUser, decks, loading }: FlashcardsToolPr
             </p>
           </div>
           {decks.length === 0 && (
-            <button
-              type="button"
-              onClick={() => setCreateOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-500"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>Create First Deck</span>
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPdfCreateOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-500"
+              >
+                <FileUp className="h-3.5 w-3.5" />
+                <span>{tLabel(appLang, 'Generate from PDF', 'PDF থেকে ফ্ল্যাশকার্ড')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCreateOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 px-4 py-2 text-xs font-semibold hover:border-violet-400"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>{tLabel(appLang, 'Create Manually', 'নিজে ডেক বানান')}</span>
+              </button>
+            </div>
           )}
         </div>
       ) : (
@@ -479,6 +996,17 @@ export function FlashcardsTool({ currentUser, decks, loading }: FlashcardsToolPr
                       </button>
                     )}
 
+                    {stats.total > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setMode({ kind: 'arena', deckId: deck.id })}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 dark:border-amber-800/70 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-700 dark:text-amber-300 hover:bg-amber-500/20"
+                      >
+                        <Gamepad2 className="h-3.5 w-3.5" />
+                        <span>{tLabel(appLang, 'Quiz Challenge', 'কুইজ চ্যালেঞ্জ')}</span>
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       onClick={() => setMode({ kind: 'edit', deckId: deck.id })}
@@ -536,11 +1064,13 @@ function FlashcardDeckEditor({
   deck,
   onBack,
   onStartStudy,
+  onStartArena,
 }: {
   currentUser: User;
   deck: FlashcardDeck;
   onBack: () => void;
   onStartStudy: (studyType: 'due' | 'all') => void;
+  onStartArena: () => void;
 }) {
   const [title, setTitle] = useState(deck.title);
   const [subject, setSubject] = useState(deck.subject || 'General');
@@ -722,7 +1252,15 @@ function FlashcardDeckEditor({
         </button>
 
         {deck.cards.length > 0 && (
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onStartArena}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-400"
+            >
+              <Gamepad2 className="h-3.5 w-3.5" />
+              <span>Quiz Challenge</span>
+            </button>
             {stats.due > 0 && (
               <button
                 type="button"
@@ -1060,6 +1598,7 @@ function FlashcardStudySession({
   onBack,
   onOpenEditor,
   onSwitchToAll,
+  onStartArena,
 }: {
   currentUser: User;
   deck: FlashcardDeck;
@@ -1067,6 +1606,7 @@ function FlashcardStudySession({
   onBack: () => void;
   onOpenEditor: () => void;
   onSwitchToAll: () => void;
+  onStartArena: () => void;
 }) {
   const [queue, setQueue] = useState<string[]>(() => {
     const nowMs = Date.now();
@@ -1231,6 +1771,16 @@ function FlashcardStudySession({
         </div>
 
         <div className="flex items-center gap-2">
+          {deck.cards.length > 0 && (
+            <button
+              type="button"
+              onClick={onStartArena}
+              className="inline-flex items-center gap-1 rounded-xl border border-amber-300 dark:border-amber-800/70 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-700 dark:text-amber-300 hover:bg-amber-500/20"
+            >
+              <Trophy className="h-3.5 w-3.5" />
+              <span>Quiz Challenge</span>
+            </button>
+          )}
           {remaining > 1 && (
             <button
               type="button"
@@ -1320,14 +1870,24 @@ function FlashcardStudySession({
 
           <div className="flex flex-wrap items-center justify-center gap-2.5">
             {deck.cards.length > 0 && (
-              <button
-                type="button"
-                onClick={onSwitchToAll}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-500"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                <span>Practice All Cards</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={onStartArena}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-400"
+                >
+                  <Gamepad2 className="h-3.5 w-3.5" />
+                  <span>Play Quiz Challenge</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onSwitchToAll}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-500"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Practice All Cards</span>
+                </button>
+              </>
             )}
             <button
               type="button"

@@ -1,7 +1,7 @@
 {
   "name": "HSC ULTIMATE OS",
   "description": "A student learning and collaboration platform for Bangladesh HSC learners across Science, Arts/Humanities and Commerce/Business Studies.",
-  "requestFramePermissions": ["microphone", "geolocation"],
+  "requestFramePermissions": ["camera", "microphone", "geolocation"],
   "majorCapabilities": [
     "HSC_ACADEMIC_WORKSPACE",
     "STUDENT_COMMUNITY_AND_FEED",

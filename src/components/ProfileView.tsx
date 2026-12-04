@@ -6,19 +6,28 @@ import {
   Fingerprint,
   Lock,
   MessageSquare,
+  Phone,
   ShieldCheck,
+  ShieldOff,
   Trash2,
   Upload,
+  UserCheck,
+  UserMinus,
+  UserPlus,
+  Video,
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BATCH_SECTIONS,
+  HSC_BATCH_OPTIONS,
   formatFileSize,
   formatRelativeTime,
   isOfficialAcademicGroup,
+  isValidDateOfBirth,
+  isValidHscBatch,
   normalizeAcademicGroup,
-  validateSafeExternalUrl,
+  validateSafeAttachmentUrl,
 } from '../lib/api';
 import type { AppLanguage } from '../lib/i18n';
 import {
@@ -28,11 +37,25 @@ import {
   uploadCloudMedia,
 } from '../lib/media';
 import {
+  canBlockPeer,
+  canCallPeer,
+  formatGenderLabel,
+  getBlockRelation,
+  getFriendRelation,
+  isAdminAccount,
+  isValidGender,
+} from '../lib/social';
+import {
+  blockUser,
   fetchPostsByIds,
   fetchStudentProfile,
   removeBookmark,
+  removeFriendship,
+  respondToFriendRequest,
   saveProfileData,
+  sendFriendRequest,
   subscribeToFeedPosts,
+  unblockUser,
 } from '../lib/store';
 import {
   checkPlatformBiometricAvailable,
@@ -43,7 +66,7 @@ import {
   verifyBiometricCredential,
   type StoredBiometricCredential,
 } from '../lib/webauthn';
-import type { BookmarkItem, Post, User } from '../types';
+import type { BookmarkItem, CallType, Friendship, Post, User, UserBlock } from '../types';
 import { Avatar } from './Avatar';
 import { PostCard } from './PostCard';
 
@@ -54,6 +77,9 @@ interface ProfileViewProps {
   bookmarks: BookmarkItem[];
   bookmarkedPostIds: Set<string>;
   appLang?: AppLanguage;
+  friendships?: Friendship[];
+  userBlocks?: UserBlock[];
+  onStartCall?: (peer: User, callType: CallType) => void;
   onProfileUpdated: (user: User) => void;
   onViewProfile: (userId: string) => void;
   onMessageUser: (userId: string) => void;
@@ -71,6 +97,9 @@ export function ProfileView({
   bookmarks,
   bookmarkedPostIds,
   appLang = 'en',
+  friendships = [],
+  userBlocks = [],
+  onStartCall,
   onProfileUpdated,
   onViewProfile,
   onMessageUser,
@@ -162,12 +191,18 @@ export function ProfileView({
   const [editing, setEditing] = useState(false);
   const [fullName, setFullName] = useState('');
   const [nickname, setNickname] = useState('');
+  const [dateOfBirth, setDateOfBirth] = useState('');
+  const [hscBatch, setHscBatch] = useState('');
+  const [collegeName, setCollegeName] = useState('');
   const [section, setSection] = useState('');
   const [bio, setBio] = useState('');
   const [avatarUrl, setAvatarUrl] = useState('');
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [saving, setSaving] = useState(false);
   const [editError, setEditError] = useState('');
+  const [socialBusy, setSocialBusy] = useState(false);
+  const [socialNotice, setSocialNotice] = useState('');
+  const [socialError, setSocialError] = useState('');
 
   const isOwn = profileUserId === currentUser.id;
 
@@ -298,6 +333,9 @@ export function ProfileView({
     if (!src) return;
     setFullName(src.full_name);
     setNickname(src.nickname);
+    setDateOfBirth(src.date_of_birth || '');
+    setHscBatch(src.hsc_batch || '');
+    setCollegeName(src.college_name || '');
     const norm = normalizeAcademicGroup(src.section);
     setSection(isOfficialAcademicGroup(norm) ? norm : '');
     setBio(src.bio);
@@ -324,6 +362,22 @@ export function ProfileView({
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!fullName.trim()) {
+      setEditError('Full name is required.');
+      return;
+    }
+    if (!isValidDateOfBirth(dateOfBirth)) {
+      setEditError('Please enter a valid Date of Birth.');
+      return;
+    }
+    if (!isValidHscBatch(hscBatch)) {
+      setEditError('Please select your HSC Batch.');
+      return;
+    }
+    if (!collegeName.trim()) {
+      setEditError('College name is required.');
+      return;
+    }
     if (!isOfficialAcademicGroup(section)) {
       setEditError('Please select your HSC academic group.');
       return;
@@ -335,6 +389,9 @@ export function ProfileView({
         fullName,
         nickname,
         section,
+        dateOfBirth,
+        hscBatch,
+        collegeName,
         bio,
         avatarUrl,
       });
@@ -362,6 +419,62 @@ export function ProfileView({
 
   const isOnline = onlineUserIds.includes(student.id);
   const displayGroup = normalizeAcademicGroup(student.section) || 'HSC Student';
+  const friendRel = getFriendRelation(currentUser.id, student.id, friendships);
+  const blockRel = getBlockRelation(currentUser.id, student.id, userBlocks);
+  const blockable = canBlockPeer(currentUser, student);
+  const callGate = canCallPeer(currentUser, student, friendships, userBlocks);
+  const targetIsAdmin = isAdminAccount(student);
+
+  const handleFriendAction = async (
+    action: 'send' | 'accept' | 'decline' | 'cancel' | 'unfriend'
+  ) => {
+    setSocialBusy(true);
+    setSocialError('');
+    setSocialNotice('');
+    try {
+      if (action === 'send') {
+        await sendFriendRequest(currentUser, student);
+        setSocialNotice(bn ? 'ফ্রেন্ড রিকোয়েস্ট পাঠানো হয়েছে।' : 'Friend request sent.');
+      } else if (action === 'accept' && friendRel.friendship) {
+        await respondToFriendRequest(friendRel.friendship.id, currentUser.id, 'accepted');
+        setSocialNotice(bn ? 'ফ্রেন্ড রিকোয়েস্ট গ্রহণ করা হয়েছে। এখন কল করা যাবে।' : 'Friend request accepted! Voice & video calls unlocked.');
+      } else if (action === 'decline' && friendRel.friendship) {
+        await respondToFriendRequest(friendRel.friendship.id, currentUser.id, 'declined');
+        setSocialNotice(bn ? 'রিকোয়েস্ট বাতিল করা হয়েছে।' : 'Friend request declined.');
+      } else if ((action === 'cancel' || action === 'unfriend') && friendRel.friendship) {
+        await removeFriendship(friendRel.friendship.id);
+        setSocialNotice(
+          action === 'cancel'
+            ? bn ? 'ফ্রেন্ড রিকোয়েস্ট বাতিল করা হয়েছে।' : 'Friend request cancelled.'
+            : bn ? 'ফ্রেন্ড তালিকা থেকে সরানো হয়েছে।' : 'Unfriended student.'
+        );
+      }
+    } catch (err) {
+      setSocialError(err instanceof Error ? err.message : 'Friend action failed.');
+    } finally {
+      setSocialBusy(false);
+    }
+  };
+
+  const handleBlockToggle = async () => {
+    if (!blockRel.blockedByMe && !blockable) return;
+    setSocialBusy(true);
+    setSocialError('');
+    setSocialNotice('');
+    try {
+      if (blockRel.blockedByMe) {
+        await unblockUser(currentUser.id, student.id);
+        setSocialNotice(bn ? 'আনব্লক করা হয়েছে।' : 'Student unblocked.');
+      } else {
+        await blockUser(currentUser, student);
+        setSocialNotice(bn ? 'ব্লক করা হয়েছে।' : 'Student blocked.');
+      }
+    } catch (err) {
+      setSocialError(err instanceof Error ? err.message : 'Block update failed.');
+    } finally {
+      setSocialBusy(false);
+    }
+  };
 
   return (
     <div>
@@ -381,7 +494,39 @@ export function ProfileView({
                   </>
                 )}
                 <span>{displayGroup}</span>
-                {student.role === 'admin' && (
+                {student.hsc_batch && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-semibold text-zinc-700 dark:text-zinc-200">{student.hsc_batch}</span>
+                  </>
+                )}
+                {student.college_name && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-zinc-600 dark:text-zinc-300">{student.college_name}</span>
+                  </>
+                )}
+                {isOwn && student.date_of_birth && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono text-[11px] text-zinc-500">DOB: {student.date_of_birth}</span>
+                  </>
+                )}
+                {isValidGender(student.gender) && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span
+                      className={`font-semibold ${
+                        student.gender === 'male'
+                          ? 'text-sky-600 dark:text-sky-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                      }`}
+                    >
+                      {formatGenderLabel(student.gender, bn)}
+                    </span>
+                  </>
+                )}
+                {targetIsAdmin && (
                   <>
                     <span aria-hidden="true">·</span>
                     <span className="text-violet-600 dark:text-violet-400 font-semibold">Platform Admin</span>
@@ -391,7 +536,7 @@ export function ProfileView({
             </div>
           </div>
 
-          <div>
+          <div className="flex flex-wrap items-center gap-2">
             {isOwn ? (
               <button
                 type="button"
@@ -402,17 +547,139 @@ export function ProfileView({
                 <span>Edit Profile</span>
               </button>
             ) : (
-              <button
-                type="button"
-                onClick={() => onMessageUser(student.id)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-500 transition-colors"
-              >
-                <MessageSquare className="h-3.5 w-3.5" />
-                <span>Message</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={blockRel.anyBlocked}
+                  onClick={() => onMessageUser(student.id)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-40 transition-colors"
+                >
+                  <MessageSquare className="h-3.5 w-3.5" />
+                  <span>{bn ? 'মেসেজ' : 'Message'}</span>
+                </button>
+
+                {onStartCall && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={!callGate.allowed}
+                      title={callGate.allowed ? (bn ? 'ভয়েস কল করুন' : 'Start Voice Call') : callGate.reason}
+                      onClick={() => onStartCall(student, 'audio')}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-2 text-xs font-semibold text-zinc-700 dark:text-zinc-200 hover:border-emerald-500 hover:text-emerald-600 disabled:opacity-40 transition-colors"
+                    >
+                      <Phone className="h-3.5 w-3.5" />
+                      <span>{bn ? 'কল' : 'Audio'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!callGate.allowed}
+                      title={callGate.allowed ? (bn ? 'ভিডিও কল করুন' : 'Start Video Call') : callGate.reason}
+                      onClick={() => onStartCall(student, 'video')}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-2 text-xs font-semibold text-zinc-700 dark:text-zinc-200 hover:border-violet-500 hover:text-violet-600 disabled:opacity-40 transition-colors"
+                    >
+                      <Video className="h-3.5 w-3.5" />
+                      <span>{bn ? 'ভিডিও' : 'Video'}</span>
+                    </button>
+                  </>
+                )}
+
+                {!blockRel.anyBlocked && (
+                  <>
+                    {friendRel.status === 'none' || friendRel.status === 'declined' ? (
+                      <button
+                        type="button"
+                        disabled={socialBusy}
+                        onClick={() => void handleFriendAction('send')}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-violet-300 dark:border-violet-700 bg-violet-50 dark:bg-violet-950/30 px-3 py-2 text-xs font-semibold text-violet-700 dark:text-violet-300 hover:bg-violet-100 dark:hover:bg-violet-900/40 disabled:opacity-50"
+                      >
+                        <UserPlus className="h-3.5 w-3.5" />
+                        <span>{bn ? 'ফ্রেন্ড রিকোয়েস্ট' : 'Add Friend'}</span>
+                      </button>
+                    ) : friendRel.status === 'pending_sent' ? (
+                      <button
+                        type="button"
+                        disabled={socialBusy}
+                        onClick={() => void handleFriendAction('cancel')}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-2 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:border-red-400 hover:text-red-500 disabled:opacity-50"
+                      >
+                        <UserMinus className="h-3.5 w-3.5" />
+                        <span>{bn ? 'রিকোয়েস্ট পাঠানো হয়েছে' : 'Cancel Request'}</span>
+                      </button>
+                    ) : friendRel.status === 'pending_received' ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={socialBusy}
+                          onClick={() => void handleFriendAction('accept')}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                        >
+                          <UserCheck className="h-3.5 w-3.5" />
+                          <span>{bn ? 'গ্রহণ করুন' : 'Accept Friend'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={socialBusy}
+                          onClick={() => void handleFriendAction('decline')}
+                          className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-2 text-xs font-medium text-zinc-500 hover:text-red-500 disabled:opacity-50"
+                        >
+                          {bn ? 'বাতিল' : 'Decline'}
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={socialBusy}
+                        onClick={() => void handleFriendAction('unfriend')}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 px-3 py-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:border-red-400 hover:text-red-500 disabled:opacity-50"
+                      >
+                        <UserCheck className="h-3.5 w-3.5" />
+                        <span>{bn ? 'বন্ধু · রিমুভ' : 'Friends'}</span>
+                      </button>
+                    )}
+                  </>
+                )}
+
+                {targetIsAdmin ? (
+                  <span className="inline-flex items-center gap-1 rounded-xl border border-violet-300/60 dark:border-violet-800/70 bg-violet-50/70 dark:bg-violet-950/25 px-3 py-2 text-[11px] font-semibold text-violet-700 dark:text-violet-300">
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    <span>{bn ? 'অ্যাডমিন সুরক্ষিত' : 'Admin Protected'}</span>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={socialBusy}
+                    onClick={() => void handleBlockToggle()}
+                    className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors disabled:opacity-50 ${
+                      blockRel.blockedByMe
+                        ? 'border-amber-500/50 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300'
+                        : 'border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:border-red-400 hover:text-red-600'
+                    }`}
+                  >
+                    <ShieldOff className="h-3.5 w-3.5" />
+                    <span>{blockRel.blockedByMe ? (bn ? 'আনব্লক' : 'Unblock') : bn ? 'ব্লক করুন' : 'Block'}</span>
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>
+
+        {!isOwn && (!callGate.allowed || socialNotice || socialError) && (
+          <div className="mt-3 space-y-1.5">
+            {!callGate.allowed && onStartCall && (
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 flex items-center gap-1.5">
+                <Lock className="h-3 w-3 shrink-0" />
+                <span>{callGate.reason}</span>
+              </p>
+            )}
+            {socialNotice && (
+              <p className="text-xs text-emerald-600 dark:text-emerald-400">{socialNotice}</p>
+            )}
+            {socialError && (
+              <p className="text-xs text-red-600 dark:text-red-400">{socialError}</p>
+            )}
+          </div>
+        )}
 
         {student.bio && (
           <p className="mt-4 text-sm text-zinc-700 dark:text-zinc-300 leading-relaxed max-w-2xl">
@@ -711,7 +978,7 @@ export function ProfileView({
                     );
                   }
 
-                  const safeUrl = validateSafeExternalUrl(item.url);
+                  const safeUrl = validateSafeAttachmentUrl(item.url);
                   const hasAttachment = Boolean(item.attachment_name);
                   const badge = hasAttachment
                     ? getFileTypeBadge(item.attachment_type, item.attachment_name)
@@ -847,6 +1114,58 @@ export function ProfileView({
                 </div>
               </div>
 
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-zinc-500 mb-1">
+                    Date of Birth <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={dateOfBirth}
+                    max={new Date().toISOString().split('T')[0]}
+                    min="1990-01-01"
+                    onChange={(e) => setDateOfBirth(e.target.value)}
+                    className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-3.5 py-2 text-sm focus:border-violet-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-zinc-500 mb-1">
+                    HSC Batch <span className="text-red-500">*</span>
+                  </label>
+                  <select
+                    required
+                    value={hscBatch}
+                    onChange={(e) => setHscBatch(e.target.value)}
+                    className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-3 py-2 text-sm focus:border-violet-500 focus:outline-none"
+                  >
+                    <option value="" disabled>
+                      Select HSC Batch
+                    </option>
+                    {HSC_BATCH_OPTIONS.map((batch) => (
+                      <option key={batch} value={batch}>
+                        {batch}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-zinc-500 mb-1">
+                  College Name <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={140}
+                  value={collegeName}
+                  onChange={(e) => setCollegeName(e.target.value)}
+                  placeholder="Enter your college name"
+                  className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-3.5 py-2 text-sm focus:border-violet-500 focus:outline-none"
+                />
+              </div>
+
               <div>
                 <label className="block text-xs font-medium text-zinc-500 mb-1">
                   HSC Academic Group <span className="text-red-500">*</span>
@@ -866,6 +1185,16 @@ export function ProfileView({
                     </option>
                   ))}
                 </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-zinc-500 mb-1">
+                  Gender (Locked after onboarding)
+                </label>
+                <div className="flex items-center justify-between rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/70 dark:bg-zinc-900/70 px-3.5 py-2 text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                  <span>{formatGenderLabel(currentUser.gender, bn)}</span>
+                  <Lock className="h-3.5 w-3.5 text-zinc-400" />
+                </div>
               </div>
 
               <div>

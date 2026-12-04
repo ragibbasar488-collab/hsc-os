@@ -9,6 +9,10 @@
         "full_name": { "type": "string" },
         "nickname": { "type": "string" },
         "section": { "type": "string" },
+        "gender": { "type": "string", "enum": ["", "male", "female"] },
+        "date_of_birth": { "type": "string" },
+        "hsc_batch": { "type": "string" },
+        "college_name": { "type": "string" },
         "bio": { "type": "string" },
         "avatar_url": { "type": "string" },
         "tshirt_size": { "type": "string" },
@@ -644,6 +648,193 @@
         "attempts",
         "updated_at"
       ]
+    },
+    "StudyRoom": {
+      "title": "Virtual Study Room",
+      "description": "Real-time synchronized Pomodoro co-working and ambient music study room in Messaging",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "topic": { "type": "string", "maxLength": 140 },
+        "room_mode": { "type": "string", "enum": ["music", "silent"] },
+        "control_mode": { "type": "string", "enum": ["everyone", "host"] },
+        "host_uid": { "type": "string" },
+        "host_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "is_active": { "type": "boolean" },
+        "timer_status": { "type": "string", "enum": ["idle", "running", "paused"] },
+        "timer_phase": { "type": "string", "enum": ["focus", "break"] },
+        "timer_duration_sec": { "type": "number" },
+        "timer_remaining_sec": { "type": "number" },
+        "timer_started_at_ms": { "type": "number" },
+        "music_track_id": { "type": "string", "enum": ["lofi_rain", "piano_night", "synth_focus", "brown_noise", "silent"] },
+        "music_is_playing": { "type": "boolean" },
+        "music_started_at_ms": { "type": "number" },
+        "music_offset_sec": { "type": "number" },
+        "created_at": { "type": "string" },
+        "updated_at": { "type": "string" }
+      },
+      "required": [
+        "id",
+        "name",
+        "topic",
+        "room_mode",
+        "control_mode",
+        "host_uid",
+        "host_name",
+        "is_active",
+        "timer_status",
+        "timer_phase",
+        "timer_duration_sec",
+        "timer_remaining_sec",
+        "timer_started_at_ms",
+        "music_track_id",
+        "music_is_playing",
+        "music_started_at_ms",
+        "music_offset_sec",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "StudyRoomParticipant": {
+      "title": "Virtual Study Room Participant",
+      "description": "Live accountability status, study goal, and completed Pomodoro count for a student in a Virtual Study Room",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "room_id": { "type": "string" },
+        "student_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "student_section": { "type": "string", "maxLength": 80 },
+        "student_avatar": { "type": "string", "maxLength": 1024 },
+        "study_goal": { "type": "string", "maxLength": 160 },
+        "focus_status": { "type": "string", "enum": ["focusing", "break", "away"] },
+        "pomodoros_completed": { "type": "number" },
+        "joined_at": { "type": "string" },
+        "last_heartbeat_at_ms": { "type": "number" }
+      },
+      "required": [
+        "uid",
+        "room_id",
+        "student_name",
+        "student_section",
+        "student_avatar",
+        "study_goal",
+        "focus_status",
+        "pomodoros_completed",
+        "joined_at",
+        "last_heartbeat_at_ms"
+      ]
+    },
+    "StudyRoomCheckin": {
+      "title": "Virtual Study Room Accountability Check-in",
+      "description": "Milestone accountability update inside a Virtual Study Room",
+      "type": "object",
+      "properties": {
+        "room_id": { "type": "string" },
+        "user_id": { "type": "string" },
+        "user_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "user_avatar": { "type": "string", "maxLength": 1024 },
+        "kind": { "type": "string", "enum": ["joined", "goal", "completed", "timer", "music"] },
+        "message": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "created_at": { "type": "string" }
+      },
+      "required": [
+        "room_id",
+        "user_id",
+        "user_name",
+        "user_avatar",
+        "kind",
+        "message",
+        "created_at"
+      ]
+    },
+    "GenderGroupMessage": {
+      "title": "Gender-Segregated Group Chat Message",
+      "description": "Message inside Male-Only or Female-Only study group chat",
+      "type": "object",
+      "properties": {
+        "sender_id": { "type": "string" },
+        "room": { "type": "string", "enum": ["male_group", "female_group"] },
+        "content": { "type": "string" },
+        "image_url": { "type": "string" },
+        "voice_url": { "type": "string" },
+        "voice_duration": { "type": "number" },
+        "attachment_url": { "type": "string" },
+        "attachment_name": { "type": "string" },
+        "attachment_type": { "type": "string" },
+        "attachment_size": { "type": "number" },
+        "sender_name": { "type": "string" },
+        "sender_nickname": { "type": "string" },
+        "sender_section": { "type": "string" },
+        "sender_avatar": { "type": "string" },
+        "sender_role": { "type": "string" },
+        "created_at": { "type": "string" }
+      },
+      "required": ["sender_id", "room", "sender_name", "created_at"]
+    },
+    "Friendship": {
+      "title": "Friend Request & Friendship",
+      "description": "Friend request relationship gating voice and video calling between non-admin users",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "users": { "type": "array", "items": { "type": "string" } },
+        "requester_id": { "type": "string" },
+        "recipient_id": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "created_at": { "type": "string" },
+        "updated_at": { "type": "string" }
+      },
+      "required": ["id", "users", "requester_id", "recipient_id", "status", "created_at", "updated_at"]
+    },
+    "UserBlock": {
+      "title": "User Block Record",
+      "description": "One-way block between non-admin students; admins cannot be blocked",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "blocker_uid": { "type": "string" },
+        "blocked_uid": { "type": "string" },
+        "created_at": { "type": "string" }
+      },
+      "required": ["id", "blocker_uid", "blocked_uid", "created_at"]
+    },
+    "CallSession": {
+      "title": "WebRTC Voice/Video Call Session",
+      "description": "Real-time audio/video WebRTC signaling session",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "caller_id": { "type": "string" },
+        "caller_name": { "type": "string" },
+        "caller_avatar": { "type": "string" },
+        "callee_id": { "type": "string" },
+        "callee_name": { "type": "string" },
+        "callee_avatar": { "type": "string" },
+        "call_type": { "type": "string", "enum": ["audio", "video"] },
+        "status": { "type": "string", "enum": ["ringing", "active", "ended", "declined", "missed"] },
+        "offer_sdp": { "type": "string" },
+        "answer_sdp": { "type": "string" },
+        "started_at": { "type": "string" },
+        "answered_at": { "type": "string" },
+        "ended_at": { "type": "string" },
+        "updated_at": { "type": "string" }
+      },
+      "required": ["id", "caller_id", "callee_id", "call_type", "status", "offer_sdp", "started_at", "updated_at"]
+    },
+    "CallIceCandidate": {
+      "title": "WebRTC ICE Candidate",
+      "description": "Trickle ICE signaling candidate for a voice or video call",
+      "type": "object",
+      "properties": {
+        "sender_id": { "type": "string" },
+        "role": { "type": "string", "enum": ["caller", "callee"] },
+        "candidate": { "type": "string" },
+        "sdp_mid": { "type": "string" },
+        "sdp_mline_index": { "type": "number" },
+        "created_at": { "type": "string" }
+      },
+      "required": ["sender_id", "role", "candidate", "created_at"]
     }
   },
   "firestore": {
@@ -656,6 +847,13 @@
     "/posts/{postId}/likes/{uid}": { "schema": "PostLike", "description": "Post likes" },
     "/posts/{postId}/comments/{commentId}": { "schema": "PostComment", "description": "Post replies" },
     "/batch_messages/{msgId}": { "schema": "BatchMessage", "description": "HSC study group chat" },
+    "/male_group_messages/{msgId}": { "schema": "GenderGroupMessage", "description": "Male-only study group chat" },
+    "/female_group_messages/{msgId}": { "schema": "GenderGroupMessage", "description": "Female-only study group chat" },
+    "/friendships/{friendshipId}": { "schema": "Friendship", "description": "Friend requests & friendships for calling" },
+    "/user_blocks/{blockId}": { "schema": "UserBlock", "description": "User blocks with admin protection" },
+    "/calls/{callId}": { "schema": "CallSession", "description": "WebRTC voice and video call sessions" },
+    "/calls/{callId}/caller_candidates/{candId}": { "schema": "CallIceCandidate", "description": "Caller ICE candidates" },
+    "/calls/{callId}/callee_candidates/{candId}": { "schema": "CallIceCandidate", "description": "Callee ICE candidates" },
     "/dm_threads/{threadId}": { "schema": "DmThread", "description": "Private 1:1 DM thread header" },
     "/dm_threads/{threadId}/messages/{msgId}": { "schema": "DmMessage", "description": "Private 1:1 DM messages" },
     "/notices/{noticeId}": { "schema": "Notice", "description": "Official academic notices" },
@@ -675,6 +873,9 @@
     "/sponsor_ads/{adId}": { "schema": "SponsorAd", "description": "Sponsored study banners, video spotlight breaks, and affiliate book/course offers" },
     "/pro_orders/{orderId}": { "schema": "ProOrder", "description": "Student Pro membership mobile payment orders" },
     "/pro_passes/{uid}": { "schema": "ProPass", "description": "Active student HSC Pro or Rewarded Ad-Free passes" },
-    "/mock_test_scores/{scoreId}": { "schema": "MockTestScore", "description": "Subject-wise HSC Pro Mock Test personal bests and live leaderboard ranks" }
+    "/mock_test_scores/{scoreId}": { "schema": "MockTestScore", "description": "Subject-wise HSC Pro Mock Test personal bests and live leaderboard ranks" },
+    "/study_rooms/{roomId}": { "schema": "StudyRoom", "description": "Real-time synchronized Virtual Study Rooms with shared Pomodoro timer and soundscape state" },
+    "/study_rooms/{roomId}/participants/{uid}": { "schema": "StudyRoomParticipant", "description": "Active co-working participants, live study goals, and Pomodoro counts in a study room" },
+    "/study_rooms/{roomId}/checkins/{checkinId}": { "schema": "StudyRoomCheckin", "description": "Accountability milestones and session events posted inside a study room" }
   }
 }

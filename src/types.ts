@@ -1,5 +1,6 @@
 export type UserRole = 'student' | 'admin';
 export type UserStatus = 'pending' | 'approved' | 'suspended' | 'banned' | 'rejected';
+export type UserGender = 'male' | 'female';
 
 export interface User {
   id: string;
@@ -7,6 +8,10 @@ export interface User {
   full_name: string;
   nickname: string;
   section: string;
+  gender?: UserGender | '';
+  date_of_birth?: string;
+  hsc_batch?: string;
+  college_name?: string;
   bio: string;
   avatar_url: string;
   tshirt_size: string;
@@ -60,11 +65,13 @@ export interface ChatAttachment {
   size: number;
 }
 
+export type ChatRoomKind = 'batch' | 'male_group' | 'female_group' | 'dm';
+
 export interface ChatMessage {
   id: string;
   sender_id: string;
   recipient_id: string | null;
-  room: 'batch' | 'dm';
+  room: ChatRoomKind;
   content: string;
   image_url: string;
   voice_url: string;
@@ -87,6 +94,7 @@ export interface ConversationPeer {
   full_name: string;
   nickname: string;
   section: string;
+  gender?: UserGender | '';
   avatar_url: string;
   role: UserRole;
   last_seen_at: string;
@@ -104,6 +112,56 @@ export interface ConversationPeer {
     read_at: string | null;
     created_at: string;
   } | null;
+}
+
+export type FriendshipStatus = 'pending' | 'accepted' | 'declined';
+
+export interface Friendship {
+  id: string;
+  users: string[];
+  requester_id: string;
+  recipient_id: string;
+  status: FriendshipStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UserBlock {
+  id: string;
+  blocker_uid: string;
+  blocked_uid: string;
+  created_at: string;
+}
+
+export type CallType = 'audio' | 'video';
+export type CallStatus = 'ringing' | 'active' | 'ended' | 'declined' | 'missed';
+
+export interface CallSession {
+  id: string;
+  caller_id: string;
+  caller_name: string;
+  caller_avatar: string;
+  callee_id: string;
+  callee_name: string;
+  callee_avatar: string;
+  call_type: CallType;
+  status: CallStatus;
+  offer_sdp: string;
+  answer_sdp: string;
+  started_at: string;
+  answered_at: string;
+  ended_at: string;
+  updated_at: string;
+}
+
+export interface CallIceCandidate {
+  id: string;
+  sender_id: string;
+  role: 'caller' | 'callee';
+  candidate: string;
+  sdp_mid: string | null;
+  sdp_mline_index: number | null;
+  created_at: string;
 }
 
 export type NoticeCategory = 'Academic Update' | 'Exam & Routine' | 'Study Resources' | 'General Notice';
@@ -497,3 +555,61 @@ export interface CuratedPdfPack {
   sectionsBn?: PdfPackSection[];
 }
 
+export type StudyRoomMode = 'music' | 'silent';
+export type StudyRoomControlMode = 'everyone' | 'host';
+export type StudyRoomTimerStatus = 'idle' | 'running' | 'paused';
+export type StudyRoomTimerPhase = 'focus' | 'break';
+export type StudyRoomTrackId =
+  | 'lofi_rain'
+  | 'piano_night'
+  | 'synth_focus'
+  | 'brown_noise'
+  | 'silent';
+export type StudyRoomFocusStatus = 'focusing' | 'break' | 'away';
+export type StudyRoomCheckinKind = 'joined' | 'goal' | 'completed' | 'timer' | 'music';
+
+export interface StudyRoom {
+  id: string;
+  name: string;
+  topic: string;
+  room_mode: StudyRoomMode;
+  control_mode: StudyRoomControlMode;
+  host_uid: string;
+  host_name: string;
+  is_active: boolean;
+  timer_status: StudyRoomTimerStatus;
+  timer_phase: StudyRoomTimerPhase;
+  timer_duration_sec: number;
+  timer_remaining_sec: number;
+  timer_started_at_ms: number;
+  music_track_id: StudyRoomTrackId;
+  music_is_playing: boolean;
+  music_started_at_ms: number;
+  music_offset_sec: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StudyRoomParticipant {
+  uid: string;
+  room_id: string;
+  student_name: string;
+  student_section: string;
+  student_avatar: string;
+  study_goal: string;
+  focus_status: StudyRoomFocusStatus;
+  pomodoros_completed: number;
+  joined_at: string;
+  last_heartbeat_at_ms: number;
+}
+
+export interface StudyRoomCheckin {
+  id: string;
+  room_id: string;
+  user_id: string;
+  user_name: string;
+  user_avatar: string;
+  kind: StudyRoomCheckinKind;
+  message: string;
+  created_at: string;
+}

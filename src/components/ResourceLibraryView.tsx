@@ -5,6 +5,7 @@ import {
   Download,
   ExternalLink,
   FileText,
+  FileUp,
   FlaskConical,
   Globe,
   Layers,
@@ -104,6 +105,7 @@ export function ResourceLibraryView({
   const [error, setError] = useState('');
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [pdfGeneratorTrigger, setPdfGeneratorTrigger] = useState(0);
 
   useEffect(() => {
     setLoadingDocs(true);
@@ -236,7 +238,9 @@ export function ResourceLibraryView({
                     ? tLabel(appLang, 'Practical PDF', 'ব্যবহারিক PDF')
                     : tab === 'PDF Packs'
                       ? tLabel(appLang, 'PDF Packs', 'PDF প্যাক')
-                      : tab}
+                      : tab === 'Flashcards'
+                        ? tLabel(appLang, 'Interactive Flashcards', 'ইন্টারেক্টিভ ফ্ল্যাশকার্ড')
+                        : tab}
               </span>
               {tab === 'Practical' && (
                 <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-700 dark:text-emerald-300 tabular-nums">
@@ -328,24 +332,41 @@ export function ResourceLibraryView({
               </span>
               <div className="min-w-0">
                 <h2 className="font-display text-sm font-bold text-zinc-950 dark:text-zinc-50">
-                  {tLabel(appLang, 'Study Flashcards', 'স্টাডি ফ্ল্যাশকার্ড')}
+                  {tLabel(appLang, 'Interactive Flashcards', 'ইন্টারেক্টিভ ফ্ল্যাশকার্ড')}
                 </h2>
                 <p className="text-xs text-zinc-600 dark:text-zinc-400 mt-0.5">
                   {decks.length === 0
-                    ? 'Create custom card decks with 3D flip animations and SM-2 spaced repetition scheduling.'
-                    : `${decks.length} custom ${decks.length === 1 ? 'deck' : 'decks'} · ${totalDueFlashcards} card${totalDueFlashcards === 1 ? '' : 's'} due for review.`}
+                    ? tLabel(
+                        appLang,
+                        'Upload any study PDF to auto-generate custom flashcards & test your knowledge in Quiz Arena.',
+                        'যেকোনো স্টাডি PDF আপলোড করে ফ্ল্যাশকার্ড তৈরি করুন এবং কুইজ অ্যারেনায় নিজেকে যাচাই করুন।'
+                      )
+                    : `${decks.length} custom ${decks.length === 1 ? 'deck' : 'decks'} · ${totalDueFlashcards} card${totalDueFlashcards === 1 ? '' : 's'} due · PDF generator & Quiz Arena.`}
                 </p>
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setFilter('Flashcards')}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-500 transition-colors shrink-0"
-            >
-              <Layers className="h-3.5 w-3.5" />
-              <span>{tLabel(appLang, 'Open Flashcards', 'ফ্ল্যাশকার্ড খুলুন')}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setPdfGeneratorTrigger((n) => n + 1);
+                  setFilter('Flashcards');
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-violet-300 dark:border-violet-700 bg-white dark:bg-zinc-950 px-3 py-2 text-xs font-semibold text-violet-700 dark:text-violet-300 hover:bg-violet-500/10 transition-colors"
+              >
+                <FileUp className="h-3.5 w-3.5" />
+                <span>{tLabel(appLang, 'PDF → Cards', 'PDF → কার্ড')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilter('Flashcards')}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-500 transition-colors"
+              >
+                <Layers className="h-3.5 w-3.5" />
+                <span>{tLabel(appLang, 'Open Flashcards', 'ফ্ল্যাশকার্ড খুলুন')}</span>
+              </button>
+            </div>
           </section>
         </div>
       )}
@@ -368,7 +389,13 @@ export function ResourceLibraryView({
       )}
 
       {showFlashcards && (
-        <FlashcardsTool currentUser={currentUser} decks={decks} loading={loadingDecks} />
+        <FlashcardsTool
+          currentUser={currentUser}
+          decks={decks}
+          loading={loadingDecks}
+          appLang={appLang}
+          openPdfGeneratorNonce={pdfGeneratorTrigger}
+        />
       )}
 
       {showCurated && (

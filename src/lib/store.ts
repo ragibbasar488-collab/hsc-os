@@ -21,23 +21,34 @@ import {
   BATCH_SECTIONS,
   isOfficialAcademicGroup,
   isUserOnline,
+  isValidDateOfBirth,
+  isValidHscBatch,
   normalizeAcademicGroup,
   PERMANENT_ADMIN_EMAIL,
   sanitizeFilename,
+  validateSafeAttachmentUrl,
   validateSafeExternalUrl,
 } from './api';
 import { db, firebaseAuth, handleFirestoreError, OperationType } from './firebase';
 import { sendRemotePushAlert } from './pushClient';
+import { isAdminAccount, isValidGender } from './social';
 import type {
   AdminStats,
   AuditLogItem,
   BookmarkItem,
   BookmarkItemType,
+  CallIceCandidate,
+  CallSession,
+  CallStatus,
+  CallType,
   ChatAttachment,
   ChatMessage,
+  ChatRoomKind,
   ConversationPeer,
   FlashcardDeck,
   FlashcardItem,
+  Friendship,
+  FriendshipStatus,
   GameId,
   GameScore,
   GroupEnrollmentRow,
@@ -58,10 +69,22 @@ import type {
   ReportItem,
   SharedStudyDocument,
   SponsorAd,
+  StudyRoom,
+  StudyRoomCheckin,
+  StudyRoomCheckinKind,
+  StudyRoomControlMode,
+  StudyRoomFocusStatus,
+  StudyRoomMode,
+  StudyRoomParticipant,
+  StudyRoomTimerPhase,
+  StudyRoomTimerStatus,
+  StudyRoomTrackId,
   StudyStreak,
   SupporterWallEntry,
   SupportTransaction,
   User,
+  UserBlock,
+  UserGender,
   UserRole,
   UserStatus,
 } from '../types';
@@ -96,6 +119,12 @@ function normalizeNoticeCategory(raw?: unknown): NoticeCategory {
 const postLikeCache = new Map<string, boolean>();
 const pollVoteCache = new Map<string, string | null>();
 
+function normalizeUserGender(raw?: unknown): UserGender | '' {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'male' || val === 'female') return val;
+  return '';
+}
+
 function mapProfileToUser(
   uid: string,
   profile: Record<string, unknown>,
@@ -108,6 +137,10 @@ function mapProfileToUser(
     full_name: String(profile.full_name || 'HSC Student'),
     nickname: String(profile.nickname || ''),
     section: normalizeAcademicGroup(String(profile.section || '')),
+    gender: normalizeUserGender(profile.gender),
+    date_of_birth: String(profile.date_of_birth || ''),
+    hsc_batch: String(profile.hsc_batch || ''),
+    college_name: String(profile.college_name || ''),
     bio: String(profile.bio || ''),
     avatar_url: String(profile.avatar_url || ''),
     tshirt_size: String(profile.tshirt_size || ''),
@@ -210,7 +243,8 @@ async function seedInitialPlatformDataIfNeeded(
 
 export async function syncAuthenticatedUser(
   fbUser: FirebaseUser,
-  inviteCode?: string
+  inviteCode?: string,
+  selectedGender?: UserGender | ''
 ): Promise<User> {
   const uid = fbUser.uid;
   const email = (fbUser.email || '').trim().toLowerCase();
@@ -313,6 +347,10 @@ export async function syncAuthenticatedUser(
     full_name: displayName,
     nickname: '',
     section: '',
+    gender: normalizeUserGender(selectedGender),
+    date_of_birth: '',
+    hsc_batch: '',
+    college_name: '',
     bio: '',
     avatar_url: photoUrl,
     tshirt_size: 'N/A',
@@ -400,6 +438,10 @@ export async function saveProfileData(
     fullName: string;
     nickname: string;
     section: string;
+    gender?: UserGender | '';
+    dateOfBirth: string;
+    hscBatch: string;
+    collegeName: string;
     bio: string;
     avatarUrl: string;
   }
@@ -412,12 +454,45 @@ export async function saveProfileData(
   if (!cleanName) {
     throw new Error('Full name is required.');
   }
+  const cleanDob = clampString(payload.dateOfBirth, 16);
+  if (!isValidDateOfBirth(cleanDob)) {
+    throw new Error('Please enter a valid Date of Birth.');
+  }
+  const cleanBatch = clampString(payload.hscBatch, 24);
+  if (!isValidHscBatch(cleanBatch)) {
+    throw new Error('Please select your HSC Batch (e.g. HSC 2027).');
+  }
+  const cleanCollege = clampString(payload.collegeName, 140);
+  if (!cleanCollege) {
+    throw new Error('College name is required.');
+  }
 
   try {
+    const existingSnap = await getDoc(doc(db, 'profiles', uid));
+    const existingData = existingSnap.exists() ? (existingSnap.data() as Record<string, unknown>) : {};
+    const existingGender = normalizeUserGender(existingData.gender);
+    const requestedGender = normalizeUserGender(payload.gender);
+
+    // Gender is permanently locked once chosen for every user (no switching allowed).
+    let resolvedGender: UserGender | '' = existingGender;
+    if (isValidGender(existingGender)) {
+      resolvedGender = existingGender;
+    } else if (isValidGender(requestedGender)) {
+      resolvedGender = requestedGender;
+    }
+
+    if (!isValidGender(resolvedGender)) {
+      throw new Error('Please select Male or Female to continue.');
+    }
+
     await updateDoc(doc(db, 'profiles', uid), {
       full_name: cleanName,
       nickname: clampString(payload.nickname, 60),
       section: canonicalSection,
+      gender: resolvedGender,
+      date_of_birth: cleanDob,
+      hsc_batch: cleanBatch,
+      college_name: cleanCollege,
       bio: clampString(payload.bio, 300),
       tshirt_size: 'N/A',
       avatar_url: clampString(payload.avatarUrl, 1024),
@@ -430,6 +505,15 @@ export async function saveProfileData(
     ]);
     return mapProfileToUser(uid, pSnap.data() || {}, privSnap.data() || null);
   } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.message === 'Please select Male or Female to continue.' ||
+        err.message.startsWith('Please enter') ||
+        err.message.startsWith('Please select') ||
+        err.message.endsWith('required.'))
+    ) {
+      throw err;
+    }
     handleFirestoreError(err, OperationType.UPDATE, `profiles/${uid}`);
   }
 }
@@ -724,7 +808,7 @@ export function getDmThreadId(uidA: string, uidB: string): string {
 function mapChatMessageDoc(
   id: string,
   data: Record<string, unknown>,
-  room: 'batch' | 'dm'
+  room: ChatRoomKind
 ): ChatMessage {
   return {
     id,
@@ -821,6 +905,102 @@ export async function deleteBatchMessage(msgId: string): Promise<void> {
     await deleteDoc(doc(db, 'batch_messages', msgId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `batch_messages/${msgId}`);
+  }
+}
+
+function getGenderGroupCollection(room: 'male_group' | 'female_group'): string {
+  return room === 'male_group' ? 'male_group_messages' : 'female_group_messages';
+}
+
+export function subscribeToGenderGroupMessages(
+  room: 'male_group' | 'female_group',
+  onUpdate: (messages: ChatMessage[]) => void,
+  onErr?: (e: Error) => void
+): Unsubscribe {
+  const colName = getGenderGroupCollection(room);
+  const q = query(collection(db, colName), orderBy('created_at', 'asc'), limit(150));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const msgs = snap.docs.map((d) => mapChatMessageDoc(d.id, d.data(), room));
+      onUpdate(msgs);
+    },
+    (err) => {
+      console.error(`${room} chat error:`, err);
+      onErr?.(err);
+    }
+  );
+}
+
+export async function sendGenderGroupMessage(
+  sender: User,
+  room: 'male_group' | 'female_group',
+  payload: {
+    content: string;
+    imageUrl: string;
+    voiceUrl: string;
+    voiceDuration: number;
+    attachment?: ChatAttachment | null;
+  }
+): Promise<void> {
+  const requiredGender: UserGender = room === 'male_group' ? 'male' : 'female';
+  if (!isAdminAccount(sender) && sender.gender !== requiredGender) {
+    throw new Error(
+      room === 'male_group'
+        ? 'Only Male members or Admins can message the Male-Only Group.'
+        : 'Only Female members or Admins can message the Female-Only Group.'
+    );
+  }
+  const colName = getGenderGroupCollection(room);
+  const id = makeId(room === 'male_group' ? 'mmsg' : 'fmsg');
+  const att = payload.attachment;
+  try {
+    await setDoc(doc(db, colName, id), {
+      sender_id: sender.id,
+      room,
+      content: clampString(payload.content, 3000),
+      image_url: clampString(payload.imageUrl, 1024),
+      voice_url: clampString(payload.voiceUrl, 1024),
+      voice_duration: Math.max(0, Math.min(600, Number(payload.voiceDuration || 0))),
+      attachment_url: att ? clampString(att.url, 2048) : '',
+      attachment_name: att ? clampString(sanitizeFilename(att.name), 160) : '',
+      attachment_type: att ? clampString(att.mimeType, 120) : '',
+      attachment_size: att ? Math.max(0, Math.min(15 * 1024 * 1024, Math.round(att.size))) : 0,
+      sender_name: clampString(sender.full_name, 120),
+      sender_nickname: clampString(sender.nickname, 60),
+      sender_section: clampString(normalizeAcademicGroup(sender.section), 60),
+      sender_avatar: clampString(sender.avatar_url, 1024),
+      sender_role: sender.role,
+      created_at: nowIso(),
+    });
+    const snippet = clampString(payload.content, 160);
+    const fallbackBody = att
+      ? `Shared file: ${sanitizeFilename(att.name)}`
+      : payload.voiceUrl
+        ? 'Sent a voice message'
+        : 'Sent a photo';
+    const roomTitle = room === 'male_group' ? 'Male-Only Group' : 'Female-Only Group';
+    void sendRemotePushAlert({
+      kind: 'batch',
+      title: `${sender.full_name} · ${roomTitle}`,
+      body: snippet || fallbackBody,
+      tag: `${room}_${id}`,
+      tab: 'messages',
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `${colName}/${id}`);
+  }
+}
+
+export async function deleteGenderGroupMessage(
+  room: 'male_group' | 'female_group',
+  msgId: string
+): Promise<void> {
+  const colName = getGenderGroupCollection(room);
+  try {
+    await deleteDoc(doc(db, colName, msgId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `${colName}/${msgId}`);
   }
 }
 
@@ -1345,6 +1525,8 @@ export async function fetchAdminDashboardData(): Promise<{
       reportsSnap,
       postsSnap,
       messagesSnap,
+      maleMessagesSnap,
+      femaleMessagesSnap,
       auditSnap,
     ] = await Promise.all([
       getDocs(collection(db, 'profiles')),
@@ -1353,6 +1535,8 @@ export async function fetchAdminDashboardData(): Promise<{
       getDocs(query(collection(db, 'reports'), orderBy('created_at', 'desc'), limit(100))),
       getDocs(query(collection(db, 'posts'), orderBy('created_at', 'desc'), limit(60))),
       getDocs(query(collection(db, 'batch_messages'), orderBy('created_at', 'desc'), limit(80))),
+      getDocs(query(collection(db, 'male_group_messages'), orderBy('created_at', 'desc'), limit(60))),
+      getDocs(query(collection(db, 'female_group_messages'), orderBy('created_at', 'desc'), limit(60))),
       getDocs(query(collection(db, 'audit_logs'), orderBy('created_at', 'desc'), limit(100))),
     ]);
 
@@ -1411,13 +1595,13 @@ export async function fetchAdminDashboardData(): Promise<{
       };
     });
 
-    const modMessages: ModerationBundle['messages'] = messagesSnap.docs.map((d) => {
+    const mapModMsg = (d: { id: string; data: () => Record<string, unknown> }, fallbackRoom: string) => {
       const m = d.data();
       const u = userMap.get(String(m.sender_id || ''));
       return {
         id: d.id,
         sender_id: String(m.sender_id || ''),
-        room: String(m.room || 'batch'),
+        room: String(m.room || fallbackRoom),
         content: String(m.content || ''),
         image_url: String(m.image_url || ''),
         voice_url: String(m.voice_url || ''),
@@ -1428,7 +1612,13 @@ export async function fetchAdminDashboardData(): Promise<{
         sender_status: u?.status || 'approved',
         author_is_permanent: Boolean(u?.is_permanent_admin),
       };
-    });
+    };
+
+    const modMessages: ModerationBundle['messages'] = [
+      ...messagesSnap.docs.map((d) => mapModMsg(d, 'batch')),
+      ...maleMessagesSnap.docs.map((d) => mapModMsg(d, 'male_group')),
+      ...femaleMessagesSnap.docs.map((d) => mapModMsg(d, 'female_group')),
+    ].sort((a, b) => b.created_at.localeCompare(a.created_at));
 
     const invites: InviteCode[] = invitesSnap.docs.map((d) => {
       const i = d.data();
@@ -1504,7 +1694,7 @@ export async function fetchAdminDashboardData(): Promise<{
       onlineNow: approvedUsers.filter((u) => isUserOnline(u.last_seen_at)).length,
       openReports: reports.filter((r) => r.status === 'open').length,
       totalPosts: postsSnap.size,
-      totalMessages: messagesSnap.size,
+      totalMessages: messagesSnap.size + maleMessagesSnap.size + femaleMessagesSnap.size,
     };
 
     return {
@@ -1632,7 +1822,11 @@ export async function adminModerateDelete(
   try {
     if (type === 'post') await deletePost(id);
     else if (type === 'comment' && parentId) await deletePostComment(parentId, id);
-    else if (type === 'message') await deleteBatchMessage(id);
+    else if (type === 'message') {
+      if (parentId === 'male_group') await deleteGenderGroupMessage('male_group', id);
+      else if (parentId === 'female_group') await deleteGenderGroupMessage('female_group', id);
+      else await deleteBatchMessage(id);
+    }
     await writeAuditLog(actor, `moderated_delete_${type}`, type, id);
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `${type}/${id}`);
@@ -1865,7 +2059,7 @@ export function subscribeToUserBookmarks(
             title: String(data.title || 'Saved item'),
             subtitle: String(data.subtitle || ''),
             snippet: String(data.snippet || ''),
-            url: validateSafeExternalUrl(String(data.url || '')) || '',
+            url: validateSafeAttachmentUrl(String(data.url || '')) || '',
             media_url: String(data.media_url || ''),
             attachment_name: data.attachment_name ? sanitizeFilename(String(data.attachment_name)) : '',
             attachment_type: String(data.attachment_type || ''),
@@ -1934,7 +2128,7 @@ export async function toggleResourceBookmark(
   const itemId = sanitizeBookmarkItemId(resource.id);
   const bookmarkId = `resource__${itemId}`;
   const ref = doc(db, 'profiles', uid, 'bookmarks', bookmarkId);
-  const safeUrl = validateSafeExternalUrl(resource.url) || '';
+  const safeUrl = validateSafeAttachmentUrl(resource.url) || '';
   const safeType = clampString(resource.attachmentType || '', 120);
   if (/(html|svg|javascript)/i.test(safeType)) {
     throw new Error('Unsupported document type for bookmarking.');
@@ -2037,7 +2231,7 @@ export function subscribeToSharedResourceDocuments(
       for (const d of snap.docs) {
         const data = d.data();
         const rawUrl = String(data.attachment_url || '');
-        const safeUrl = validateSafeExternalUrl(rawUrl);
+        const safeUrl = validateSafeAttachmentUrl(rawUrl);
         const attType = String(data.attachment_type || '');
         if (!safeUrl || /(html|svg|javascript)/i.test(attType)) continue;
         const safeName = sanitizeFilename(String(data.attachment_name || 'study-document'));
@@ -3228,6 +3422,837 @@ export async function submitMockTestScore(
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `mock_test_scores/${scoreId}`);
   }
+}
+
+// =============================================================================
+// Messaging: Virtual Study Rooms (Synced Timer, Synced Music & Accountability)
+// =============================================================================
+
+function mapStudyRoomDoc(id: string, data: Record<string, unknown>): StudyRoom {
+  const roomMode = data.room_mode === 'silent' ? 'silent' : 'music';
+  const controlMode = data.control_mode === 'host' ? 'host' : 'everyone';
+  const timerStatus = ['idle', 'running', 'paused'].includes(String(data.timer_status))
+    ? (String(data.timer_status) as StudyRoomTimerStatus)
+    : 'idle';
+  const timerPhase = data.timer_phase === 'break' ? 'break' : 'focus';
+  const trackId = [
+    'lofi_rain',
+    'piano_night',
+    'synth_focus',
+    'brown_noise',
+    'silent',
+  ].includes(String(data.music_track_id))
+    ? (String(data.music_track_id) as StudyRoomTrackId)
+    : 'lofi_rain';
+
+  return {
+    id,
+    name: String(data.name || 'HSC Study Room'),
+    topic: String(data.topic || ''),
+    room_mode: roomMode,
+    control_mode: controlMode,
+    host_uid: String(data.host_uid || ''),
+    host_name: String(data.host_name || 'Student Host'),
+    is_active: Boolean(data.is_active ?? true),
+    timer_status: timerStatus,
+    timer_phase: timerPhase,
+    timer_duration_sec: Math.max(60, Math.min(7200, Math.round(Number(data.timer_duration_sec || 1500)))),
+    timer_remaining_sec: Math.max(0, Math.min(7200, Math.round(Number(data.timer_remaining_sec ?? 1500)))),
+    timer_started_at_ms: Math.max(0, Math.round(Number(data.timer_started_at_ms || 0))),
+    music_track_id: trackId,
+    music_is_playing: Boolean(data.music_is_playing),
+    music_started_at_ms: Math.max(0, Math.round(Number(data.music_started_at_ms || 0))),
+    music_offset_sec: Math.max(0, Math.min(36000, Math.round(Number(data.music_offset_sec || 0)))),
+    created_at: String(data.created_at || ''),
+    updated_at: String(data.updated_at || ''),
+  };
+}
+
+export function subscribeToActiveStudyRooms(
+  onUpdate: (rooms: StudyRoom[]) => void,
+  onErr?: (err: Error) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'study_rooms'),
+    where('is_active', '==', true),
+    limit(40)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => mapStudyRoomDoc(d.id, d.data() as Record<string, unknown>))
+        .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+      onUpdate(list);
+    },
+    (err) => {
+      console.error('Study rooms subscription error:', err);
+      onErr?.(err);
+    }
+  );
+}
+
+export function subscribeToStudyRoom(
+  roomId: string,
+  onUpdate: (room: StudyRoom | null) => void,
+  onErr?: (err: Error) => void
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'study_rooms', roomId),
+    (snap) => {
+      if (!snap.exists()) {
+        onUpdate(null);
+        return;
+      }
+      onUpdate(mapStudyRoomDoc(snap.id, snap.data() as Record<string, unknown>));
+    },
+    (err) => {
+      console.error('Study room detail subscription error:', err);
+      onErr?.(err);
+    }
+  );
+}
+
+export function subscribeToStudyRoomParticipants(
+  roomId: string,
+  onUpdate: (participants: StudyRoomParticipant[]) => void,
+  onErr?: (err: Error) => void
+): Unsubscribe {
+  const q = query(collection(db, 'study_rooms', roomId, 'participants'), limit(100));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: StudyRoomParticipant[] = snap.docs
+        .map((d) => {
+          const data = d.data() as Record<string, unknown>;
+          const focusStatus = ['focusing', 'break', 'away'].includes(String(data.focus_status))
+            ? (String(data.focus_status) as StudyRoomFocusStatus)
+            : 'focusing';
+          return {
+            uid: String(data.uid || d.id),
+            room_id: String(data.room_id || roomId),
+            student_name: String(data.student_name || 'HSC Student'),
+            student_section: String(data.student_section || 'Science'),
+            student_avatar: String(data.student_avatar || ''),
+            study_goal: String(data.study_goal || ''),
+            focus_status: focusStatus,
+            pomodoros_completed: Math.max(0, Math.min(500, Math.round(Number(data.pomodoros_completed || 0)))),
+            joined_at: String(data.joined_at || ''),
+            last_heartbeat_at_ms: Math.max(0, Math.round(Number(data.last_heartbeat_at_ms || 0))),
+          };
+        })
+        .sort((a, b) => b.last_heartbeat_at_ms - a.last_heartbeat_at_ms);
+      onUpdate(list);
+    },
+    (err) => {
+      console.error('Study room participants subscription error:', err);
+      onErr?.(err);
+    }
+  );
+}
+
+export function subscribeToStudyRoomCheckins(
+  roomId: string,
+  onUpdate: (checkins: StudyRoomCheckin[]) => void,
+  onErr?: (err: Error) => void
+): Unsubscribe {
+  const q = query(
+    collection(db, 'study_rooms', roomId, 'checkins'),
+    orderBy('created_at', 'desc'),
+    limit(40)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: StudyRoomCheckin[] = snap.docs.map((d) => {
+        const data = d.data() as Record<string, unknown>;
+        const kind = ['joined', 'goal', 'completed', 'timer', 'music'].includes(String(data.kind))
+          ? (String(data.kind) as StudyRoomCheckinKind)
+          : 'goal';
+        return {
+          id: d.id,
+          room_id: String(data.room_id || roomId),
+          user_id: String(data.user_id || ''),
+          user_name: String(data.user_name || 'HSC Student'),
+          user_avatar: String(data.user_avatar || ''),
+          kind,
+          message: String(data.message || ''),
+          created_at: String(data.created_at || ''),
+        };
+      });
+      onUpdate(list);
+    },
+    (err) => {
+      console.error('Study room checkins subscription error:', err);
+      onErr?.(err);
+    }
+  );
+}
+
+export async function createStudyRoom(
+  user: User,
+  payload: {
+    name: string;
+    topic: string;
+    room_mode: StudyRoomMode;
+    control_mode: StudyRoomControlMode;
+    durationMinutes: number;
+    trackId: StudyRoomTrackId;
+  }
+): Promise<StudyRoom> {
+  const name = clampString(payload.name, 80);
+  if (!name) {
+    throw new Error('Study room name is required.');
+  }
+  const roomId = makeId('room');
+  const ts = nowIso();
+  const durationSec = Math.max(60, Math.min(7200, Math.round((payload.durationMinutes || 25) * 60)));
+  const safeTrack: StudyRoomTrackId =
+    payload.room_mode === 'silent' ? 'silent' : payload.trackId === 'silent' ? 'lofi_rain' : payload.trackId;
+
+  const roomBody: StudyRoom = {
+    id: roomId,
+    name,
+    topic: clampString(payload.topic || '', 140),
+    room_mode: payload.room_mode,
+    control_mode: payload.control_mode,
+    host_uid: user.id,
+    host_name: clampString(user.full_name || 'HSC Student', 120),
+    is_active: true,
+    timer_status: 'idle',
+    timer_phase: 'focus',
+    timer_duration_sec: durationSec,
+    timer_remaining_sec: durationSec,
+    timer_started_at_ms: 0,
+    music_track_id: safeTrack,
+    music_is_playing: false,
+    music_started_at_ms: 0,
+    music_offset_sec: 0,
+    created_at: ts,
+    updated_at: ts,
+  };
+
+  try {
+    await setDoc(doc(db, 'study_rooms', roomId), roomBody);
+    return roomBody;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `study_rooms/${roomId}`);
+  }
+}
+
+export async function updateStudyRoomSyncState(
+  roomId: string,
+  patch: Partial<
+    Pick<
+      StudyRoom,
+      | 'room_mode'
+      | 'is_active'
+      | 'timer_status'
+      | 'timer_phase'
+      | 'timer_duration_sec'
+      | 'timer_remaining_sec'
+      | 'timer_started_at_ms'
+      | 'music_track_id'
+      | 'music_is_playing'
+      | 'music_started_at_ms'
+      | 'music_offset_sec'
+    >
+  >
+): Promise<void> {
+  const cleanPatch: Record<string, unknown> = {
+    updated_at: nowIso(),
+  };
+  if (patch.room_mode !== undefined) cleanPatch.room_mode = patch.room_mode;
+  if (patch.is_active !== undefined) cleanPatch.is_active = Boolean(patch.is_active);
+  if (patch.timer_status !== undefined) cleanPatch.timer_status = patch.timer_status;
+  if (patch.timer_phase !== undefined) cleanPatch.timer_phase = patch.timer_phase;
+  if (patch.timer_duration_sec !== undefined) {
+    cleanPatch.timer_duration_sec = Math.max(60, Math.min(7200, Math.round(patch.timer_duration_sec)));
+  }
+  if (patch.timer_remaining_sec !== undefined) {
+    cleanPatch.timer_remaining_sec = Math.max(0, Math.min(7200, Math.round(patch.timer_remaining_sec)));
+  }
+  if (patch.timer_started_at_ms !== undefined) {
+    cleanPatch.timer_started_at_ms = Math.max(0, Math.round(patch.timer_started_at_ms));
+  }
+  if (patch.music_track_id !== undefined) cleanPatch.music_track_id = patch.music_track_id;
+  if (patch.music_is_playing !== undefined) cleanPatch.music_is_playing = Boolean(patch.music_is_playing);
+  if (patch.music_started_at_ms !== undefined) {
+    cleanPatch.music_started_at_ms = Math.max(0, Math.round(patch.music_started_at_ms));
+  }
+  if (patch.music_offset_sec !== undefined) {
+    cleanPatch.music_offset_sec = Math.max(0, Math.min(36000, Math.round(patch.music_offset_sec)));
+  }
+
+  try {
+    await updateDoc(doc(db, 'study_rooms', roomId), cleanPatch);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `study_rooms/${roomId}`);
+  }
+}
+
+export async function closeStudyRoom(roomId: string): Promise<void> {
+  await updateStudyRoomSyncState(roomId, {
+    is_active: false,
+    timer_status: 'idle',
+    music_is_playing: false,
+  });
+}
+
+export async function upsertStudyRoomParticipant(
+  roomId: string,
+  user: User,
+  payload: {
+    study_goal?: string;
+    focus_status?: StudyRoomFocusStatus;
+    pomodoros_completed?: number;
+  }
+): Promise<void> {
+  const ref = doc(db, 'study_rooms', roomId, 'participants', user.id);
+  const nowMs = Math.min(9999999999999, Date.now());
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      const existingData = snap.data() as Partial<StudyRoomParticipant>;
+      await updateDoc(ref, {
+        student_name: clampString(user.full_name || 'HSC Student', 120),
+        student_section: clampString(normalizeAcademicGroup(user.section) || 'Science', 80),
+        student_avatar: clampString(user.avatar_url || '', 1024),
+        study_goal:
+          payload.study_goal !== undefined
+            ? clampString(payload.study_goal, 160)
+            : clampString(existingData.study_goal || '', 160),
+        focus_status: payload.focus_status || existingData.focus_status || 'focusing',
+        pomodoros_completed:
+          payload.pomodoros_completed !== undefined
+            ? Math.max(0, Math.min(500, Math.round(payload.pomodoros_completed)))
+            : Math.max(0, Math.min(500, Math.round(Number(existingData.pomodoros_completed || 0)))),
+        last_heartbeat_at_ms: nowMs,
+      });
+    } else {
+      const initial: StudyRoomParticipant = {
+        uid: user.id,
+        room_id: roomId,
+        student_name: clampString(user.full_name || 'HSC Student', 120),
+        student_section: clampString(normalizeAcademicGroup(user.section) || 'Science', 80),
+        student_avatar: clampString(user.avatar_url || '', 1024),
+        study_goal: clampString(payload.study_goal || '', 160),
+        focus_status: payload.focus_status || 'focusing',
+        pomodoros_completed: Math.max(0, Math.min(500, Math.round(payload.pomodoros_completed || 0))),
+        joined_at: nowIso(),
+        last_heartbeat_at_ms: nowMs,
+      };
+      await setDoc(ref, initial);
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `study_rooms/${roomId}/participants/${user.id}`);
+  }
+}
+
+export async function leaveStudyRoomParticipant(roomId: string, uid: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'study_rooms', roomId, 'participants', uid));
+  } catch {
+    // Non-fatal cleanup when leaving room
+  }
+}
+
+export async function postStudyRoomCheckin(
+  roomId: string,
+  user: User,
+  kind: StudyRoomCheckinKind,
+  message: string
+): Promise<void> {
+  const cleanMsg = clampString(message, 240);
+  if (!cleanMsg) return;
+  const checkinId = makeId('chk');
+  const body = {
+    room_id: roomId,
+    user_id: user.id,
+    user_name: clampString(user.full_name || 'HSC Student', 120),
+    user_avatar: clampString(user.avatar_url || '', 1024),
+    kind,
+    message: cleanMsg,
+    created_at: nowIso(),
+  };
+  try {
+    await setDoc(doc(db, 'study_rooms', roomId, 'checkins', checkinId), body);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `study_rooms/${roomId}/checkins/${checkinId}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Friendships (Call Gating Between Students)
+// ---------------------------------------------------------------------------
+export function getFriendshipId(uidA: string, uidB: string): string {
+  return [uidA, uidB].sort().join('__');
+}
+
+function mapFriendshipDoc(id: string, data: Record<string, unknown>): Friendship {
+  const statusRaw = String(data.status || 'pending');
+  const status: FriendshipStatus =
+    statusRaw === 'accepted' || statusRaw === 'declined' ? statusRaw : 'pending';
+  return {
+    id,
+    users: Array.isArray(data.users) ? data.users.map((u) => String(u)) : [],
+    requester_id: String(data.requester_id || ''),
+    recipient_id: String(data.recipient_id || ''),
+    status,
+    created_at: String(data.created_at || ''),
+    updated_at: String(data.updated_at || ''),
+  };
+}
+
+export function subscribeToFriendships(
+  currentUid: string,
+  onUpdate: (friendships: Friendship[]) => void,
+  onErr?: (e: Error) => void
+): Unsubscribe {
+  const q = query(collection(db, 'friendships'), where('users', 'array-contains', currentUid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => mapFriendshipDoc(d.id, d.data()))
+        .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+      onUpdate(list);
+    },
+    (err) => {
+      console.error('Friendships subscription error:', err);
+      onErr?.(err);
+    }
+  );
+}
+
+export async function sendFriendRequest(sender: User, recipient: User): Promise<void> {
+  if (sender.id === recipient.id) {
+    throw new Error('You cannot send a friend request to yourself.');
+  }
+  const fid = getFriendshipId(sender.id, recipient.id);
+  const blockIdA = getUserBlockId(sender.id, recipient.id);
+  const blockIdB = getUserBlockId(recipient.id, sender.id);
+
+  try {
+    const [bA, bB, existingSnap] = await Promise.all([
+      getDoc(doc(db, 'user_blocks', blockIdA)),
+      getDoc(doc(db, 'user_blocks', blockIdB)),
+      getDoc(doc(db, 'friendships', fid)),
+    ]);
+
+    if (bA.exists() || bB.exists()) {
+      throw new Error('Friend request unavailable because one user has blocked the other.');
+    }
+
+    const ts = nowIso();
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data();
+      if (existingData.status === 'accepted') {
+        throw new Error('You are already friends with this student.');
+      }
+      if (existingData.status === 'pending') {
+        if (existingData.recipient_id === sender.id) {
+          await updateDoc(doc(db, 'friendships', fid), {
+            status: 'accepted',
+            updated_at: ts,
+          });
+          return;
+        }
+        throw new Error('Friend request already sent.');
+      }
+      // Previously declined -> re-open as pending
+      await updateDoc(doc(db, 'friendships', fid), {
+        requester_id: sender.id,
+        recipient_id: recipient.id,
+        status: 'pending',
+        updated_at: ts,
+      });
+      return;
+    }
+
+    await setDoc(doc(db, 'friendships', fid), {
+      id: fid,
+      users: [sender.id, recipient.id].sort(),
+      requester_id: sender.id,
+      recipient_id: recipient.id,
+      status: 'pending',
+      created_at: ts,
+      updated_at: ts,
+    });
+
+    void sendRemotePushAlert({
+      kind: 'dm',
+      recipientUid: recipient.id,
+      title: `New Friend Request from ${sender.full_name}`,
+      body: 'Accept their friend request to enable voice and video calls.',
+      tag: `fr_${fid}`,
+      tab: 'messages',
+      peerId: sender.id,
+    });
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.message.includes('blocked') ||
+        err.message.includes('already friends') ||
+        err.message.includes('already sent'))
+    ) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.WRITE, `friendships/${fid}`);
+  }
+}
+
+export async function respondToFriendRequest(
+  friendshipId: string,
+  _responderUid: string,
+  decision: 'accepted' | 'declined'
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'friendships', friendshipId), {
+      status: decision,
+      updated_at: nowIso(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `friendships/${friendshipId}`);
+  }
+}
+
+export async function removeFriendship(friendshipId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'friendships', friendshipId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `friendships/${friendshipId}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// User Blocks (Admin Accounts Cannot Be Blocked)
+// ---------------------------------------------------------------------------
+export function getUserBlockId(blockerUid: string, blockedUid: string): string {
+  return `${blockerUid}__${blockedUid}`;
+}
+
+export function subscribeToUserBlocks(
+  currentUid: string,
+  onUpdate: (blocks: UserBlock[]) => void,
+  onErr?: (e: Error) => void
+): Unsubscribe {
+  const byMeMap = new Map<string, UserBlock>();
+  const againstMeMap = new Map<string, UserBlock>();
+
+  const emit = () => {
+    const merged = new Map<string, UserBlock>();
+    byMeMap.forEach((v, k) => merged.set(k, v));
+    againstMeMap.forEach((v, k) => merged.set(k, v));
+    onUpdate(Array.from(merged.values()));
+  };
+
+  const mapBlock = (id: string, data: Record<string, unknown>): UserBlock => ({
+    id,
+    blocker_uid: String(data.blocker_uid || ''),
+    blocked_uid: String(data.blocked_uid || ''),
+    created_at: String(data.created_at || ''),
+  });
+
+  const qByMe = query(collection(db, 'user_blocks'), where('blocker_uid', '==', currentUid));
+  const qAgainstMe = query(collection(db, 'user_blocks'), where('blocked_uid', '==', currentUid));
+
+  const unsub1 = onSnapshot(
+    qByMe,
+    (snap) => {
+      byMeMap.clear();
+      snap.docs.forEach((d) => byMeMap.set(d.id, mapBlock(d.id, d.data())));
+      emit();
+    },
+    (err) => {
+      console.error('User blocks (outgoing) subscription error:', err);
+      onErr?.(err);
+    }
+  );
+
+  const unsub2 = onSnapshot(
+    qAgainstMe,
+    (snap) => {
+      againstMeMap.clear();
+      snap.docs.forEach((d) => againstMeMap.set(d.id, mapBlock(d.id, d.data())));
+      emit();
+    },
+    (err) => {
+      console.error('User blocks (incoming) subscription error:', err);
+      onErr?.(err);
+    }
+  );
+
+  return () => {
+    unsub1();
+    unsub2();
+  };
+}
+
+export async function blockUser(blocker: User, target: User): Promise<void> {
+  if (blocker.id === target.id) {
+    throw new Error('You cannot block yourself.');
+  }
+  if (isAdminAccount(target)) {
+    throw new Error('Platform Admins cannot be blocked.');
+  }
+  const blockId = getUserBlockId(blocker.id, target.id);
+  try {
+    await setDoc(doc(db, 'user_blocks', blockId), {
+      id: blockId,
+      blocker_uid: blocker.id,
+      blocked_uid: target.id,
+      created_at: nowIso(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `user_blocks/${blockId}`);
+  }
+}
+
+export async function unblockUser(blockerUid: string, blockedUid: string): Promise<void> {
+  const blockId = getUserBlockId(blockerUid, blockedUid);
+  try {
+    await deleteDoc(doc(db, 'user_blocks', blockId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `user_blocks/${blockId}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Voice & Video Call Signaling (WebRTC via Firestore)
+// ---------------------------------------------------------------------------
+function mapCallSessionDoc(id: string, data: Record<string, unknown>): CallSession {
+  const typeRaw = String(data.call_type || 'audio');
+  const statusRaw = String(data.status || 'ringing');
+  const callType: CallType = typeRaw === 'video' ? 'video' : 'audio';
+  const status: CallStatus =
+    statusRaw === 'active' ||
+    statusRaw === 'ended' ||
+    statusRaw === 'declined' ||
+    statusRaw === 'missed'
+      ? statusRaw
+      : 'ringing';
+
+  return {
+    id,
+    caller_id: String(data.caller_id || ''),
+    caller_name: String(data.caller_name || 'HSC Student'),
+    caller_avatar: String(data.caller_avatar || ''),
+    callee_id: String(data.callee_id || ''),
+    callee_name: String(data.callee_name || 'HSC Student'),
+    callee_avatar: String(data.callee_avatar || ''),
+    call_type: callType,
+    status,
+    offer_sdp: String(data.offer_sdp || ''),
+    answer_sdp: String(data.answer_sdp || ''),
+    started_at: String(data.started_at || ''),
+    answered_at: String(data.answered_at || ''),
+    ended_at: String(data.ended_at || ''),
+    updated_at: String(data.updated_at || ''),
+  };
+}
+
+export function subscribeToIncomingCalls(
+  currentUid: string,
+  onUpdate: (calls: CallSession[]) => void,
+  onErr?: (e: Error) => void
+): Unsubscribe {
+  const q = query(collection(db, 'calls'), where('callee_id', '==', currentUid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const nowMs = Date.now();
+      const ringing = snap.docs
+        .map((d) => mapCallSessionDoc(d.id, d.data()))
+        .filter((c) => {
+          if (c.status !== 'ringing') return false;
+          const startedMs = Date.parse(c.started_at);
+          return Number.isNaN(startedMs) || nowMs - startedMs < 120_000;
+        })
+        .sort((a, b) => b.started_at.localeCompare(a.started_at));
+      onUpdate(ringing);
+    },
+    (err) => {
+      console.error('Incoming calls subscription error:', err);
+      onErr?.(err);
+    }
+  );
+}
+
+export function subscribeToCallSession(
+  callId: string,
+  onUpdate: (session: CallSession | null) => void,
+  onErr?: (e: Error) => void
+): Unsubscribe {
+  return onSnapshot(
+    doc(db, 'calls', callId),
+    (snap) => {
+      if (!snap.exists()) {
+        onUpdate(null);
+        return;
+      }
+      onUpdate(mapCallSessionDoc(snap.id, snap.data()));
+    },
+    (err) => {
+      console.error('Call session subscription error:', err);
+      onErr?.(err);
+    }
+  );
+}
+
+export async function createCallSession(
+  caller: User,
+  callee: User,
+  callType: CallType,
+  offerSdp: string
+): Promise<CallSession> {
+  if (caller.id === callee.id) {
+    throw new Error('You cannot call yourself.');
+  }
+  const callId = makeId('call');
+  const ts = nowIso();
+  const isAdminCaller = isAdminAccount(caller);
+
+  try {
+    if (!isAdminCaller) {
+      const fid = getFriendshipId(caller.id, callee.id);
+      const [bA, bB, fSnap] = await Promise.all([
+        getDoc(doc(db, 'user_blocks', getUserBlockId(caller.id, callee.id))),
+        getDoc(doc(db, 'user_blocks', getUserBlockId(callee.id, caller.id))),
+        getDoc(doc(db, 'friendships', fid)),
+      ]);
+      if (bA.exists() || bB.exists()) {
+        throw new Error('Cannot call because one user has blocked the other.');
+      }
+      if (!fSnap.exists() || fSnap.data().status !== 'accepted') {
+        throw new Error('Friend request must be accepted before calling this student.');
+      }
+    }
+
+    const session: CallSession = {
+      id: callId,
+      caller_id: caller.id,
+      caller_name: clampString(caller.full_name || 'HSC Student', 120),
+      caller_avatar: clampString(caller.avatar_url || '', 1024),
+      callee_id: callee.id,
+      callee_name: clampString(callee.full_name || 'HSC Student', 120),
+      callee_avatar: clampString(callee.avatar_url || '', 1024),
+      call_type: callType,
+      status: 'ringing',
+      offer_sdp: offerSdp.slice(0, 25000),
+      answer_sdp: '',
+      started_at: ts,
+      answered_at: '',
+      ended_at: '',
+      updated_at: ts,
+    };
+
+    await setDoc(doc(db, 'calls', callId), session);
+
+    void sendRemotePushAlert({
+      kind: 'dm',
+      recipientUid: callee.id,
+      title: `Incoming ${callType === 'video' ? 'Video' : 'Voice'} Call from ${caller.full_name}`,
+      body: 'Open HSC ULTIMATE OS to answer.',
+      tag: `call_${callId}`,
+      tab: 'messages',
+      peerId: caller.id,
+    });
+
+    return session;
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      (err.message.includes('blocked') || err.message.includes('Friend request must be accepted'))
+    ) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.CREATE, `calls/${callId}`);
+  }
+}
+
+export async function updateCallSession(
+  callId: string,
+  patch: Partial<Pick<CallSession, 'status' | 'answer_sdp' | 'answered_at' | 'ended_at'>>
+): Promise<void> {
+  const cleanPatch: Record<string, unknown> = {
+    updated_at: nowIso(),
+  };
+  if (patch.status !== undefined) cleanPatch.status = patch.status;
+  if (patch.answer_sdp !== undefined) cleanPatch.answer_sdp = patch.answer_sdp.slice(0, 25000);
+  if (patch.answered_at !== undefined) cleanPatch.answered_at = clampString(patch.answered_at, 64);
+  if (patch.ended_at !== undefined) cleanPatch.ended_at = clampString(patch.ended_at, 64);
+
+  try {
+    await updateDoc(doc(db, 'calls', callId), cleanPatch);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `calls/${callId}`);
+  }
+}
+
+export async function addCallIceCandidate(
+  callId: string,
+  role: 'caller' | 'callee',
+  senderId: string,
+  candidateInit: RTCIceCandidateInit
+): Promise<void> {
+  const candStr = String(candidateInit.candidate || '');
+  if (!candStr) return;
+  const subCol = role === 'caller' ? 'caller_candidates' : 'callee_candidates';
+  const candId = makeId('ice');
+  try {
+    await setDoc(doc(db, 'calls', callId, subCol, candId), {
+      sender_id: senderId,
+      role,
+      candidate: candStr.slice(0, 2048),
+      sdp_mid: candidateInit.sdpMid !== undefined && candidateInit.sdpMid !== null ? String(candidateInit.sdpMid).slice(0, 64) : null,
+      sdp_mline_index:
+        typeof candidateInit.sdpMLineIndex === 'number' &&
+        candidateInit.sdpMLineIndex >= 0 &&
+        candidateInit.sdpMLineIndex <= 32
+          ? Math.round(candidateInit.sdpMLineIndex)
+          : null,
+      created_at: nowIso(),
+    });
+  } catch (err) {
+    console.warn('ICE candidate write skipped:', err);
+  }
+}
+
+export function subscribeToCallIceCandidates(
+  callId: string,
+  role: 'caller' | 'callee',
+  onAdd: (cand: CallIceCandidate) => void,
+  onErr?: (e: Error) => void
+): Unsubscribe {
+  const subCol = role === 'caller' ? 'caller_candidates' : 'callee_candidates';
+  const seen = new Set<string>();
+  const q = query(collection(db, 'calls', callId, subCol), orderBy('created_at', 'asc'));
+  return onSnapshot(
+    q,
+    (snap) => {
+      snap.docChanges().forEach((change) => {
+        if (change.type === 'added' && !seen.has(change.doc.id)) {
+          seen.add(change.doc.id);
+          const d = change.doc.data();
+          onAdd({
+            id: change.doc.id,
+            sender_id: String(d.sender_id || ''),
+            role,
+            candidate: String(d.candidate || ''),
+            sdp_mid: d.sdp_mid !== undefined && d.sdp_mid !== null ? String(d.sdp_mid) : null,
+            sdp_mline_index:
+              typeof d.sdp_mline_index === 'number' ? d.sdp_mline_index : null,
+            created_at: String(d.created_at || ''),
+          });
+        }
+      });
+    },
+    (err) => {
+      console.error('ICE candidates subscription error:', err);
+      onErr?.(err);
+    }
+  );
 }
 
 

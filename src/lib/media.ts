@@ -1,7 +1,6 @@
 import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { getDownloadURL, ref, uploadBytesResumable } from 'firebase/storage';
 import { sanitizeFilename } from './api';
-import { firebaseAuth, firebaseStorage, firestoreDb } from './firebase';
+import { firebaseAuth, firestoreDb } from './firebase';
 
 const MAX_IMAGE_WIDTH = 1280;
 const MAX_IMAGE_DATAURL_BYTES = 480_000;
@@ -130,7 +129,6 @@ export async function uploadCloudMedia(
 export interface StudentFileUploadOptions {
   scope: 'batch' | 'dm';
   threadId?: string;
-  onProgress?: (percent: number) => void;
 }
 
 export interface StudentFileUploadResult {
@@ -168,7 +166,6 @@ export function validateStudentAttachmentFile(file: File): {
   }
 
   let rawMime = (file.type || '').trim().toLowerCase().split(';')[0];
-  // Many Android/Windows browsers report alternative or generic MIME types for .pdf files
   if (
     extension === 'pdf' &&
     (!rawMime ||
@@ -179,7 +176,6 @@ export function validateStudentAttachmentFile(file: File): {
   ) {
     rawMime = 'application/pdf';
   }
-  // Some browsers tag plain documents as octet-stream when extension is explicitly allowed
   if (rawMime === 'application/octet-stream') {
     rawMime = inferredMime;
   }
@@ -201,8 +197,9 @@ export async function uploadStudentFile(
   file: File,
   options: StudentFileUploadOptions
 ): Promise<StudentFileUploadResult> {
-  const uid = firebaseAuth.currentUser?.uid;
-  if (!uid) {
+  const user = firebaseAuth.currentUser;
+  const uid = user?.uid;
+  if (!uid || !user) {
     throw new Error('Sign in required before uploading files.');
   }
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -210,60 +207,61 @@ export async function uploadStudentFile(
   }
 
   const { safeName, mimeType } = validateStudentAttachmentFile(file);
-  const storageSafeName = safeName.replace(/[^a-zA-Z0-9._-]/g, '_');
 
-  let storagePath = `student-files/batch/${uid}/${Date.now()}_${storageSafeName}`;
   if (options.scope === 'dm') {
     const cleanThreadId = (options.threadId || '').trim();
     if (!cleanThreadId || !cleanThreadId.split('__').includes(uid)) {
       throw new Error('Invalid private conversation target for attachment upload.');
     }
-    storagePath = `student-files/dm/${cleanThreadId}/${uid}/${Date.now()}_${storageSafeName}`;
   }
 
-  const storageRef = ref(firebaseStorage, storagePath);
-  const task = uploadBytesResumable(storageRef, file, {
-    contentType: mimeType,
-    customMetadata: {
-      uploaderUid: uid,
-      originalName: safeName,
-    },
-  });
+  const idToken = await user.getIdToken();
+  const formData = new FormData();
+  formData.append('file', file, safeName);
+  formData.append('scope', options.scope);
+  if (options.threadId) {
+    formData.append('threadId', options.threadId);
+  }
 
-  return new Promise<StudentFileUploadResult>((resolve, reject) => {
-    task.on(
-      'state_changed',
-      (snapshot) => {
-        if (snapshot.totalBytes > 0) {
-          const pct = Math.min(100, Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100));
-          options.onProgress?.(pct);
-        }
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 45_000);
+
+  try {
+    const response = await fetch('/api/files/upload', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
       },
-      (err) => {
-        const msg =
-          err && typeof err === 'object' && 'code' in err && String(err.code).includes('unauthorized')
-            ? 'Firebase Storage upload denied. Ensure Firebase Storage and storage.rules are deployed and you are signed in with a verified email.'
-            : err instanceof Error
-              ? err.message
-              : 'File upload failed.';
-        reject(new Error(msg));
-      },
-      async () => {
-        try {
-          const url = await getDownloadURL(task.snapshot.ref);
-          options.onProgress?.(100);
-          resolve({
-            url,
-            name: safeName,
-            mimeType,
-            size: file.size,
-          });
-        } catch (err) {
-          reject(err instanceof Error ? err : new Error('Could not resolve uploaded file URL.'));
-        }
-      }
-    );
-  });
+      body: formData,
+      signal: controller.signal,
+    });
+
+    const data = (await response.json().catch(() => ({}))) as {
+      error?: string;
+      url?: string;
+      name?: string;
+      mimeType?: string;
+      size?: number;
+    };
+
+    if (!response.ok || !data.url) {
+      throw new Error(data.error || `File upload failed (${response.status}).`);
+    }
+
+    return {
+      url: data.url,
+      name: data.name || safeName,
+      mimeType: data.mimeType || mimeType,
+      size: typeof data.size === 'number' ? data.size : file.size,
+    };
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('File upload timed out after 45 seconds. Please check your connection and retry.');
+    }
+    throw err instanceof Error ? err : new Error('Could not upload file.');
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
 }
 
 export function getFileTypeBadge(mimeType?: string | null, fileName?: string | null): string {
@@ -357,7 +355,7 @@ export async function downloadCloudMedia(
       const blob = await res.blob();
       objectUrlToRevoke = URL.createObjectURL(blob);
       href = objectUrlToRevoke;
-    } else if (/^https?:\/\//i.test(resolved)) {
+    } else if (/^https?:\/\//i.test(resolved) || resolved.startsWith('/api/files/')) {
       const res = await fetch(resolved, { mode: 'cors' });
       if (res.ok) {
         const blob = await res.blob();

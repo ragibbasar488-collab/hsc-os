@@ -79,11 +79,52 @@ service cloud.firestore {
       return sz in ['', 'N/A', 'S', 'M', 'L', 'XL', 'XXL'];
     }
 
+    function isValidGenderField(g) {
+      return g in ['', 'male', 'female'];
+    }
+
+    function isValidDateOfBirthField(dob) {
+      return dob is string && (dob == '' || (dob.size() == 10 && dob.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')));
+    }
+
+    function isValidHscBatchField(batch) {
+      return batch in ['', 'HSC 2024', 'HSC 2025', 'HSC 2026', 'HSC 2027', 'HSC 2028', 'HSC 2029', 'HSC 2030'];
+    }
+
+    function isValidCollegeNameField(col) {
+      return col is string && col.size() <= 140;
+    }
+
+    function userGender() {
+      return get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data.get('gender', '');
+    }
+
+    function isTargetAdmin(uid) {
+      return exists(/databases/$(database)/documents/admins/$(uid)) ||
+        (exists(/databases/$(database)/documents/profiles/$(uid)) &&
+          (get(/databases/$(database)/documents/profiles/$(uid)).data.role == 'admin' ||
+           get(/databases/$(database)/documents/profiles/$(uid)).data.is_permanent_admin == true));
+    }
+
+    function isBlockedPair(uidA, uidB) {
+      return exists(/databases/$(database)/documents/user_blocks/$(uidA + '__' + uidB)) ||
+        exists(/databases/$(database)/documents/user_blocks/$(uidB + '__' + uidA));
+    }
+
+    function areFriends(uidA, uidB) {
+      return (exists(/databases/$(database)/documents/friendships/$(uidA + '__' + uidB)) &&
+          get(/databases/$(database)/documents/friendships/$(uidA + '__' + uidB)).data.status == 'accepted') ||
+        (exists(/databases/$(database)/documents/friendships/$(uidB + '__' + uidA)) &&
+          get(/databases/$(database)/documents/friendships/$(uidB + '__' + uidA)).data.status == 'accepted');
+    }
+
     function isValidChatAttachmentFields(data) {
       return (!('attachment_url' in data.keys()) || (
           data.attachment_url is string &&
           data.attachment_url.size() <= 2048 &&
-          (data.attachment_url == '' || data.attachment_url.matches('^https://.*'))
+          (data.attachment_url == '' ||
+           data.attachment_url.matches('^https://.*') ||
+           data.attachment_url.matches('^/api/files/f_[0-9]+_[a-fA-F0-9]+/[a-zA-Z0-9._-]+$'))
         )) &&
         (!('attachment_name' in data.keys()) || (data.attachment_name is string && data.attachment_name.size() <= 160)) &&
         (!('attachment_type' in data.keys()) || (
@@ -108,7 +149,8 @@ service cloud.firestore {
           'profile_completed', 'invite_code_used', 'last_seen_at', 'created_at'
         ]) &&
         data.keys().hasOnly([
-          'uid', 'full_name', 'nickname', 'section', 'bio', 'avatar_url',
+          'uid', 'full_name', 'nickname', 'section', 'gender',
+          'date_of_birth', 'hsc_batch', 'college_name', 'bio', 'avatar_url',
           'tshirt_size', 'role', 'status', 'is_permanent_admin',
           'profile_completed', 'invite_code_used', 'last_seen_at', 'created_at'
         ]) &&
@@ -116,6 +158,10 @@ service cloud.firestore {
         data.full_name is string && data.full_name.size() >= 1 && data.full_name.size() <= 120 &&
         data.nickname is string && data.nickname.size() <= 60 &&
         data.section is string && isValidSection(data.section) &&
+        (!('gender' in data.keys()) || (data.gender is string && isValidGenderField(data.gender))) &&
+        (!('date_of_birth' in data.keys()) || isValidDateOfBirthField(data.date_of_birth)) &&
+        (!('hsc_batch' in data.keys()) || isValidHscBatchField(data.hsc_batch)) &&
+        (!('college_name' in data.keys()) || isValidCollegeNameField(data.college_name)) &&
         data.bio is string && data.bio.size() <= 300 &&
         data.avatar_url is string && data.avatar_url.size() <= 1024 &&
         data.tshirt_size is string && isValidTshirt(data.tshirt_size) &&
@@ -143,12 +189,18 @@ service cloud.firestore {
 
     function isValidProfileSelfEdit(data) {
       return data.diff(existing()).affectedKeys().hasOnly([
-          'full_name', 'nickname', 'section', 'bio', 'avatar_url',
+          'full_name', 'nickname', 'section', 'gender',
+          'date_of_birth', 'hsc_batch', 'college_name', 'bio', 'avatar_url',
           'tshirt_size', 'profile_completed', 'last_seen_at'
         ]) &&
         data.full_name is string && data.full_name.size() >= 1 && data.full_name.size() <= 120 &&
         data.nickname is string && data.nickname.size() <= 60 &&
         data.section is string && isValidSection(data.section) &&
+        (!('gender' in data.keys()) || (data.gender is string && isValidGenderField(data.gender))) &&
+        (existing().get('gender', '') == '' || data.get('gender', '') == existing().get('gender', '')) &&
+        (!('date_of_birth' in data.keys()) || isValidDateOfBirthField(data.date_of_birth)) &&
+        (!('hsc_batch' in data.keys()) || isValidHscBatchField(data.hsc_batch)) &&
+        (!('college_name' in data.keys()) || isValidCollegeNameField(data.college_name)) &&
         data.bio is string && data.bio.size() <= 300 &&
         data.avatar_url is string && data.avatar_url.size() <= 1024 &&
         data.tshirt_size is string && isValidTshirt(data.tshirt_size) &&
@@ -285,6 +337,153 @@ service cloud.firestore {
         data.sender_avatar is string && data.sender_avatar.size() <= 1024 &&
         data.sender_role in ['student', 'admin'] &&
         data.created_at is string && data.created_at.size() <= 64;
+    }
+
+    function isValidGenderGroupMessageCreate(expectedRoom, data) {
+      return data.keys().hasAll([
+          'sender_id', 'room', 'content', 'image_url', 'voice_url', 'voice_duration',
+          'sender_name', 'sender_nickname', 'sender_section', 'sender_avatar', 'sender_role', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'sender_id', 'room', 'content', 'image_url', 'voice_url', 'voice_duration',
+          'attachment_url', 'attachment_name', 'attachment_type', 'attachment_size',
+          'sender_name', 'sender_nickname', 'sender_section', 'sender_avatar', 'sender_role', 'created_at'
+        ]) &&
+        data.sender_id == request.auth.uid &&
+        data.room == expectedRoom &&
+        data.content is string && data.content.size() <= 3000 &&
+        data.image_url is string && data.image_url.size() <= 1024 &&
+        data.voice_url is string && data.voice_url.size() <= 1024 &&
+        isValidChatAttachmentFields(data) &&
+        (
+          data.content.size() > 0 ||
+          data.image_url.size() > 0 ||
+          data.voice_url.size() > 0 ||
+          ('attachment_url' in data.keys() && data.attachment_url.size() > 0)
+        ) &&
+        data.voice_duration is number && data.voice_duration >= 0 && data.voice_duration <= 600 &&
+        data.sender_name is string && data.sender_name.size() >= 1 && data.sender_name.size() <= 120 &&
+        data.sender_nickname is string && data.sender_nickname.size() <= 60 &&
+        data.sender_section is string && data.sender_section.size() <= 60 &&
+        data.sender_avatar is string && data.sender_avatar.size() <= 1024 &&
+        data.sender_role in ['student', 'admin'] &&
+        data.created_at is string && data.created_at.size() <= 64;
+    }
+
+    function isValidUserBlock(blockId, data) {
+      return data.keys().hasAll(['id', 'blocker_uid', 'blocked_uid', 'created_at']) &&
+        data.keys().hasOnly(['id', 'blocker_uid', 'blocked_uid', 'created_at']) &&
+        data.id == blockId &&
+        data.blocker_uid == request.auth.uid &&
+        isValidId(data.blocked_uid) &&
+        data.blocked_uid != request.auth.uid &&
+        blockId == data.blocker_uid + '__' + data.blocked_uid &&
+        data.created_at is string && data.created_at.size() >= 10 && data.created_at.size() <= 64;
+    }
+
+    function isValidFriendshipCreate(fid, data) {
+      return data.keys().hasAll([
+          'id', 'users', 'requester_id', 'recipient_id', 'status', 'created_at', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'users', 'requester_id', 'recipient_id', 'status', 'created_at', 'updated_at'
+        ]) &&
+        data.id == fid &&
+        data.users is list && data.users.size() == 2 &&
+        data.requester_id == request.auth.uid &&
+        isValidId(data.recipient_id) &&
+        data.recipient_id != request.auth.uid &&
+        data.requester_id in data.users &&
+        data.recipient_id in data.users &&
+        (fid == data.requester_id + '__' + data.recipient_id || fid == data.recipient_id + '__' + data.requester_id) &&
+        data.status == 'pending' &&
+        data.created_at is string && data.created_at.size() >= 10 && data.created_at.size() <= 64 &&
+        data.updated_at is string && data.updated_at.size() >= 10 && data.updated_at.size() <= 64;
+    }
+
+    function isValidFriendshipUpdate(data) {
+      return data.keys().hasAll([
+          'id', 'users', 'requester_id', 'recipient_id', 'status', 'created_at', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'users', 'requester_id', 'recipient_id', 'status', 'created_at', 'updated_at'
+        ]) &&
+        data.id == existing().id &&
+        data.users == existing().users &&
+        data.created_at == existing().created_at &&
+        data.status in ['pending', 'accepted', 'declined'] &&
+        data.updated_at is string && data.updated_at.size() >= 10 && data.updated_at.size() <= 64;
+    }
+
+    function isValidCallCreate(callId, data) {
+      return data.keys().hasAll([
+          'id', 'caller_id', 'caller_name', 'caller_avatar',
+          'callee_id', 'callee_name', 'callee_avatar',
+          'call_type', 'status', 'offer_sdp', 'answer_sdp',
+          'started_at', 'answered_at', 'ended_at', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'caller_id', 'caller_name', 'caller_avatar',
+          'callee_id', 'callee_name', 'callee_avatar',
+          'call_type', 'status', 'offer_sdp', 'answer_sdp',
+          'started_at', 'answered_at', 'ended_at', 'updated_at'
+        ]) &&
+        data.id == callId &&
+        data.caller_id == request.auth.uid &&
+        isValidId(data.callee_id) &&
+        data.callee_id != request.auth.uid &&
+        data.caller_name is string && data.caller_name.size() >= 1 && data.caller_name.size() <= 120 &&
+        data.caller_avatar is string && data.caller_avatar.size() <= 1024 &&
+        data.callee_name is string && data.callee_name.size() >= 1 && data.callee_name.size() <= 120 &&
+        data.callee_avatar is string && data.callee_avatar.size() <= 1024 &&
+        data.call_type in ['audio', 'video'] &&
+        data.status == 'ringing' &&
+        data.offer_sdp is string && data.offer_sdp.size() >= 10 && data.offer_sdp.size() <= 25000 &&
+        data.answer_sdp is string && data.answer_sdp == '' &&
+        data.started_at is string && data.started_at.size() >= 10 && data.started_at.size() <= 64 &&
+        data.answered_at is string && data.answered_at == '' &&
+        data.ended_at is string && data.ended_at == '' &&
+        data.updated_at is string && data.updated_at.size() >= 10 && data.updated_at.size() <= 64;
+    }
+
+    function isValidCallUpdate(data) {
+      return data.keys().hasAll([
+          'id', 'caller_id', 'caller_name', 'caller_avatar',
+          'callee_id', 'callee_name', 'callee_avatar',
+          'call_type', 'status', 'offer_sdp', 'answer_sdp',
+          'started_at', 'answered_at', 'ended_at', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'caller_id', 'caller_name', 'caller_avatar',
+          'callee_id', 'callee_name', 'callee_avatar',
+          'call_type', 'status', 'offer_sdp', 'answer_sdp',
+          'started_at', 'answered_at', 'ended_at', 'updated_at'
+        ]) &&
+        data.id == existing().id &&
+        data.caller_id == existing().caller_id &&
+        data.callee_id == existing().callee_id &&
+        data.call_type == existing().call_type &&
+        data.offer_sdp == existing().offer_sdp &&
+        data.started_at == existing().started_at &&
+        data.status in ['ringing', 'active', 'ended', 'declined', 'missed'] &&
+        data.answer_sdp is string && data.answer_sdp.size() <= 25000 &&
+        data.answered_at is string && data.answered_at.size() <= 64 &&
+        data.ended_at is string && data.ended_at.size() <= 64 &&
+        data.updated_at is string && data.updated_at.size() >= 10 && data.updated_at.size() <= 64 &&
+        data.diff(existing()).affectedKeys().hasOnly([
+          'status', 'answer_sdp', 'answered_at', 'ended_at', 'updated_at'
+        ]);
+    }
+
+    function isValidIceCandidateCreate(candRole, data) {
+      return data.keys().hasAll(['sender_id', 'role', 'candidate', 'sdp_mid', 'sdp_mline_index', 'created_at']) &&
+        data.keys().hasOnly(['sender_id', 'role', 'candidate', 'sdp_mid', 'sdp_mline_index', 'created_at']) &&
+        data.sender_id == request.auth.uid &&
+        data.role == candRole &&
+        data.candidate is string && data.candidate.size() >= 1 && data.candidate.size() <= 2048 &&
+        (data.sdp_mid == null || (data.sdp_mid is string && data.sdp_mid.size() <= 64)) &&
+        (data.sdp_mline_index == null || (data.sdp_mline_index is int && data.sdp_mline_index >= 0 && data.sdp_mline_index <= 32)) &&
+        data.created_at is string && data.created_at.size() >= 10 && data.created_at.size() <= 64;
     }
 
     function isValidDmThreadCreate(data) {
@@ -734,6 +933,78 @@ service cloud.firestore {
         data.updated_at is string && data.updated_at.size() >= 10 && data.updated_at.size() <= 64;
     }
 
+    function isValidStudyRoom(roomId, data) {
+      return data.keys().hasAll([
+          'id', 'name', 'topic', 'room_mode', 'control_mode', 'host_uid', 'host_name', 'is_active',
+          'timer_status', 'timer_phase', 'timer_duration_sec', 'timer_remaining_sec', 'timer_started_at_ms',
+          'music_track_id', 'music_is_playing', 'music_started_at_ms', 'music_offset_sec',
+          'created_at', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'name', 'topic', 'room_mode', 'control_mode', 'host_uid', 'host_name', 'is_active',
+          'timer_status', 'timer_phase', 'timer_duration_sec', 'timer_remaining_sec', 'timer_started_at_ms',
+          'music_track_id', 'music_is_playing', 'music_started_at_ms', 'music_offset_sec',
+          'created_at', 'updated_at'
+        ]) &&
+        data.id == roomId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.topic is string && data.topic.size() <= 140 &&
+        data.room_mode in ['music', 'silent'] &&
+        data.control_mode in ['everyone', 'host'] &&
+        isValidId(data.host_uid) &&
+        data.host_name is string && data.host_name.size() >= 1 && data.host_name.size() <= 120 &&
+        data.is_active is bool &&
+        data.timer_status in ['idle', 'running', 'paused'] &&
+        data.timer_phase in ['focus', 'break'] &&
+        data.timer_duration_sec is int && data.timer_duration_sec >= 60 && data.timer_duration_sec <= 7200 &&
+        data.timer_remaining_sec is int && data.timer_remaining_sec >= 0 && data.timer_remaining_sec <= 7200 &&
+        data.timer_started_at_ms is int && data.timer_started_at_ms >= 0 && data.timer_started_at_ms <= 9999999999999 &&
+        data.music_track_id in ['lofi_rain', 'piano_night', 'synth_focus', 'brown_noise', 'silent'] &&
+        data.music_is_playing is bool &&
+        data.music_started_at_ms is int && data.music_started_at_ms >= 0 && data.music_started_at_ms <= 9999999999999 &&
+        data.music_offset_sec is int && data.music_offset_sec >= 0 && data.music_offset_sec <= 36000 &&
+        data.created_at is string && data.created_at.size() >= 10 && data.created_at.size() <= 64 &&
+        data.updated_at is string && data.updated_at.size() >= 10 && data.updated_at.size() <= 64;
+    }
+
+    function isValidStudyRoomParticipant(roomId, uid, data) {
+      return data.keys().hasAll([
+          'uid', 'room_id', 'student_name', 'student_section', 'student_avatar',
+          'study_goal', 'focus_status', 'pomodoros_completed', 'joined_at', 'last_heartbeat_at_ms'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'room_id', 'student_name', 'student_section', 'student_avatar',
+          'study_goal', 'focus_status', 'pomodoros_completed', 'joined_at', 'last_heartbeat_at_ms'
+        ]) &&
+        data.uid == uid &&
+        data.uid == request.auth.uid &&
+        data.room_id == roomId &&
+        data.student_name is string && data.student_name.size() >= 1 && data.student_name.size() <= 120 &&
+        data.student_section is string && data.student_section.size() <= 80 &&
+        data.student_avatar is string && data.student_avatar.size() <= 1024 &&
+        data.study_goal is string && data.study_goal.size() <= 160 &&
+        data.focus_status in ['focusing', 'break', 'away'] &&
+        data.pomodoros_completed is int && data.pomodoros_completed >= 0 && data.pomodoros_completed <= 500 &&
+        data.joined_at is string && data.joined_at.size() >= 10 && data.joined_at.size() <= 64 &&
+        data.last_heartbeat_at_ms is int && data.last_heartbeat_at_ms >= 0 && data.last_heartbeat_at_ms <= 9999999999999;
+    }
+
+    function isValidStudyRoomCheckin(roomId, data) {
+      return data.keys().hasAll([
+          'room_id', 'user_id', 'user_name', 'user_avatar', 'kind', 'message', 'created_at'
+        ]) &&
+        data.keys().hasOnly([
+          'room_id', 'user_id', 'user_name', 'user_avatar', 'kind', 'message', 'created_at'
+        ]) &&
+        data.room_id == roomId &&
+        data.user_id == request.auth.uid &&
+        data.user_name is string && data.user_name.size() >= 1 && data.user_name.size() <= 120 &&
+        data.user_avatar is string && data.user_avatar.size() <= 1024 &&
+        data.kind in ['joined', 'goal', 'completed', 'timer', 'music'] &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 240 &&
+        data.created_at is string && data.created_at.size() >= 10 && data.created_at.size() <= 64;
+    }
+
     // -------------------------------------------------------------------------
     // Collection Rules
     // -------------------------------------------------------------------------
@@ -757,6 +1028,7 @@ service cloud.firestore {
         (
           isOwner(uid) &&
           isPermanentAdminEmail() &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'is_permanent_admin']) &&
           incoming().role == 'admin' &&
           incoming().status == 'approved' &&
           incoming().is_permanent_admin == true &&
@@ -896,6 +1168,134 @@ service cloud.firestore {
       allow delete: if isApprovedMember() && isValidId(msgId) && (existing().sender_id == request.auth.uid || isAdmin());
     }
 
+    match /male_group_messages/{msgId} {
+      allow get: if isApprovedMember() && isValidId(msgId) && (userGender() == 'male' || isAdmin());
+      allow list: if isApprovedMember() && (userGender() == 'male' || isAdmin());
+      allow create: if isApprovedMember() && isValidId(msgId) &&
+        (userGender() == 'male' || isAdmin()) &&
+        isValidGenderGroupMessageCreate('male_group', incoming());
+      allow update: if false;
+      allow delete: if isApprovedMember() && isValidId(msgId) &&
+        ((existing().sender_id == request.auth.uid && userGender() == 'male') || isAdmin());
+    }
+
+    match /female_group_messages/{msgId} {
+      allow get: if isApprovedMember() && isValidId(msgId) && (userGender() == 'female' || isAdmin());
+      allow list: if isApprovedMember() && (userGender() == 'female' || isAdmin());
+      allow create: if isApprovedMember() && isValidId(msgId) &&
+        (userGender() == 'female' || isAdmin()) &&
+        isValidGenderGroupMessageCreate('female_group', incoming());
+      allow update: if false;
+      allow delete: if isApprovedMember() && isValidId(msgId) &&
+        ((existing().sender_id == request.auth.uid && userGender() == 'female') || isAdmin());
+    }
+
+    match /user_blocks/{blockId} {
+      allow get: if isApprovedMember() && isValidId(blockId) && (
+        isAdmin() ||
+        (resource != null && (existing().blocker_uid == request.auth.uid || existing().blocked_uid == request.auth.uid)) ||
+        (resource == null && blockId.matches('^' + request.auth.uid + '__.*|.*__' + request.auth.uid + '$'))
+      );
+      allow list: if isAdmin() || (
+        isApprovedMember() &&
+        (existing().blocker_uid == request.auth.uid || existing().blocked_uid == request.auth.uid)
+      );
+      allow create: if isApprovedMember() && isValidId(blockId) &&
+        isValidUserBlock(blockId, incoming()) &&
+        !isTargetAdmin(incoming().blocked_uid);
+      allow update: if false;
+      allow delete: if isValidId(blockId) && (isAdmin() || (isApprovedMember() && existing().blocker_uid == request.auth.uid));
+    }
+
+    match /friendships/{friendshipId} {
+      allow get: if isApprovedMember() && isValidId(friendshipId) && (
+        isAdmin() ||
+        (resource != null && request.auth.uid in existing().users) ||
+        (resource == null && friendshipId.matches('^' + request.auth.uid + '__.*|.*__' + request.auth.uid + '$'))
+      );
+      allow list: if isAdmin() || (isApprovedMember() && request.auth.uid in existing().users);
+      allow create: if isApprovedMember() && isValidId(friendshipId) &&
+        isValidFriendshipCreate(friendshipId, incoming()) &&
+        !isBlockedPair(incoming().requester_id, incoming().recipient_id);
+      allow update: if isApprovedMember() && isValidId(friendshipId) &&
+        isValidFriendshipUpdate(incoming()) &&
+        request.auth.uid in existing().users &&
+        !isBlockedPair(existing().users[0], existing().users[1]) &&
+        (
+          (
+            existing().recipient_id == request.auth.uid &&
+            incoming().requester_id == existing().requester_id &&
+            incoming().recipient_id == existing().recipient_id &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updated_at']) &&
+            incoming().status in ['accepted', 'declined']
+          ) ||
+          (
+            existing().status == 'declined' &&
+            incoming().status == 'pending' &&
+            incoming().requester_id == request.auth.uid &&
+            incoming().recipient_id in existing().users &&
+            incoming().recipient_id != request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['requester_id', 'recipient_id', 'status', 'updated_at'])
+          )
+        );
+      allow delete: if isValidId(friendshipId) && (isAdmin() || (isApprovedMember() && request.auth.uid in existing().users));
+    }
+
+    match /calls/{callId} {
+      allow get: if isApprovedMember() && isValidId(callId) && (
+        isAdmin() ||
+        existing().caller_id == request.auth.uid ||
+        existing().callee_id == request.auth.uid
+      );
+      allow list: if isAdmin() || (
+        isApprovedMember() &&
+        (existing().caller_id == request.auth.uid || existing().callee_id == request.auth.uid)
+      );
+      allow create: if isApprovedMember() && isValidId(callId) &&
+        isValidCallCreate(callId, incoming()) &&
+        (
+          isAdmin() ||
+          (areFriends(incoming().caller_id, incoming().callee_id) && !isBlockedPair(incoming().caller_id, incoming().callee_id))
+        );
+      allow update: if isApprovedMember() && isValidId(callId) &&
+        isValidCallUpdate(incoming()) &&
+        (existing().status in ['ringing', 'active'] || isAdmin()) &&
+        (
+          isAdmin() ||
+          existing().caller_id == request.auth.uid ||
+          existing().callee_id == request.auth.uid
+        );
+      allow delete: if isAdmin() && isValidId(callId);
+
+      match /caller_candidates/{candId} {
+        allow get, list: if isApprovedMember() && isValidId(callId) && (
+          isAdmin() ||
+          get(/databases/$(database)/documents/calls/$(callId)).data.caller_id == request.auth.uid ||
+          get(/databases/$(database)/documents/calls/$(callId)).data.callee_id == request.auth.uid
+        );
+        allow create: if isApprovedMember() && isValidId(callId) && isValidId(candId) &&
+          exists(/databases/$(database)/documents/calls/$(callId)) &&
+          get(/databases/$(database)/documents/calls/$(callId)).data.caller_id == request.auth.uid &&
+          isValidIceCandidateCreate('caller', incoming());
+        allow update: if false;
+        allow delete: if isAdmin() && isValidId(callId) && isValidId(candId);
+      }
+
+      match /callee_candidates/{candId} {
+        allow get, list: if isApprovedMember() && isValidId(callId) && (
+          isAdmin() ||
+          get(/databases/$(database)/documents/calls/$(callId)).data.caller_id == request.auth.uid ||
+          get(/databases/$(database)/documents/calls/$(callId)).data.callee_id == request.auth.uid
+        );
+        allow create: if isApprovedMember() && isValidId(callId) && isValidId(candId) &&
+          exists(/databases/$(database)/documents/calls/$(callId)) &&
+          get(/databases/$(database)/documents/calls/$(callId)).data.callee_id == request.auth.uid &&
+          isValidIceCandidateCreate('callee', incoming());
+        allow update: if false;
+        allow delete: if isAdmin() && isValidId(callId) && isValidId(candId);
+      }
+    }
+
     match /dm_threads/{threadId} {
       function isParticipant() {
         return isApprovedMember() && (
@@ -908,7 +1308,8 @@ service cloud.firestore {
         (resource != null && (request.auth.uid in existing().participants || isAdmin()))
       );
       allow list: if isApprovedMember() && (request.auth.uid in existing().participants || isAdmin());
-      allow create: if isApprovedMember() && isValidId(threadId) && isValidDmThreadCreate(incoming());
+      allow create: if isApprovedMember() && isValidId(threadId) && isValidDmThreadCreate(incoming()) &&
+        !isBlockedPair(incoming().participants[0], incoming().participants[1]);
       allow update: if isValidId(threadId) && isParticipant() && isValidDmThreadUpdate(incoming());
       allow delete: if isAdmin() && isValidId(threadId);
 
@@ -922,7 +1323,9 @@ service cloud.firestore {
 
         allow get: if isValidId(threadId) && isValidId(msgId) && isThreadMember();
         allow list: if isValidId(threadId) && isThreadMember();
-        allow create: if isValidId(threadId) && isValidId(msgId) && isThreadMember() && isValidDmMessageCreate(incoming());
+        allow create: if isValidId(threadId) && isValidId(msgId) && isThreadMember() &&
+          isValidDmMessageCreate(incoming()) &&
+          !isBlockedPair(incoming().sender_id, incoming().recipient_id);
         allow update: if isValidId(threadId) && isValidId(msgId) && isThreadMember() &&
           existing().sender_id != request.auth.uid &&
           incoming().diff(existing()).affectedKeys().hasOnly(['read_at']) &&
@@ -1192,6 +1595,68 @@ service cloud.firestore {
         incoming().user_id == existing().user_id &&
         incoming().attempts >= existing().attempts;
       allow delete: if isApprovedMember() && isValidId(scoreId) && (existing().user_id == request.auth.uid || isAdmin());
+    }
+
+    match /study_rooms/{roomId} {
+      allow get: if isApprovedMember() && isValidId(roomId);
+      allow list: if isApprovedMember();
+      allow create: if isApprovedMember() && isValidId(roomId) &&
+        isValidStudyRoom(roomId, incoming()) &&
+        incoming().host_uid == request.auth.uid;
+      allow update: if isApprovedMember() && isValidId(roomId) &&
+        isValidStudyRoom(roomId, incoming()) &&
+        incoming().id == existing().id &&
+        incoming().host_uid == existing().host_uid &&
+        incoming().created_at == existing().created_at &&
+        (
+          (
+            (existing().host_uid == request.auth.uid || isAdmin()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'topic', 'room_mode', 'control_mode', 'is_active',
+              'timer_status', 'timer_phase', 'timer_duration_sec', 'timer_remaining_sec', 'timer_started_at_ms',
+              'music_track_id', 'music_is_playing', 'music_started_at_ms', 'music_offset_sec', 'updated_at'
+            ])
+          ) ||
+          (
+            existing().is_active == true &&
+            existing().control_mode == 'everyone' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'room_mode', 'timer_status', 'timer_phase', 'timer_duration_sec', 'timer_remaining_sec', 'timer_started_at_ms',
+              'music_track_id', 'music_is_playing', 'music_started_at_ms', 'music_offset_sec', 'updated_at'
+            ])
+          )
+        );
+      allow delete: if isValidId(roomId) && ((isApprovedMember() && existing().host_uid == request.auth.uid) || isAdmin());
+
+      match /participants/{uid} {
+        allow get: if isApprovedMember() && isValidId(roomId) && isValidId(uid);
+        allow list: if isApprovedMember() && isValidId(roomId);
+        allow create: if isApprovedMember() && isOwner(uid) && isValidId(roomId) && isValidId(uid) &&
+          exists(/databases/$(database)/documents/study_rooms/$(roomId)) &&
+          isValidStudyRoomParticipant(roomId, uid, incoming());
+        allow update: if isApprovedMember() && isOwner(uid) && isValidId(roomId) && isValidId(uid) &&
+          exists(/databases/$(database)/documents/study_rooms/$(roomId)) &&
+          isValidStudyRoomParticipant(roomId, uid, incoming()) &&
+          incoming().uid == existing().uid &&
+          incoming().room_id == existing().room_id &&
+          incoming().joined_at == existing().joined_at &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'student_name', 'student_section', 'student_avatar',
+            'study_goal', 'focus_status', 'pomodoros_completed', 'last_heartbeat_at_ms'
+          ]);
+        allow delete: if isValidId(roomId) && isValidId(uid) && ((isApprovedMember() && isOwner(uid)) || isAdmin());
+      }
+
+      match /checkins/{checkinId} {
+        allow get: if isApprovedMember() && isValidId(roomId) && isValidId(checkinId);
+        allow list: if isApprovedMember() && isValidId(roomId);
+        allow create: if isApprovedMember() && isValidId(roomId) && isValidId(checkinId) &&
+          exists(/databases/$(database)/documents/study_rooms/$(roomId)) &&
+          isValidStudyRoomCheckin(roomId, incoming());
+        allow update: if false;
+        allow delete: if isValidId(roomId) && isValidId(checkinId) &&
+          ((isApprovedMember() && existing().user_id == request.auth.uid) || isAdmin());
+      }
     }
   }
 }

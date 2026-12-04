@@ -6,13 +6,21 @@ import {
   ExternalLink,
   FileText,
   Flag,
+  Headphones,
   ImagePlus,
+  Lock,
   Paperclip,
+  Phone,
   RotateCcw,
   Search,
   Send,
+  ShieldCheck,
+  ShieldOff,
   Trash2,
+  UserCheck,
+  UserPlus,
   Users,
+  Video,
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -21,7 +29,7 @@ import {
   formatFileSize,
   formatRelativeTime,
   sanitizeFilename,
-  validateSafeExternalUrl,
+  validateSafeAttachmentUrl,
 } from '../lib/api';
 import type { AppLanguage } from '../lib/i18n';
 import {
@@ -33,25 +41,52 @@ import {
   uploadStudentFile,
 } from '../lib/media';
 import {
+  canBlockPeer,
+  canCallPeer,
+  formatGenderLabel,
+  getBlockRelation,
+  getFriendRelation,
+  isAdminAccount,
+  isValidGender,
+} from '../lib/social';
+import {
+  blockUser,
   deleteBatchMessage,
   deleteDmMessage,
+  deleteGenderGroupMessage,
   ensureDmThread,
   getDmThreadId,
   markDmThreadRead,
+  removeFriendship,
+  respondToFriendRequest,
   sendBatchMessage,
   sendDmMessage,
+  sendFriendRequest,
+  sendGenderGroupMessage,
   subscribeToApprovedStudents,
   subscribeToBatchMessages,
   subscribeToDmMessages,
   subscribeToDmThreads,
+  subscribeToGenderGroupMessages,
+  unblockUser,
 } from '../lib/store';
-import type { ChatAttachment, ChatMessage, ConversationPeer, User } from '../types';
+import type {
+  CallType,
+  ChatAttachment,
+  ChatMessage,
+  ChatRoomKind,
+  ConversationPeer,
+  Friendship,
+  User,
+  UserBlock,
+} from '../types';
 import { AudioPlayer } from './AudioPlayer';
 import { Avatar } from './Avatar';
 import { CloudImg } from './CloudMedia';
 import { LinkifiedText } from './LinkifiedText';
 import { PhotoPreviewModal } from './PhotoPreviewModal';
 import { ReportModal } from './ReportModal';
+import { VirtualStudyRoomView } from './VirtualStudyRoomView';
 import { VoiceRecorder } from './VoiceRecorder';
 
 interface MessagingViewProps {
@@ -59,7 +94,10 @@ interface MessagingViewProps {
   onlineUserIds: string[];
   initialPeerId?: string | null;
   appLang?: AppLanguage;
+  friendships?: Friendship[];
+  userBlocks?: UserBlock[];
   onViewProfile: (userId: string) => void;
+  onStartCall?: (peer: User, callType: CallType) => void;
 }
 
 export function MessagingView({
@@ -67,10 +105,19 @@ export function MessagingView({
   onlineUserIds,
   initialPeerId = null,
   appLang = 'en',
+  friendships = [],
+  userBlocks = [],
   onViewProfile,
+  onStartCall,
 }: MessagingViewProps) {
   const isBn = appLang === 'bn';
-  const [activeRoom, setActiveRoom] = useState<'batch' | 'dm'>(initialPeerId ? 'dm' : 'batch');
+  const isAdmin = isAdminAccount(currentUser);
+  const canSeeMaleGroup = isAdmin || currentUser.gender === 'male';
+  const canSeeFemaleGroup = isAdmin || currentUser.gender === 'female';
+
+  const [activeRoom, setActiveRoom] = useState<ChatRoomKind | 'study_room'>(
+    initialPeerId ? 'dm' : 'batch'
+  );
   const [activePeerId, setActivePeerId] = useState<string | null>(initialPeerId);
   const [mobileShowThread, setMobileShowThread] = useState(Boolean(initialPeerId));
 
@@ -79,6 +126,8 @@ export function MessagingView({
     Record<string, { unread_count: number; last_message: ConversationPeer['last_message'] }>
   >({});
   const [batchMessages, setBatchMessages] = useState<ChatMessage[]>([]);
+  const [maleMessages, setMaleMessages] = useState<ChatMessage[]>([]);
+  const [femaleMessages, setFemaleMessages] = useState<ChatMessage[]>([]);
   const [dmMessages, setDmMessages] = useState<ChatMessage[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -90,10 +139,10 @@ export function MessagingView({
   const [voiceUrl, setVoiceUrl] = useState('');
   const [voiceDuration, setVoiceDuration] = useState(0);
   const [attachment, setAttachment] = useState<ChatAttachment | null>(null);
-  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [failedFile, setFailedFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
   const [sending, setSending] = useState(false);
+  const [socialBusy, setSocialBusy] = useState(false);
   const [error, setError] = useState('');
 
   const [previewPhoto, setPreviewPhoto] = useState<{
@@ -117,6 +166,14 @@ export function MessagingView({
       setMobileShowThread(true);
     }
   }, [initialPeerId]);
+
+  useEffect(() => {
+    if (activeRoom === 'male_group' && !canSeeMaleGroup) {
+      setActiveRoom('batch');
+    } else if (activeRoom === 'female_group' && !canSeeFemaleGroup) {
+      setActiveRoom('batch');
+    }
+  }, [activeRoom, canSeeMaleGroup, canSeeFemaleGroup]);
 
   useEffect(() => {
     const unsubStudents = subscribeToApprovedStudents((list) => {
@@ -147,7 +204,61 @@ export function MessagingView({
   }, [activeRoom]);
 
   useEffect(() => {
+    if (!canSeeMaleGroup) {
+      setMaleMessages([]);
+      return;
+    }
+    const unsub = subscribeToGenderGroupMessages(
+      'male_group',
+      (msgs) => {
+        setMaleMessages(msgs);
+        if (activeRoom === 'male_group') setLoadingMsgs(false);
+      },
+      (err) => {
+        if (activeRoom === 'male_group') setError(err.message);
+        setLoadingMsgs(false);
+      }
+    );
+    return () => unsub();
+  }, [canSeeMaleGroup, activeRoom]);
+
+  useEffect(() => {
+    if (!canSeeFemaleGroup) {
+      setFemaleMessages([]);
+      return;
+    }
+    const unsub = subscribeToGenderGroupMessages(
+      'female_group',
+      (msgs) => {
+        setFemaleMessages(msgs);
+        if (activeRoom === 'female_group') setLoadingMsgs(false);
+      },
+      (err) => {
+        if (activeRoom === 'female_group') setError(err.message);
+        setLoadingMsgs(false);
+      }
+    );
+    return () => unsub();
+  }, [canSeeFemaleGroup, activeRoom]);
+
+  const studentById = useMemo(() => {
+    const map = new Map<string, User>();
+    students.forEach((s) => map.set(s.id, s));
+    return map;
+  }, [students]);
+
+  const activePeerUser = activePeerId ? studentById.get(activePeerId) || null : null;
+  const activeBlockRel = activePeerId
+    ? getBlockRelation(currentUser.id, activePeerId, userBlocks)
+    : null;
+
+  useEffect(() => {
     if (activeRoom !== 'dm' || !activePeerId) return;
+    if (activeBlockRel?.anyBlocked) {
+      setDmMessages([]);
+      setLoadingMsgs(false);
+      return;
+    }
     let active = true;
     let unsub: (() => void) | null = null;
     setLoadingMsgs(true);
@@ -189,9 +300,16 @@ export function MessagingView({
       active = false;
       unsub?.();
     };
-  }, [activeRoom, activePeerId, currentUser.id]);
+  }, [activeRoom, activePeerId, currentUser.id, activeBlockRel?.anyBlocked]);
 
-  const messages = activeRoom === 'batch' ? batchMessages : dmMessages;
+  const messages =
+    activeRoom === 'batch'
+      ? batchMessages
+      : activeRoom === 'male_group'
+        ? maleMessages
+        : activeRoom === 'female_group'
+          ? femaleMessages
+          : dmMessages;
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -206,6 +324,7 @@ export function MessagingView({
           full_name: s.full_name,
           nickname: s.nickname,
           section: s.section,
+          gender: s.gender,
           avatar_url: s.avatar_url,
           role: s.role,
           last_seen_at: s.last_seen_at,
@@ -222,8 +341,30 @@ export function MessagingView({
       });
   }, [students, threadsByPeer, onlineUserIds]);
 
+  const incomingRequests = useMemo(
+    () =>
+      friendships
+        .filter((f) => f.status === 'pending' && f.recipient_id === currentUser.id)
+        .map((f) => ({
+          friendship: f,
+          sender: studentById.get(f.requester_id) || null,
+        }))
+        .filter((item): item is { friendship: Friendship; sender: User } => Boolean(item.sender)),
+    [friendships, currentUser.id, studentById]
+  );
+
   const batchLastMsg = batchMessages.length > 0 ? batchMessages[batchMessages.length - 1] : null;
+  const maleLastMsg = maleMessages.length > 0 ? maleMessages[maleMessages.length - 1] : null;
+  const femaleLastMsg = femaleMessages.length > 0 ? femaleMessages[femaleMessages.length - 1] : null;
   const activePeer = peers.find((p) => p.id === activePeerId) || null;
+  const activeFriendRel = activePeerId
+    ? getFriendRelation(currentUser.id, activePeerId, friendships)
+    : null;
+  const activeCallGate =
+    activePeerUser !== null
+      ? canCallPeer(currentUser, activePeerUser, friendships, userBlocks)
+      : { allowed: false, reason: '' };
+
   const filteredPeers = peers.filter((p) => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return true;
@@ -252,23 +393,19 @@ export function MessagingView({
 
   const startStudentFileUpload = async (file: File) => {
     setUploading(true);
-    setUploadProgress(0);
     setFailedFile(null);
     setError('');
     try {
       const uploaded = await uploadStudentFile(file, {
-        scope: activeRoom,
+        scope: activeRoom === 'dm' ? 'dm' : 'batch',
         threadId:
           activeRoom === 'dm' && activePeerId
             ? getDmThreadId(currentUser.id, activePeerId)
             : undefined,
-        onProgress: (pct) => setUploadProgress(pct),
       });
       setAttachment(uploaded);
-      setUploadProgress(null);
     } catch (err) {
       setFailedFile(file);
-      setUploadProgress(null);
       setError(err instanceof Error ? err.message : 'File upload failed.');
     } finally {
       setUploading(false);
@@ -298,22 +435,24 @@ export function MessagingView({
     setSending(true);
     setError('');
     try {
+      const msgPayload = {
+        content: text.trim(),
+        imageUrl,
+        voiceUrl,
+        voiceDuration,
+        attachment,
+      };
       if (activeRoom === 'batch') {
-        await sendBatchMessage(currentUser, {
-          content: text.trim(),
-          imageUrl,
-          voiceUrl,
-          voiceDuration,
-          attachment,
-        });
+        await sendBatchMessage(currentUser, msgPayload);
+      } else if (activeRoom === 'male_group') {
+        await sendGenderGroupMessage(currentUser, 'male_group', msgPayload);
+      } else if (activeRoom === 'female_group') {
+        await sendGenderGroupMessage(currentUser, 'female_group', msgPayload);
       } else if (activePeerId) {
-        await sendDmMessage(currentUser, activePeerId, {
-          content: text.trim(),
-          imageUrl,
-          voiceUrl,
-          voiceDuration,
-          attachment,
-        });
+        if (activeBlockRel?.anyBlocked) {
+          throw new Error('Messaging is blocked between you and this user.');
+        }
+        await sendDmMessage(currentUser, activePeerId, msgPayload);
       }
       setText('');
       setImageUrl('');
@@ -332,6 +471,10 @@ export function MessagingView({
     try {
       if (activeRoom === 'batch') {
         await deleteBatchMessage(messageId);
+      } else if (activeRoom === 'male_group') {
+        await deleteGenderGroupMessage('male_group', messageId);
+      } else if (activeRoom === 'female_group') {
+        await deleteGenderGroupMessage('female_group', messageId);
       } else if (activePeerId) {
         await deleteDmMessage(getDmThreadId(currentUser.id, activePeerId), messageId);
       }
@@ -345,6 +488,61 @@ export function MessagingView({
       await downloadCloudMedia(url, 'hsc-study-file', name);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not download attachment.');
+    }
+  };
+
+  const handleRespondFriend = async (
+    friendshipId: string,
+    decision: 'accepted' | 'declined'
+  ) => {
+    setSocialBusy(true);
+    setError('');
+    try {
+      await respondToFriendRequest(friendshipId, currentUser.id, decision);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update friend request.');
+    } finally {
+      setSocialBusy(false);
+    }
+  };
+
+  const handleActivePeerFriendAction = async (
+    action: 'send' | 'accept' | 'decline' | 'cancel' | 'unfriend'
+  ) => {
+    if (!activePeerUser) return;
+    setSocialBusy(true);
+    setError('');
+    try {
+      if (action === 'send') {
+        await sendFriendRequest(currentUser, activePeerUser);
+      } else if (action === 'accept' && activeFriendRel?.friendship) {
+        await respondToFriendRequest(activeFriendRel.friendship.id, currentUser.id, 'accepted');
+      } else if (action === 'decline' && activeFriendRel?.friendship) {
+        await respondToFriendRequest(activeFriendRel.friendship.id, currentUser.id, 'declined');
+      } else if ((action === 'cancel' || action === 'unfriend') && activeFriendRel?.friendship) {
+        await removeFriendship(activeFriendRel.friendship.id);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Friend action failed.');
+    } finally {
+      setSocialBusy(false);
+    }
+  };
+
+  const handleToggleBlockActivePeer = async () => {
+    if (!activePeerUser) return;
+    setSocialBusy(true);
+    setError('');
+    try {
+      if (activeBlockRel?.blockedByMe) {
+        await unblockUser(currentUser.id, activePeerUser.id);
+      } else if (canBlockPeer(currentUser, activePeerUser)) {
+        await blockUser(currentUser, activePeerUser);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update block status.');
+    } finally {
+      setSocialBusy(false);
     }
   };
 
@@ -391,6 +589,59 @@ export function MessagingView({
         </div>
 
         <div className="flex-1 overflow-y-auto divide-y divide-zinc-100 dark:divide-zinc-900">
+          {incomingRequests.length > 0 && (
+            <div className="bg-emerald-50/60 dark:bg-emerald-950/20 p-3 space-y-2">
+              <p className="text-[11px] font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+                <UserPlus className="h-3.5 w-3.5" />
+                <span>
+                  {isBn
+                    ? `ফ্রেন্ড রিকোয়েস্ট (${incomingRequests.length})`
+                    : `Friend Requests (${incomingRequests.length})`}
+                </span>
+              </p>
+              <div className="space-y-2">
+                {incomingRequests.map(({ friendship, sender }) => (
+                  <div
+                    key={friendship.id}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 dark:border-emerald-900/50 bg-white dark:bg-zinc-950 p-2"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onViewProfile(sender.id)}
+                      className="flex items-center gap-2 min-w-0 text-left"
+                    >
+                      <Avatar name={sender.full_name} src={sender.avatar_url} size="xs" />
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold truncate">{sender.full_name}</p>
+                        <p className="text-[10px] text-zinc-500 truncate">
+                          {isBn ? 'কলের অনুমতি চায়' : 'Wants to connect for calls'}
+                        </p>
+                      </div>
+                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        disabled={socialBusy}
+                        onClick={() => void handleRespondFriend(friendship.id, 'accepted')}
+                        className="rounded-lg bg-emerald-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                      >
+                        {isBn ? 'গ্রহণ' : 'Accept'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={socialBusy}
+                        onClick={() => void handleRespondFriend(friendship.id, 'declined')}
+                        className="rounded-lg border border-zinc-200 dark:border-zinc-800 px-2 py-1 text-[11px] text-zinc-500 hover:text-red-500 disabled:opacity-50"
+                      >
+                        {isBn ? 'না' : 'Decline'}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           <button
             type="button"
             onClick={() => {
@@ -427,6 +678,112 @@ export function MessagingView({
             </div>
           </button>
 
+          {canSeeMaleGroup && (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveRoom('male_group');
+                setActivePeerId(null);
+                setMobileShowThread(true);
+                setLoadingMsgs(false);
+              }}
+              className={`w-full text-left px-4 py-3.5 flex items-center gap-3 transition-colors ${
+                activeRoom === 'male_group'
+                  ? 'bg-sky-50/80 dark:bg-sky-950/35'
+                  : 'hover:bg-zinc-50 dark:hover:bg-zinc-900/50'
+              }`}
+            >
+              <div className="h-10 w-10 rounded-full bg-sky-600 text-white flex items-center justify-center shrink-0">
+                <Users className="h-5 w-5" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-display text-sm font-semibold text-zinc-950 dark:text-zinc-50 truncate">
+                    {isBn ? 'বয়েজ স্টাডি গ্রুপ' : 'Male-Only Group'}
+                  </span>
+                  <span className="rounded-md bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-bold text-sky-700 dark:text-sky-300 shrink-0">
+                    {isAdmin && currentUser.gender !== 'male' ? 'Admin View' : 'Male Only'}
+                  </span>
+                </div>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
+                  {maleLastMsg
+                    ? `${maleLastMsg.sender_name}: ${formatLastSummary(maleLastMsg)}`
+                    : 'Private study room for male members'}
+                </p>
+              </div>
+            </button>
+          )}
+
+          {canSeeFemaleGroup && (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveRoom('female_group');
+                setActivePeerId(null);
+                setMobileShowThread(true);
+                setLoadingMsgs(false);
+              }}
+              className={`w-full text-left px-4 py-3.5 flex items-center gap-3 transition-colors ${
+                activeRoom === 'female_group'
+                  ? 'bg-rose-50/80 dark:bg-rose-950/35'
+                  : 'hover:bg-zinc-50 dark:hover:bg-zinc-900/50'
+              }`}
+            >
+              <div className="h-10 w-10 rounded-full bg-rose-600 text-white flex items-center justify-center shrink-0">
+                <Users className="h-5 w-5" />
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-display text-sm font-semibold text-zinc-950 dark:text-zinc-50 truncate">
+                    {isBn ? 'গার্লস স্টাডি গ্রুপ' : 'Female-Only Group'}
+                  </span>
+                  <span className="rounded-md bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-bold text-rose-700 dark:text-rose-300 shrink-0">
+                    {isAdmin && currentUser.gender !== 'female' ? 'Admin View' : 'Female Only'}
+                  </span>
+                </div>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
+                  {femaleLastMsg
+                    ? `${femaleLastMsg.sender_name}: ${formatLastSummary(femaleLastMsg)}`
+                    : 'Private study room for female members'}
+                </p>
+              </div>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveRoom('study_room');
+              setActivePeerId(null);
+              setMobileShowThread(true);
+              setLoadingMsgs(false);
+            }}
+            className={`w-full text-left px-4 py-3.5 flex items-center gap-3 transition-colors ${
+              activeRoom === 'study_room'
+                ? 'bg-indigo-50/80 dark:bg-indigo-950/35'
+                : 'hover:bg-zinc-50 dark:hover:bg-zinc-900/50'
+            }`}
+          >
+            <div className="h-10 w-10 rounded-full bg-gradient-to-br from-violet-600 to-indigo-600 text-white flex items-center justify-center shrink-0">
+              <Headphones className="h-5 w-5" />
+            </div>
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-display text-sm font-semibold text-zinc-950 dark:text-zinc-50 truncate">
+                  {isBn ? 'ভার্চুয়াল স্টাডি রুম' : 'Virtual Study Rooms'}
+                </span>
+                <span className="rounded-md bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-bold text-violet-700 dark:text-violet-300 shrink-0">
+                  {isBn ? 'লাইভ' : 'Sync'}
+                </span>
+              </div>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
+                {isBn
+                  ? 'সিঙ্কড মিউজিক প্লেয়ার বা নীরব পোমোডোরো কো-ওয়ার্কিং'
+                  : 'Synced Lo-Fi player & silent co-working timer'}
+              </p>
+            </div>
+          </button>
+
           {loadingConvos ? (
             <p className="p-4 text-xs text-zinc-500">Loading students...</p>
           ) : filteredPeers.length === 0 ? (
@@ -435,6 +792,8 @@ export function MessagingView({
             filteredPeers.map((peer) => {
               const isSelected = activeRoom === 'dm' && activePeerId === peer.id;
               const isOnline = onlineUserIds.includes(peer.id);
+              const blk = getBlockRelation(currentUser.id, peer.id, userBlocks);
+              const fRel = getFriendRelation(currentUser.id, peer.id, friendships);
               return (
                 <button
                   key={peer.id}
@@ -456,16 +815,25 @@ export function MessagingView({
                       <span className="font-display text-sm font-semibold text-zinc-950 dark:text-zinc-50 truncate">
                         {peer.full_name}
                       </span>
-                      {peer.unread_count > 0 && (
-                        <span className="font-mono text-[11px] font-semibold text-violet-600 dark:text-violet-400 tabular-nums">
-                          {peer.unread_count} new
-                        </span>
-                      )}
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {blk.anyBlocked ? (
+                          <span className="text-[10px] font-semibold text-red-500">Blocked</span>
+                        ) : fRel.status === 'accepted' ? (
+                          <span title="Friends · Calls unlocked" className="inline-flex items-center">
+                            <UserCheck className="h-3.5 w-3.5 text-emerald-500" />
+                          </span>
+                        ) : null}
+                        {peer.unread_count > 0 && (
+                          <span className="font-mono text-[11px] font-semibold text-violet-600 dark:text-violet-400 tabular-nums">
+                            {peer.unread_count} new
+                          </span>
+                        )}
+                      </div>
                     </div>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
                       {peer.last_message
                         ? formatLastSummary(peer.last_message)
-                        : `${peer.section || 'HSC Student'} · Start DM`}
+                        : `${peer.section || 'HSC Student'}${isValidGender(peer.gender) ? ` · ${formatGenderLabel(peer.gender)}` : ''} · Start DM`}
                     </p>
                   </div>
                 </button>
@@ -480,7 +848,16 @@ export function MessagingView({
           mobileShowThread ? 'flex' : 'hidden md:flex'
         }`}
       >
-        <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-3">
+        {activeRoom === 'study_room' ? (
+          <VirtualStudyRoomView
+            currentUser={currentUser}
+            appLang={appLang}
+            onMobileBack={() => setMobileShowThread(false)}
+            onViewProfile={onViewProfile}
+          />
+        ) : (
+          <>
+        <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -503,7 +880,35 @@ export function MessagingView({
                   </p>
                 </div>
               </>
-            ) : activePeer ? (
+            ) : activeRoom === 'male_group' ? (
+              <>
+                <div className="h-9 w-9 rounded-full bg-sky-600 text-white flex items-center justify-center shrink-0">
+                  <Users className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-display text-sm font-bold truncate">
+                    {isBn ? 'বয়েজ স্টাডি গ্রুপ (Male Only)' : 'Male-Only Study Group'}
+                  </h3>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
+                    Exclusive to Male members &amp; Platform Admins · PDFs up to 15 MB supported
+                  </p>
+                </div>
+              </>
+            ) : activeRoom === 'female_group' ? (
+              <>
+                <div className="h-9 w-9 rounded-full bg-rose-600 text-white flex items-center justify-center shrink-0">
+                  <Users className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-display text-sm font-bold truncate">
+                    {isBn ? 'গার্লস স্টাডি গ্রুপ (Female Only)' : 'Female-Only Study Group'}
+                  </h3>
+                  <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
+                    Exclusive to Female members &amp; Platform Admins · PDFs up to 15 MB supported
+                  </p>
+                </div>
+              </>
+            ) : activePeer && activePeerUser ? (
               <>
                 <Avatar
                   name={activePeer.full_name}
@@ -521,17 +926,137 @@ export function MessagingView({
                     {activePeer.full_name}
                   </button>
                   <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
-                    {onlineUserIds.includes(activePeer.id)
-                      ? `${activePeer.section || 'HSC Student'} · Active now`
-                      : `${activePeer.section || 'HSC Student'} · Private 1:1 DM`}
+                    {activePeer.section || 'HSC Student'}
+                    {isValidGender(activePeer.gender) ? ` · ${formatGenderLabel(activePeer.gender)}` : ''}
+                    {onlineUserIds.includes(activePeer.id) ? ' · Active now' : ' · Private DM'}
                   </p>
                 </div>
               </>
             ) : null}
           </div>
+
+          {activeRoom === 'dm' && activePeerUser && (
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              {!activeBlockRel?.anyBlocked && activeFriendRel && (
+                <>
+                  {activeFriendRel.status === 'none' || activeFriendRel.status === 'declined' ? (
+                    <button
+                      type="button"
+                      disabled={socialBusy}
+                      onClick={() => void handleActivePeerFriendAction('send')}
+                      className="inline-flex items-center gap-1 rounded-xl border border-violet-300 dark:border-violet-800 bg-violet-50 dark:bg-violet-950/30 px-2.5 py-1.5 text-xs font-semibold text-violet-700 dark:text-violet-300 hover:bg-violet-100 disabled:opacity-50"
+                    >
+                      <UserPlus className="h-3.5 w-3.5" />
+                      <span>{isBn ? 'ফ্রেন্ড' : 'Add Friend'}</span>
+                    </button>
+                  ) : activeFriendRel.status === 'pending_sent' ? (
+                    <button
+                      type="button"
+                      disabled={socialBusy}
+                      onClick={() => void handleActivePeerFriendAction('cancel')}
+                      className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 dark:border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-500 hover:text-red-500 disabled:opacity-50"
+                    >
+                      <span>{isBn ? 'রিকোয়েস্ট পাঠানো হয়েছে' : 'Requested'}</span>
+                    </button>
+                  ) : activeFriendRel.status === 'pending_received' ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={socialBusy}
+                        onClick={() => void handleActivePeerFriendAction('accept')}
+                        className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                      >
+                        <UserCheck className="h-3.5 w-3.5" />
+                        <span>{isBn ? 'গ্রহণ' : 'Accept'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={socialBusy}
+                        onClick={() => void handleActivePeerFriendAction('decline')}
+                        className="rounded-xl border border-zinc-200 dark:border-zinc-800 px-2 py-1.5 text-xs text-zinc-500 hover:text-red-500 disabled:opacity-50"
+                      >
+                        {isBn ? 'না' : 'Decline'}
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={socialBusy}
+                      onClick={() => void handleActivePeerFriendAction('unfriend')}
+                      title="Click to unfriend"
+                      className="inline-flex items-center gap-1 rounded-xl bg-emerald-500/10 border border-emerald-500/30 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:border-red-400 hover:text-red-500 disabled:opacity-50"
+                    >
+                      <UserCheck className="h-3.5 w-3.5" />
+                      <span>{isBn ? 'বন্ধু' : 'Friends'}</span>
+                    </button>
+                  )}
+                </>
+              )}
+
+              {onStartCall && (
+                <>
+                  <button
+                    type="button"
+                    disabled={!activeCallGate.allowed}
+                    title={activeCallGate.allowed ? 'Voice Call' : activeCallGate.reason}
+                    onClick={() => onStartCall(activePeerUser, 'audio')}
+                    className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 dark:border-zinc-800 px-2.5 py-1.5 text-xs font-semibold text-zinc-700 dark:text-zinc-200 hover:border-emerald-500 hover:text-emerald-600 disabled:opacity-40"
+                  >
+                    {!activeCallGate.allowed ? (
+                      <Lock className="h-3.5 w-3.5" />
+                    ) : (
+                      <Phone className="h-3.5 w-3.5" />
+                    )}
+                    <span className="hidden sm:inline">{isBn ? 'কল' : 'Audio'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!activeCallGate.allowed}
+                    title={activeCallGate.allowed ? 'Video Call' : activeCallGate.reason}
+                    onClick={() => onStartCall(activePeerUser, 'video')}
+                    className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 dark:border-zinc-800 px-2.5 py-1.5 text-xs font-semibold text-zinc-700 dark:text-zinc-200 hover:border-violet-500 hover:text-violet-600 disabled:opacity-40"
+                  >
+                    <Video className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">{isBn ? 'ভিডিও' : 'Video'}</span>
+                  </button>
+                </>
+              )}
+
+              {isAdminAccount(activePeerUser) ? (
+                <span
+                  title="Platform Admins cannot be blocked"
+                  className="inline-flex items-center gap-1 rounded-xl border border-violet-300/60 dark:border-violet-800/70 px-2.5 py-1.5 text-[11px] font-semibold text-violet-600 dark:text-violet-300"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Admin</span>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={socialBusy}
+                  onClick={() => void handleToggleBlockActivePeer()}
+                  className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-semibold disabled:opacity-50 ${
+                    activeBlockRel?.blockedByMe
+                      ? 'border-amber-400 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300'
+                      : 'border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:border-red-400 hover:text-red-500'
+                  }`}
+                >
+                  <ShieldOff className="h-3.5 w-3.5" />
+                  <span>{activeBlockRel?.blockedByMe ? 'Unblock' : 'Block'}</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 space-y-3">
+          {activeRoom === 'dm' && activePeerUser && !activeCallGate.allowed && onStartCall && !activeBlockRel?.anyBlocked && (
+            <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 px-3.5 py-2 text-xs text-zinc-600 dark:text-zinc-400 flex items-center gap-2">
+              <Lock className="h-3.5 w-3.5 text-violet-500 shrink-0" />
+              <span>{activeCallGate.reason}</span>
+            </div>
+          )}
+
           {loadingMsgs ? (
             <p className="text-xs text-zinc-500 text-center py-8">Loading messages...</p>
           ) : messages.length === 0 ? (
@@ -545,7 +1070,7 @@ export function MessagingView({
             messages.map((msg) => {
               const mine = msg.sender_id === currentUser.id;
               const canDelete = mine || currentUser.role === 'admin';
-              const safeAttUrl = validateSafeExternalUrl(msg.attachment_url);
+              const safeAttUrl = validateSafeAttachmentUrl(msg.attachment_url);
               const displayFileName = sanitizeFilename(msg.attachment_name || 'Attached file');
               const canInlinePreview =
                 Boolean(safeAttUrl) && isInlinePreviewableFile(msg.attachment_type, displayFileName);
@@ -562,7 +1087,7 @@ export function MessagingView({
                     />
                   )}
                   <div className={`max-w-[78%] sm:max-w-[70%] space-y-1 ${mine ? 'items-end flex flex-col' : ''}`}>
-                    {!mine && activeRoom === 'batch' && (
+                    {!mine && activeRoom !== 'dm' && (
                       <div className="flex items-center gap-1.5 text-[11px] text-zinc-500 px-1">
                         <button
                           type="button"
@@ -723,6 +1248,28 @@ export function MessagingView({
           <div ref={bottomRef} />
         </div>
 
+        {activeRoom === 'dm' && activeBlockRel?.anyBlocked ? (
+          <div className="p-4 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-300">
+              <ShieldOff className="h-4 w-4 text-red-500 shrink-0" />
+              <span>
+                {activeBlockRel.blockedByMe
+                  ? 'You blocked this user. Unblock them to resume messaging.'
+                  : 'You cannot send messages or calls to this user.'}
+              </span>
+            </div>
+            {activeBlockRel.blockedByMe && (
+              <button
+                type="button"
+                disabled={socialBusy}
+                onClick={() => void handleToggleBlockActivePeer()}
+                className="rounded-xl bg-amber-600 hover:bg-amber-500 px-3 py-1.5 text-xs font-semibold text-white"
+              >
+                Unblock User
+              </button>
+            )}
+          </div>
+        ) : (
         <form onSubmit={handleSend} className="p-3 sm:p-4 border-t border-zinc-200 dark:border-zinc-800 space-y-2.5">
           {reportNote && <p className="text-xs text-violet-600 dark:text-violet-400">{reportNote}</p>}
           {error && (
@@ -741,18 +1288,10 @@ export function MessagingView({
             </div>
           )}
 
-          {uploadProgress !== null && (
-            <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-2.5 space-y-1.5">
-              <div className="flex items-center justify-between text-xs text-zinc-500">
-                <span>Uploading file to secure cloud storage...</span>
-                <span className="font-mono tabular-nums">{uploadProgress}%</span>
-              </div>
-              <div className="h-1.5 w-full rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
-                <div
-                  className="h-full bg-violet-600 transition-all"
-                  style={{ width: `${uploadProgress}%` }}
-                />
-              </div>
+          {uploading && (
+            <div className="flex items-center gap-2 rounded-xl border border-violet-200 dark:border-violet-800/60 bg-violet-50/70 dark:bg-violet-950/30 px-3 py-2 text-xs text-violet-700 dark:text-violet-300">
+              <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-violet-500 border-t-transparent" />
+              <span>{isBn ? 'ফাইল সংযুক্ত হচ্ছে...' : 'Attaching file...'}</span>
             </div>
           )}
 
@@ -872,13 +1411,17 @@ export function MessagingView({
                   ? isBn
                     ? 'স্টাডি কমিউনিটিতে লিখুন (সর্বোচ্চ ১৫ MB PDF)...'
                     : 'Message the study community (PDF max 15 MB)...'
-                  : activePeer
-                    ? isBn
-                      ? `${activePeer.full_name}-কে মেসেজ করুন...`
-                      : `Message ${activePeer.full_name}...`
-                    : isBn
-                      ? 'মেসেজ লিখুন...'
-                      : 'Type a message...'
+                  : activeRoom === 'male_group'
+                    ? 'Message the Male-Only Group (PDF max 15 MB)...'
+                    : activeRoom === 'female_group'
+                      ? 'Message the Female-Only Group (PDF max 15 MB)...'
+                      : activePeer
+                        ? isBn
+                          ? `${activePeer.full_name}-কে মেসেজ করুন...`
+                          : `Message ${activePeer.full_name}...`
+                        : isBn
+                          ? 'মেসেজ লিখুন...'
+                          : 'Type a message...'
               }
               className="min-w-0 flex-1 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-3.5 py-2.5 text-sm focus:border-violet-500 focus:outline-none"
             />
@@ -898,6 +1441,9 @@ export function MessagingView({
               : 'Supported attachments: PDF, DOCX, PPTX, XLSX, TXT & images · Strict 15 MB max per file'}
           </p>
         </form>
+        )}
+          </>
+        )}
       </section>
 
       {previewPhoto && (

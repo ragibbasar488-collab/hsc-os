@@ -33,7 +33,9 @@ import { AuthGate } from './components/AuthGate';
 import { Avatar } from './components/Avatar';
 import { BiometricLockGate } from './components/BiometricLockGate';
 import { BoardCountdownStreakWidget } from './components/BoardCountdownStreakWidget';
+import { CallOverlayModal } from './components/CallOverlayModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { FacebookNotificationPanel, type FacebookNotificationEntry } from './components/FacebookNotificationPanel';
 import { FeedView } from './components/FeedView';
 import {
   NotificationToasts,
@@ -41,6 +43,7 @@ import {
   showDeviceNotification,
   type AppPopupNotification,
 } from './components/NotificationCenter';
+import { PublicSeoPortal } from './components/PublicSeoPortal';
 import { ReadingProgressBar } from './components/ReadingProgressBar';
 import { SponsorAdBanner } from './components/SponsorAdBanner';
 import { SponsorInterstitialModal } from './components/SponsorInterstitialModal';
@@ -55,7 +58,11 @@ import {
   isValidAdsenseSlot,
   syncAdSenseEngine,
 } from './lib/adSync';
-import { isOfficialAcademicGroup } from './lib/api';
+import {
+  isOfficialAcademicGroup,
+  isValidDateOfBirth,
+  isValidHscBatch,
+} from './lib/api';
 import { firebaseAuth, persistenceReady, testConnection } from './lib/firebase';
 import {
   detectInAppBrowser,
@@ -65,12 +72,19 @@ import {
   sendTestPushToSelf,
   syncExistingPushSubscription,
 } from './lib/pushClient';
+import { canCallPeer, isValidGender } from './lib/social';
 import {
   DEFAULT_MONETIZATION_SETTINGS,
   activateRewardedProPass,
+  addCallIceCandidate,
+  createCallSession,
   isProPassActive,
   subscribeToApprovedStudents,
+  subscribeToCallIceCandidates,
+  subscribeToCallSession,
   subscribeToDmThreads,
+  subscribeToFriendships,
+  subscribeToIncomingCalls,
   subscribeToMonetizationSettings,
   subscribeToMyProPass,
   subscribeToNewBatchMessagesSignal,
@@ -79,13 +93,20 @@ import {
   subscribeToPolls,
   subscribeToProOrders,
   subscribeToSponsorAds,
+  subscribeToUserBlocks,
   subscribeToUserBookmarks,
   syncAuthenticatedUser,
+  updateCallSession,
   updateLastSeenHeartbeat,
 } from './lib/store';
 import { isBiometricLockEnabled } from './lib/webauthn';
+import { WEBRTC_CONFIG, acquireCallMedia, startCallTone, stopMediaStream } from './lib/webrtc';
 import type {
   BookmarkItem,
+  CallSession,
+  CallType,
+  ConversationPeer,
+  Friendship,
   MonetizationSettings,
   Notice,
   Poll,
@@ -93,6 +114,7 @@ import type {
   ProPass,
   SponsorAd,
   User,
+  UserBlock,
 } from './types';
 
 const MessagingView = lazy(() =>
@@ -228,7 +250,16 @@ export default function App() {
     nonce: number;
   }>({ module: 'biology', bioModel: 'DNA', nonce: 0 });
 
+  const [authScreenMode, setAuthScreenMode] = useState<'login' | 'register' | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const path = window.location.pathname.toLowerCase();
+    if (path === '/login') return 'login';
+    if (path === '/signup' || path === '/register') return 'register';
+    return null;
+  });
+
   const [pinnedNotices, setPinnedNotices] = useState<Notice[]>([]);
+  const [allNotices, setAllNotices] = useState<Notice[]>([]);
   const [featuredPoll, setFeaturedPoll] = useState<Poll | null>(null);
   const [approvedPeers, setApprovedPeers] = useState<User[]>([]);
   const [onlineUserIds, setOnlineUserIds] = useState<string[]>([]);
@@ -241,8 +272,26 @@ export default function App() {
   const [remoteAdsLoading, setRemoteAdsLoading] = useState(false);
   const [myProPass, setMyProPass] = useState<ProPass | null>(null);
   const [proOrders, setProOrders] = useState<ProOrder[]>([]);
+  const [friendships, setFriendships] = useState<Friendship[]>([]);
+  const [userBlocks, setUserBlocks] = useState<UserBlock[]>([]);
+  const [incomingCalls, setIncomingCalls] = useState<CallSession[]>([]);
+  const [activeCall, setActiveCall] = useState<CallSession | null>(null);
+  const [localStream, setLocalStream] = useState<MediaStream | null>(null);
+  const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const [callStateLabel, setCallStateLabel] = useState('Connecting...');
+  const [callDurationSec, setCallDurationSec] = useState(0);
+  const [micMuted, setMicMuted] = useState(false);
+  const [camEnabled, setCamEnabled] = useState(true);
+  const [callError, setCallError] = useState('');
 
   const [toasts, setToasts] = useState<AppPopupNotification[]>([]);
+  const [dmThreadsMap, setDmThreadsMap] = useState<
+    Record<string, { unread_count: number; last_message: ConversationPeer['last_message'] }>
+  >({});
+  const [recentNotifEvents, setRecentNotifEvents] = useState<
+    Array<Omit<FacebookNotificationEntry, 'isRead'>>
+  >([]);
+  const [readNotifIds, setReadNotifIds] = useState<Set<string>>(new Set());
   const [unreadDmCount, setUnreadDmCount] = useState(0);
   const [alertsSound, setAlertsSound] = useState(true);
   const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(() =>
@@ -269,6 +318,17 @@ export default function App() {
   focusModeRef.current = focusMode;
   const approvedPeersRef = useRef<User[]>([]);
   approvedPeersRef.current = approvedPeers;
+  const pcRef = useRef<RTCPeerConnection | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const remoteStreamRef = useRef<MediaStream | null>(null);
+  const activeCallRef = useRef<CallSession | null>(null);
+  activeCallRef.current = activeCall;
+  const pendingRemoteCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
+  const stopToneRef = useRef<(() => void) | null>(null);
+  const callSessionUnsubRef = useRef<(() => void) | null>(null);
+  const remoteIceUnsubRef = useRef<(() => void) | null>(null);
+  const ringTimeoutRef = useRef<number | null>(null);
+  const answerAppliedRef = useRef(false);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -360,7 +420,12 @@ export default function App() {
     currentUser &&
       currentUser.status === 'approved' &&
       currentUser.profile_completed === 1 &&
-      isOfficialAcademicGroup(currentUser.section)
+      Boolean(currentUser.full_name?.trim()) &&
+      isValidDateOfBirth(currentUser.date_of_birth) &&
+      isValidHscBatch(currentUser.hsc_batch) &&
+      Boolean(currentUser.college_name?.trim()) &&
+      isOfficialAcademicGroup(currentUser.section) &&
+      isValidGender(currentUser.gender)
   );
 
   const toggleFocusMode = useCallback(() => {
@@ -388,10 +453,20 @@ export default function App() {
     if (!currentUser?.id) {
       setBiometricEnrolled(false);
       setBiometricUnlocked(false);
+      setReadNotifIds(new Set());
       return;
     }
     setBiometricEnrolled(isBiometricLockEnabled(currentUser.id));
     setBiometricUnlocked(false);
+    try {
+      const raw = window.localStorage.getItem(`hsc_os_read_notifs_${currentUser.id}`);
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      setReadNotifIds(
+        new Set(Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [])
+      );
+    } catch {
+      setReadNotifIds(new Set());
+    }
   }, [currentUser?.id]);
 
   const refreshBiometricStatus = useCallback(() => {
@@ -415,6 +490,13 @@ export default function App() {
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const appendNotifEvent = useCallback((entry: Omit<FacebookNotificationEntry, 'isRead'>) => {
+    setRecentNotifEvents((prev) => {
+      if (prev.some((item) => item.id === entry.id)) return prev;
+      return [entry, ...prev].slice(0, 40);
+    });
   }, []);
 
   const pushPopupNotification = useCallback(
@@ -475,6 +557,7 @@ export default function App() {
     let noticesInit = false;
     const seenNoticeIds = new Set<string>();
     const unsubNotices = subscribeToNotices((all) => {
+      setAllNotices(all.slice(0, 15));
       setPinnedNotices(all.filter((n) => n.pinned));
       if (!noticesInit) {
         all.forEach((n) => seenNoticeIds.add(n.id));
@@ -520,6 +603,15 @@ export default function App() {
       const body =
         post.content.trim() ||
         (post.hasImage ? 'Shared a study photo in the feed' : 'Shared a new voice note');
+      appendNotifEvent({
+        id: `post_${post.id}`,
+        category: 'post',
+        title: `${post.authorName} posted in HSC Study Feed`,
+        body,
+        createdAt: new Date().toISOString(),
+        actorName: post.authorName,
+        targetTab: 'feed',
+      });
       pushPopupNotification(
         {
           id: `post_${post.id}`,
@@ -532,12 +624,6 @@ export default function App() {
     });
 
     const unsubBatchAlerts = subscribeToNewBatchMessagesSignal(currentUser.id, (msg) => {
-      const viewingGroupInFocus =
-        activeTabRef.current === 'messages' &&
-        !dmPeerIdRef.current &&
-        document.visibilityState === 'visible';
-      if (viewingGroupInFocus) return;
-
       const body =
         msg.content.trim() ||
         (msg.attachmentName
@@ -545,6 +631,22 @@ export default function App() {
           : msg.hasVoice
             ? 'Sent a voice message'
             : 'Sent a photo');
+      appendNotifEvent({
+        id: `bmsg_${msg.id}`,
+        category: 'batch',
+        title: `${msg.senderName} · HSC Group Chat`,
+        body,
+        createdAt: new Date().toISOString(),
+        actorName: msg.senderName,
+        targetTab: 'messages',
+      });
+
+      const viewingGroupInFocus =
+        activeTabRef.current === 'messages' &&
+        !dmPeerIdRef.current &&
+        document.visibilityState === 'visible';
+      if (viewingGroupInFocus) return;
+
       pushPopupNotification(
         {
           id: `bmsg_${msg.id}`,
@@ -562,6 +664,7 @@ export default function App() {
     let dmInit = false;
     const prevDmTimestamps = new Map<string, string>();
     const unsubDmAlerts = subscribeToDmThreads(currentUser.id, (threads) => {
+      setDmThreadsMap(threads);
       let totalUnread = 0;
       for (const [peerId, meta] of Object.entries(threads)) {
         totalUnread += meta.unread_count || 0;
@@ -577,20 +680,31 @@ export default function App() {
         if (last && lastAt && lastAt !== prevAt) {
           prevDmTimestamps.set(peerId, lastAt);
           if (last.sender_id && last.sender_id !== currentUser.id) {
+            const peerName =
+              approvedPeersRef.current.find((p) => p.id === peerId)?.full_name || 'Classmate';
+            const body =
+              last.content.trim() ||
+              (last.attachment_name
+                ? `Sent you a file: ${last.attachment_name}`
+                : last.voice_url
+                  ? 'Sent you a voice message'
+                  : 'Sent you a photo');
+            appendNotifEvent({
+              id: `dm_${peerId}_${lastAt}`,
+              category: 'dm',
+              title: `New message from ${peerName}`,
+              body,
+              createdAt: lastAt,
+              actorName: peerName,
+              peerId,
+              targetTab: 'messages',
+            });
+
             const viewingThisDm =
               activeTabRef.current === 'messages' &&
               dmPeerIdRef.current === peerId &&
               document.visibilityState === 'visible';
             if (!viewingThisDm) {
-              const peerName =
-                approvedPeersRef.current.find((p) => p.id === peerId)?.full_name || 'Classmate';
-              const body =
-                last.content.trim() ||
-                (last.attachment_name
-                  ? `Sent you a file: ${last.attachment_name}`
-                  : last.voice_url
-                    ? 'Sent you a voice message'
-                    : 'Sent you a photo');
               pushPopupNotification(
                 {
                   id: `dm_${peerId}_${lastAt}`,
@@ -614,6 +728,9 @@ export default function App() {
     const unsubSponsorAds = subscribeToSponsorAds(setSponsorAds);
     const unsubMyProPass = subscribeToMyProPass(currentUser.id, setMyProPass);
     const unsubProOrders = subscribeToProOrders(currentUser, setProOrders);
+    const unsubFriendships = subscribeToFriendships(currentUser.id, setFriendships);
+    const unsubUserBlocks = subscribeToUserBlocks(currentUser.id, setUserBlocks);
+    const unsubIncomingCalls = subscribeToIncomingCalls(currentUser.id, setIncomingCalls);
 
     updateLastSeenHeartbeat(currentUser.id);
     const heartbeat = window.setInterval(() => {
@@ -632,9 +749,19 @@ export default function App() {
       unsubSponsorAds();
       unsubMyProPass();
       unsubProOrders();
+      unsubFriendships();
+      unsubUserBlocks();
+      unsubIncomingCalls();
       window.clearInterval(heartbeat);
     };
-  }, [isFullyReady, currentUser?.id, currentUser?.role, openDirectMessage, pushPopupNotification]);
+  }, [
+    isFullyReady,
+    currentUser?.id,
+    currentUser?.role,
+    openDirectMessage,
+    pushPopupNotification,
+    appendNotifEvent,
+  ]);
 
   const handleEnableDeviceAlerts = async () => {
     setEnablingPush(true);
@@ -669,15 +796,467 @@ export default function App() {
     setAlertsSound((v) => !v);
   };
 
+  const parseSdpInit = useCallback((raw: string, fallbackType: RTCSdpType): RTCSessionDescriptionInit => {
+    try {
+      const parsed = JSON.parse(raw) as { type?: RTCSdpType; sdp?: string };
+      if (parsed && typeof parsed.sdp === 'string' && parsed.sdp.length > 0) {
+        return { type: parsed.type || fallbackType, sdp: parsed.sdp };
+      }
+    } catch {
+      // Fallback for plain SDP text
+    }
+    return { type: fallbackType, sdp: raw };
+  }, []);
+
+  const cleanupCallResources = useCallback(() => {
+    if (ringTimeoutRef.current !== null) {
+      window.clearTimeout(ringTimeoutRef.current);
+      ringTimeoutRef.current = null;
+    }
+    stopToneRef.current?.();
+    stopToneRef.current = null;
+    callSessionUnsubRef.current?.();
+    callSessionUnsubRef.current = null;
+    remoteIceUnsubRef.current?.();
+    remoteIceUnsubRef.current = null;
+
+    if (pcRef.current) {
+      try {
+        pcRef.current.ontrack = null;
+        pcRef.current.onicecandidate = null;
+        pcRef.current.onconnectionstatechange = null;
+        pcRef.current.close();
+      } catch {
+        // ignore peer connection close errors
+      }
+      pcRef.current = null;
+    }
+
+    stopMediaStream(localStreamRef.current);
+    stopMediaStream(remoteStreamRef.current);
+    localStreamRef.current = null;
+    remoteStreamRef.current = null;
+    pendingRemoteCandidatesRef.current = [];
+    answerAppliedRef.current = false;
+
+    setLocalStream(null);
+    setRemoteStream(null);
+    setActiveCall(null);
+    setCallDurationSec(0);
+    setMicMuted(false);
+    setCamEnabled(true);
+    setCallStateLabel('Connecting...');
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      cleanupCallResources();
+    };
+  }, [cleanupCallResources]);
+
+  useEffect(() => {
+    if (!activeCall && incomingCalls.length > 0 && !focusModeRef.current && alertsSoundRef.current) {
+      const stopIncomingTone = startCallTone('incoming');
+      return () => {
+        stopIncomingTone();
+      };
+    }
+  }, [activeCall, incomingCalls.length]);
+
+  useEffect(() => {
+    if (!activeCall || activeCall.status !== 'active') {
+      setCallDurationSec(0);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setCallDurationSec((s) => s + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [activeCall?.id, activeCall?.status]);
+
+  const flushPendingRemoteCandidates = useCallback(async (pc: RTCPeerConnection) => {
+    const queue = pendingRemoteCandidatesRef.current;
+    if (queue.length === 0 || !pc.remoteDescription) return;
+    pendingRemoteCandidatesRef.current = [];
+    for (const cand of queue) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(cand));
+      } catch {
+        // ignore stale ICE candidates
+      }
+    }
+  }, []);
+
+  const attachCallSessionWatcher = useCallback(
+    (callId: string, pc: RTCPeerConnection, isCaller: boolean) => {
+      callSessionUnsubRef.current?.();
+      callSessionUnsubRef.current = subscribeToCallSession(callId, async (session) => {
+        if (!session) {
+          cleanupCallResources();
+          return;
+        }
+        setActiveCall(session);
+
+        if (session.status === 'active') {
+          stopToneRef.current?.();
+          stopToneRef.current = null;
+          if (ringTimeoutRef.current !== null) {
+            window.clearTimeout(ringTimeoutRef.current);
+            ringTimeoutRef.current = null;
+          }
+          setCallStateLabel('Connected');
+
+          if (isCaller && session.answer_sdp && !answerAppliedRef.current) {
+            answerAppliedRef.current = true;
+            try {
+              await pc.setRemoteDescription(parseSdpInit(session.answer_sdp, 'answer'));
+              await flushPendingRemoteCandidates(pc);
+            } catch (err) {
+              setCallError(err instanceof Error ? err.message : 'Failed to finalize call connection.');
+            }
+          }
+        } else if (session.status === 'ringing') {
+          setCallStateLabel(isCaller ? 'Ringing...' : 'Connecting...');
+        } else {
+          cleanupCallResources();
+        }
+      });
+
+      remoteIceUnsubRef.current?.();
+      remoteIceUnsubRef.current = subscribeToCallIceCandidates(
+        callId,
+        isCaller ? 'callee' : 'caller',
+        async (cand) => {
+          const init: RTCIceCandidateInit = {
+            candidate: cand.candidate,
+            sdpMid: cand.sdp_mid,
+            sdpMLineIndex: cand.sdp_mline_index,
+          };
+          if (!pc.remoteDescription) {
+            pendingRemoteCandidatesRef.current.push(init);
+            return;
+          }
+          try {
+            await pc.addIceCandidate(new RTCIceCandidate(init));
+          } catch {
+            // ignore late ICE candidate errors
+          }
+        }
+      );
+    },
+    [cleanupCallResources, flushPendingRemoteCandidates, parseSdpInit]
+  );
+
+  const handleStartCall = useCallback(
+    async (peer: User, callType: CallType) => {
+      if (!currentUser) return;
+      if (activeCallRef.current) {
+        setCallError('Finish your current call before starting another one.');
+        return;
+      }
+      const permissionCheck = canCallPeer(currentUser, peer, friendships, userBlocks);
+      if (!permissionCheck.allowed) {
+        setCallError(permissionCheck.reason);
+        pushPopupNotification(
+          {
+            id: `call_guard_${peer.id}_${Date.now()}`,
+            kind: 'dm',
+            title: 'Call Unavailable',
+            body: permissionCheck.reason,
+            peerId: peer.id,
+          },
+          () => openDirectMessage(peer.id)
+        );
+        return;
+      }
+
+      setCallError('');
+      let createdSession: CallSession | null = null;
+
+      try {
+        const stream = await acquireCallMedia(callType);
+        localStreamRef.current = stream;
+        setLocalStream(stream);
+        setMicMuted(false);
+        setCamEnabled(callType === 'video');
+
+        const incomingRemote = new MediaStream();
+        remoteStreamRef.current = incomingRemote;
+        setRemoteStream(incomingRemote);
+
+        const pc = new RTCPeerConnection(WEBRTC_CONFIG);
+        pcRef.current = pc;
+
+        stream.getTracks().forEach((track) => {
+          pc.addTrack(track, stream);
+        });
+
+        pc.ontrack = (event) => {
+          const sourceTracks =
+            event.streams && event.streams[0]
+              ? event.streams[0].getTracks()
+              : event.track
+                ? [event.track]
+                : [];
+          let added = false;
+          for (const t of sourceTracks) {
+            if (!incomingRemote.getTracks().some((existing) => existing.id === t.id)) {
+              incomingRemote.addTrack(t);
+              added = true;
+            }
+          }
+          if (added) {
+            setRemoteStream(new MediaStream(incomingRemote.getTracks()));
+          }
+        };
+
+        pc.onconnectionstatechange = () => {
+          if (pc.connectionState === 'connected') {
+            setCallStateLabel('Connected');
+          } else if (pc.connectionState === 'failed') {
+            setCallError('Connection lost during the call.');
+          }
+        };
+
+        let sessionId: string | null = null;
+        const localCandidatesQueue: RTCIceCandidateInit[] = [];
+        pc.onicecandidate = (event) => {
+          if (!event.candidate) return;
+          const init = event.candidate.toJSON();
+          if (sessionId) {
+            void addCallIceCandidate(sessionId, 'caller', currentUser.id, init);
+          } else {
+            localCandidatesQueue.push(init);
+          }
+        };
+
+        const offer = await pc.createOffer({
+          offerToReceiveAudio: true,
+          offerToReceiveVideo: callType === 'video',
+        });
+        await pc.setLocalDescription(offer);
+
+        createdSession = await createCallSession(
+          currentUser,
+          peer,
+          callType,
+          JSON.stringify({ type: offer.type, sdp: offer.sdp })
+        );
+        sessionId = createdSession.id;
+        setActiveCall(createdSession);
+        setCallStateLabel('Ringing...');
+
+        if (alertsSoundRef.current && !focusModeRef.current) {
+          stopToneRef.current = startCallTone('outgoing');
+        }
+
+        for (const queued of localCandidatesQueue) {
+          void addCallIceCandidate(createdSession.id, 'caller', currentUser.id, queued);
+        }
+
+        attachCallSessionWatcher(createdSession.id, pc, true);
+
+        const targetCallId = createdSession.id;
+        ringTimeoutRef.current = window.setTimeout(() => {
+          const cur = activeCallRef.current;
+          if (cur && cur.id === targetCallId && cur.status === 'ringing') {
+            void updateCallSession(targetCallId, {
+              status: 'missed',
+              ended_at: new Date().toISOString(),
+            }).catch(() => {});
+          }
+        }, 45_000);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to start call.';
+        if (createdSession) {
+          void updateCallSession(createdSession.id, {
+            status: 'ended',
+            ended_at: new Date().toISOString(),
+          }).catch(() => {});
+        }
+        cleanupCallResources();
+        setCallError(msg);
+        pushPopupNotification(
+          {
+            id: `call_err_${Date.now()}`,
+            kind: 'dm',
+            title: 'Call Failed',
+            body: msg,
+            peerId: peer.id,
+          },
+          () => openDirectMessage(peer.id)
+        );
+      }
+    },
+    [
+      attachCallSessionWatcher,
+      cleanupCallResources,
+      currentUser,
+      friendships,
+      openDirectMessage,
+      pushPopupNotification,
+      userBlocks,
+    ]
+  );
+
+  const handleAcceptIncomingCall = useCallback(
+    async (call: CallSession) => {
+      if (!currentUser || activeCallRef.current) return;
+      setCallError('');
+
+      try {
+        const stream = await acquireCallMedia(call.call_type);
+        localStreamRef.current = stream;
+        setLocalStream(stream);
+        setMicMuted(false);
+        setCamEnabled(call.call_type === 'video');
+
+        const incomingRemote = new MediaStream();
+        remoteStreamRef.current = incomingRemote;
+        setRemoteStream(incomingRemote);
+
+        const pc = new RTCPeerConnection(WEBRTC_CONFIG);
+        pcRef.current = pc;
+
+        stream.getTracks().forEach((track) => {
+          pc.addTrack(track, stream);
+        });
+
+        pc.ontrack = (event) => {
+          const sourceTracks =
+            event.streams && event.streams[0]
+              ? event.streams[0].getTracks()
+              : event.track
+                ? [event.track]
+                : [];
+          let added = false;
+          for (const t of sourceTracks) {
+            if (!incomingRemote.getTracks().some((existing) => existing.id === t.id)) {
+              incomingRemote.addTrack(t);
+              added = true;
+            }
+          }
+          if (added) {
+            setRemoteStream(new MediaStream(incomingRemote.getTracks()));
+          }
+        };
+
+        pc.onconnectionstatechange = () => {
+          if (pc.connectionState === 'connected') {
+            setCallStateLabel('Connected');
+          } else if (pc.connectionState === 'failed') {
+            setCallError('Connection lost during the call.');
+          }
+        };
+
+        pc.onicecandidate = (event) => {
+          if (!event.candidate) return;
+          void addCallIceCandidate(call.id, 'callee', currentUser.id, event.candidate.toJSON());
+        };
+
+        attachCallSessionWatcher(call.id, pc, false);
+
+        await pc.setRemoteDescription(parseSdpInit(call.offer_sdp, 'offer'));
+        await flushPendingRemoteCandidates(pc);
+
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+
+        const ts = new Date().toISOString();
+        setActiveCall({
+          ...call,
+          status: 'active',
+          answered_at: ts,
+        });
+        setCallStateLabel('Connected');
+
+        await updateCallSession(call.id, {
+          status: 'active',
+          answer_sdp: JSON.stringify({ type: answer.type, sdp: answer.sdp }),
+          answered_at: ts,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to answer call.';
+        cleanupCallResources();
+        setCallError(msg);
+      }
+    },
+    [
+      attachCallSessionWatcher,
+      cleanupCallResources,
+      currentUser,
+      flushPendingRemoteCandidates,
+      parseSdpInit,
+    ]
+  );
+
+  const handleDeclineIncomingCall = useCallback(async (call: CallSession) => {
+    setCallError('');
+    try {
+      await updateCallSession(call.id, {
+        status: 'declined',
+        ended_at: new Date().toISOString(),
+      });
+    } catch {
+      // ignore decline sync failure
+    }
+  }, []);
+
+  const handleEndCall = useCallback(async () => {
+    const cur = activeCallRef.current;
+    cleanupCallResources();
+    if (!cur) return;
+    const nextStatus =
+      cur.status === 'ringing' && cur.caller_id === currentUser?.id ? 'missed' : 'ended';
+    await updateCallSession(cur.id, {
+      status: nextStatus,
+      ended_at: new Date().toISOString(),
+    }).catch(() => {});
+  }, [cleanupCallResources, currentUser?.id]);
+
+  const handleToggleMic = useCallback(() => {
+    const stream = localStreamRef.current;
+    if (!stream) return;
+    setMicMuted((prev) => {
+      const next = !prev;
+      stream.getAudioTracks().forEach((t) => {
+        t.enabled = !next;
+      });
+      return next;
+    });
+  }, []);
+
+  const handleToggleCam = useCallback(() => {
+    const stream = localStreamRef.current;
+    if (!stream) return;
+    setCamEnabled((prev) => {
+      const next = !prev;
+      stream.getVideoTracks().forEach((t) => {
+        t.enabled = next;
+      });
+      return next;
+    });
+  }, []);
+
   const handleLogout = async () => {
+    cleanupCallResources();
     await signOut(firebaseAuth).catch(() => {});
     setCurrentUser(null);
+    setAuthScreenMode(null);
     setActiveTab('feed');
     setProfileUserId(null);
     setDmPeerId(null);
     setToasts([]);
+    setAllNotices([]);
+    setDmThreadsMap({});
+    setRecentNotifEvents([]);
+    setReadNotifIds(new Set());
     setUnreadDmCount(0);
     setBookmarks([]);
+    setFriendships([]);
+    setUserBlocks([]);
+    setIncomingCalls([]);
+    setCallError('');
     setMyProPass(null);
     setProOrders([]);
     setBiometricEnrolled(false);
@@ -808,6 +1387,177 @@ export default function App() {
     [bookmarks]
   );
 
+  const facebookNotifications = useMemo<FacebookNotificationEntry[]>(() => {
+    if (!currentUser) return [];
+    const byId = new Map<string, FacebookNotificationEntry>();
+    const peerNameLookup = (id: string) =>
+      approvedPeers.find((p) => p.id === id)?.full_name || 'Classmate';
+
+    for (const call of incomingCalls) {
+      if (call.status !== 'ringing') continue;
+      const id = `call_${call.id}`;
+      byId.set(id, {
+        id,
+        category: 'call',
+        title: `${call.caller_name || peerNameLookup(call.caller_id)} is calling (${call.call_type})`,
+        body: bn ? 'অডিও বা ভিডিও কল রিসিভ করুন' : 'Incoming audio/video call request',
+        createdAt: call.started_at || call.updated_at,
+        actorName: call.caller_name,
+        peerId: call.caller_id,
+        targetTab: 'messages',
+        isRead: readNotifIds.has(id),
+      });
+    }
+
+    for (const f of friendships) {
+      if (f.status !== 'pending' || f.recipient_id !== currentUser.id) continue;
+      const id = `fr_${f.id}`;
+      const requesterName = peerNameLookup(f.requester_id);
+      byId.set(id, {
+        id,
+        category: 'friend_request',
+        title: bn
+          ? `${requesterName} আপনাকে ফ্রেন্ড রিকোয়েস্ট পাঠিয়েছেন`
+          : `${requesterName} sent you a friend request`,
+        body: bn
+          ? 'কল করতে চাইলে রিকোয়েস্ট গ্রহণ করুন'
+          : 'Accept friend request to enable audio & video calls',
+        createdAt: f.updated_at || f.created_at,
+        actorName: requesterName,
+        peerId: f.requester_id,
+        targetTab: 'messages',
+        isRead: readNotifIds.has(id),
+      });
+    }
+
+    for (const [peerId, meta] of Object.entries(dmThreadsMap)) {
+      const last = meta.last_message;
+      if (!last || !last.sender_id || last.sender_id === currentUser.id) continue;
+      const lastAt = last.created_at || '';
+      const id = `dm_${peerId}_${lastAt || 'latest'}`;
+      if (byId.has(id)) continue;
+      const peerName = peerNameLookup(peerId);
+      const body =
+        last.content.trim() ||
+        (last.attachment_name
+          ? `Shared file: ${last.attachment_name}`
+          : last.voice_url
+            ? 'Sent a voice message'
+            : 'Sent a photo');
+      byId.set(id, {
+        id,
+        category: 'dm',
+        title: bn ? `${peerName} নতুন মেসেজ দিয়েছেন` : `Message from ${peerName}`,
+        body,
+        createdAt: lastAt,
+        actorName: peerName,
+        peerId,
+        targetTab: 'messages',
+        isRead: meta.unread_count === 0 && readNotifIds.has(id) ? true : readNotifIds.has(id),
+      });
+    }
+
+    for (const ev of recentNotifEvents) {
+      if (byId.has(ev.id)) continue;
+      byId.set(ev.id, {
+        ...ev,
+        isRead: readNotifIds.has(ev.id),
+      });
+    }
+
+    for (const notice of allNotices) {
+      if (notice.author_id === currentUser.id && !notice.pinned) continue;
+      const id = `notice_${notice.id}`;
+      if (byId.has(id)) continue;
+      byId.set(id, {
+        id,
+        category: 'notice',
+        title: notice.title,
+        body: notice.content.trim() || notice.category,
+        createdAt: notice.created_at,
+        actorName: notice.author_name,
+        targetTab: 'notices',
+        isRead: readNotifIds.has(id),
+      });
+    }
+
+    return Array.from(byId.values())
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+      .slice(0, 40);
+  }, [
+    currentUser,
+    approvedPeers,
+    incomingCalls,
+    friendships,
+    dmThreadsMap,
+    recentNotifEvents,
+    allNotices,
+    readNotifIds,
+    bn,
+  ]);
+
+  const persistReadNotifIds = useCallback(
+    (nextSet: Set<string>) => {
+      if (!currentUser?.id) return;
+      try {
+        const latestIds = Array.from(nextSet).slice(-150);
+        window.localStorage.setItem(`hsc_os_read_notifs_${currentUser.id}`, JSON.stringify(latestIds));
+      } catch {
+        // ignore storage errors
+      }
+    },
+    [currentUser?.id]
+  );
+
+  const handleMarkNotificationRead = useCallback(
+    (id: string) => {
+      setReadNotifIds((prev) => {
+        if (prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.add(id);
+        persistReadNotifIds(next);
+        return next;
+      });
+    },
+    [persistReadNotifIds]
+  );
+
+  const handleMarkAllNotificationsRead = useCallback(() => {
+    setReadNotifIds((prev) => {
+      const next = new Set(prev);
+      for (const item of facebookNotifications) {
+        next.add(item.id);
+      }
+      persistReadNotifIds(next);
+      return next;
+    });
+  }, [facebookNotifications, persistReadNotifIds]);
+
+  const handleSelectFacebookNotification = useCallback(
+    (item: FacebookNotificationEntry) => {
+      handleMarkNotificationRead(item.id);
+      if (item.targetTab === 'notices') {
+        setActiveTab('notices');
+      } else if (item.targetTab === 'feed') {
+        setActiveTab(focusMode ? 'hub' : 'feed');
+      } else if (item.targetTab === 'profile') {
+        if (item.peerId) {
+          openProfile(item.peerId);
+        } else {
+          setActiveTab('profile');
+        }
+      } else {
+        if (item.peerId) {
+          setDmPeerId(item.peerId);
+        } else {
+          setDmPeerId(null);
+        }
+        setActiveTab('messages');
+      }
+    },
+    [handleMarkNotificationRead, focusMode, openProfile]
+  );
+
   if (booting) {
     return (
       <div className="min-h-screen bg-white dark:bg-zinc-950 flex items-center justify-center">
@@ -824,6 +1574,15 @@ export default function App() {
   }
 
   if (!isFullyReady) {
+    if (!currentUser && !authScreenMode) {
+      return (
+        <PublicSeoPortal
+          darkMode={darkMode}
+          onToggleDark={() => setDarkMode((d) => !d)}
+          onOpenAuth={(nextMode) => setAuthScreenMode(nextMode || 'login')}
+        />
+      );
+    }
     return (
       <AuthGate
         currentUser={currentUser}
@@ -832,6 +1591,8 @@ export default function App() {
         onAuthenticated={(user) => setCurrentUser(user)}
         onRefreshStatus={refreshAuthStatus}
         onLogout={handleLogout}
+        initialMode={authScreenMode || 'login'}
+        onBackToPublic={!currentUser ? () => setAuthScreenMode(null) : undefined}
       />
     );
   }
@@ -1022,9 +1783,9 @@ export default function App() {
                     if (item.id === 'messages') setDmPeerId(null);
                     setActiveTab(item.id);
                   }}
-                  className={`w-full flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
+                  className={`btn-press w-full flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
                     isActive
-                      ? 'bg-violet-600 text-white'
+                      ? 'bg-violet-600 text-white shadow-sm shadow-violet-600/20'
                       : 'text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-900'
                   }`}
                 >
@@ -1155,21 +1916,18 @@ export default function App() {
           >
             {bn ? 'EN' : 'বাংলা'}
           </button>
-          <button
-            type="button"
-            onClick={handleToggleNotifications}
-            aria-label={alertsLabel}
-            title={alertsLabel}
-            className="h-9 w-9 flex items-center justify-center rounded-xl text-zinc-600 dark:text-zinc-300"
-          >
-            {focusMode ? (
-              <BellOff className="h-4 w-4 text-emerald-500" />
-            ) : alertsSound ? (
-              <BellRing className="h-4 w-4 text-violet-500" />
-            ) : (
-              <Bell className="h-4 w-4" />
-            )}
-          </button>
+          <FacebookNotificationPanel
+            items={facebookNotifications}
+            bn={bn}
+            focusMode={focusMode}
+            alertsSound={alertsSound}
+            notifPermission={notifPermission}
+            onToggleSound={() => setAlertsSound((v) => !v)}
+            onEnablePush={() => void handleEnableDeviceAlerts()}
+            onMarkRead={handleMarkNotificationRead}
+            onMarkAllRead={handleMarkAllNotificationsRead}
+            onSelectNotification={handleSelectFacebookNotification}
+          />
           {!focusMode && (
             <button
               type="button"
@@ -1251,11 +2009,23 @@ export default function App() {
           <div className="hidden md:flex items-center justify-between gap-3 px-6 h-14 border-b border-zinc-200 dark:border-zinc-800 sticky top-0 z-20 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md">
             <h1 className="font-display text-sm font-bold truncate">{pageHeadingMap[activeTab]}</h1>
             <div className="flex items-center gap-2.5 shrink-0">
+              <FacebookNotificationPanel
+                items={facebookNotifications}
+                bn={bn}
+                focusMode={focusMode}
+                alertsSound={alertsSound}
+                notifPermission={notifPermission}
+                onToggleSound={() => setAlertsSound((v) => !v)}
+                onEnablePush={() => void handleEnableDeviceAlerts()}
+                onMarkRead={handleMarkNotificationRead}
+                onMarkAllRead={handleMarkAllNotificationsRead}
+                onSelectNotification={handleSelectFacebookNotification}
+              />
               <button
                 type="button"
                 onClick={toggleFocusMode}
                 aria-pressed={focusMode}
-                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                className={`btn-press inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                   focusMode
                     ? 'border-emerald-500 bg-emerald-600 text-white'
                     : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 text-zinc-700 dark:text-zinc-300 hover:border-emerald-500'
@@ -1279,7 +2049,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setSpotlightOpen(true)}
-                className="inline-flex items-center gap-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-3 py-1.5 text-xs text-zinc-500 hover:border-violet-400 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
+                className="btn-press inline-flex items-center gap-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-3 py-1.5 text-xs text-zinc-500 hover:border-violet-400 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors"
               >
                 <Search className="h-3.5 w-3.5 text-violet-500" />
                 <span>{bn ? 'দ্রুত খুঁজুন...' : 'Study Spotlight...'}</span>
@@ -1438,6 +2208,7 @@ export default function App() {
                 <div className="p-10 text-center text-xs text-zinc-500">Loading workspace...</div>
               }
             >
+              <div key={activeTab} className="tab-reveal">
               {activeTab === 'feed' && currentUser && (
                 <div className="space-y-2">
                   <div className="px-4 sm:px-6 pt-4">
@@ -1481,7 +2252,10 @@ export default function App() {
                     onlineUserIds={onlineUserIds}
                     initialPeerId={dmPeerId}
                     appLang={appLang}
+                    friendships={friendships}
+                    userBlocks={userBlocks}
                     onViewProfile={openProfile}
+                    onStartCall={handleStartCall}
                   />
                 )
               )}
@@ -1604,8 +2378,11 @@ export default function App() {
                 <DirectoryView
                   currentUser={currentUser}
                   onlineUserIds={onlineUserIds}
+                  friendships={friendships}
+                  userBlocks={userBlocks}
                   onViewProfile={openProfile}
                   onMessageUser={openDirectMessage}
+                  onStartCall={handleStartCall}
                 />
               )}
 
@@ -1629,6 +2406,9 @@ export default function App() {
                       bookmarks={bookmarks}
                       bookmarkedPostIds={bookmarkedPostIds}
                       appLang={appLang}
+                      friendships={friendships}
+                      userBlocks={userBlocks}
+                      onStartCall={handleStartCall}
                       onProfileUpdated={(u) => setCurrentUser(u)}
                       onViewProfile={openProfile}
                       onMessageUser={openDirectMessage}
@@ -1656,6 +2436,7 @@ export default function App() {
                   onNavigateTab={(t) => setActiveTab(t)}
                 />
               )}
+              </div>
             </Suspense>
           </ErrorBoundary>
         </div>
@@ -1883,6 +2664,26 @@ export default function App() {
             setLabTarget((prev) => ({ module, bioModel, nonce: prev.nonce + 1 }));
             setActiveTab('lab3d');
           }}
+        />
+      )}
+
+      {currentUser && (
+        <CallOverlayModal
+          currentUser={currentUser}
+          incomingCall={activeCall ? null : incomingCalls[0] || null}
+          activeCall={activeCall}
+          localStream={localStream}
+          remoteStream={remoteStream}
+          callStateLabel={callStateLabel}
+          callDurationSec={callDurationSec}
+          micMuted={micMuted}
+          camEnabled={camEnabled}
+          callError={callError}
+          onAcceptIncoming={(call) => void handleAcceptIncomingCall(call)}
+          onDeclineIncoming={(call) => void handleDeclineIncomingCall(call)}
+          onEndCall={() => void handleEndCall()}
+          onToggleMic={handleToggleMic}
+          onToggleCam={handleToggleCam}
         />
       )}
     </div>

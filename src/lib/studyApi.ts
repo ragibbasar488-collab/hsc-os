@@ -280,4 +280,46 @@ export async function analyzeDocumentWithAi(params: {
   return data;
 }
 
+export interface GeneratedPdfFlashcardDeck {
+  title: string;
+  subject: string;
+  description: string;
+  cards: Array<{ front: string; back: string; hint: string }>;
+  fileName: string;
+  modelUsed: string;
+}
+
+export async function generateFlashcardsFromPdf(params: {
+  file: File;
+  cardCount: number;
+  subject: string;
+  language: 'en' | 'bn';
+  focusTopic?: string;
+}): Promise<GeneratedPdfFlashcardDeck> {
+  const token = await getFreshIdToken();
+  const formData = new FormData();
+  formData.append('file', params.file);
+  formData.append('cardCount', String(params.cardCount));
+  formData.append('subject', params.subject);
+  formData.append('language', params.language);
+  if (params.focusTopic?.trim()) {
+    formData.append('focusTopic', params.focusTopic.trim());
+  }
+
+  const res = await fetch('/api/ai/pdf-flashcards', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+    body: formData,
+  });
+
+  const data = (await res.json().catch(() => ({}))) as GeneratedPdfFlashcardDeck & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || `PDF flashcard generation failed (${res.status})`);
+  }
+  return data;
+}
+
+
 

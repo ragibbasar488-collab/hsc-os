@@ -1,7 +1,6 @@
 import {
   Ban,
   Check,
-  GraduationCap,
   KeyRound,
   Lock,
   PauseCircle,
@@ -28,7 +27,6 @@ import {
 import type {
   AdminStats,
   AuditLogItem,
-  GroupEnrollmentRow,
   InviteCode,
   ModerationBundle,
   ReportItem,
@@ -58,7 +56,6 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
     comments: [],
     messages: [],
   });
-  const [groupRows, setGroupRows] = useState<GroupEnrollmentRow[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -86,7 +83,6 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
       setInvites(bundle.invites);
       setReports(bundle.reports);
       setModeration(bundle.moderation);
-      setGroupRows(bundle.groupRows);
       setAuditLogs(bundle.auditLogs);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load admin console.');
@@ -208,7 +204,8 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
     return (
       u.full_name.toLowerCase().includes(q) ||
       u.email.toLowerCase().includes(q) ||
-      u.section.toLowerCase().includes(q) ||
+      (u.hsc_batch || '').toLowerCase().includes(q) ||
+      (u.college_name || '').toLowerCase().includes(q) ||
       u.status.toLowerCase().includes(q)
     );
   });
@@ -228,15 +225,13 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
       (m.attachment_name || '').toLowerCase().includes(qMod)
   );
 
-  const totalEnrolled = groupRows.reduce((acc, row) => acc + row.total, 0);
-
   return (
     <div className="p-4 sm:p-6 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="font-display text-xl font-bold tracking-tight">Platform Admin Console</h2>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-            Users &amp; roles, content moderation panel, academic group enrollment, invites, and audit logs.
+            Users &amp; roles, content moderation panel, invitation codes, and audit logs.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -291,7 +286,7 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
         {[
           { id: 'members', label: `Users & Roles (${users.length})` },
           { id: 'moderation', label: `Moderation Panel (${reports.filter((r) => r.status === 'open').length})` },
-          { id: 'access', label: 'Groups & Invites' },
+          { id: 'access', label: 'Invite Codes' },
           { id: 'audit', label: 'Audit Logs' },
         ].map((tab) => (
           <button
@@ -335,7 +330,10 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
                     <div>
                       <p className="text-sm font-semibold">{u.full_name}</p>
                       <p className="text-xs text-zinc-500">
-                        {u.email} · {u.section || 'Group not set'} · Requested {formatRelativeTime(u.created_at)}
+                        {u.email}
+                        {u.hsc_batch ? ` · ${u.hsc_batch}` : ''}
+                        {u.college_name ? ` · ${u.college_name}` : ''} · Requested{' '}
+                        {formatRelativeTime(u.created_at)}
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
@@ -386,7 +384,7 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
                 <thead>
                   <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500 bg-zinc-50 dark:bg-zinc-900/50">
                     <th className="py-2.5 px-4 font-medium">Member</th>
-                    <th className="py-2.5 px-3 font-medium">Academic Group</th>
+                    <th className="py-2.5 px-3 font-medium">Batch &amp; Gender</th>
                     <th className="py-2.5 px-3 font-medium">Role</th>
                     <th className="py-2.5 px-3 font-medium">Status</th>
                     <th className="py-2.5 px-4 font-medium text-right">Admin Actions</th>
@@ -412,11 +410,17 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
                                   </span>
                                 )}
                               </p>
-                              <p className="text-[11px] text-zinc-500">{u.email}</p>
+                              <p className="text-[11px] text-zinc-500">
+                                {u.email}
+                                {u.college_name ? ` · ${u.college_name}` : ''}
+                              </p>
                             </div>
                           </div>
                         </td>
-                        <td className="py-2.5 px-3 text-zinc-600 dark:text-zinc-400">{u.section || '—'}</td>
+                        <td className="py-2.5 px-3 text-zinc-600 dark:text-zinc-400">
+                          {u.hsc_batch || '—'}
+                          {u.gender ? ` · ${u.gender === 'male' ? 'Male' : 'Female'}` : ''}
+                        </td>
                         <td className="py-2.5 px-3 font-medium capitalize">
                           <span className={u.role === 'admin' ? 'text-violet-600 dark:text-violet-400' : ''}>
                             {u.role}
@@ -657,7 +661,6 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
                       <div className="min-w-0 flex-1">
                         <p className="text-xs text-zinc-500">
                           <strong className="text-zinc-900 dark:text-zinc-100">{p.author_name}</strong> ·{' '}
-                          {p.author_section} ·{' '}
                           <span className="tabular-nums">{formatRelativeTime(p.created_at)}</span>
                         </p>
                         <p className="text-sm text-zinc-800 dark:text-zinc-200 mt-0.5 break-words">
@@ -703,7 +706,7 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
                       <div className="min-w-0 flex-1">
                         <p className="text-xs text-zinc-500">
                           <strong className="text-zinc-900 dark:text-zinc-100">{c.author_name}</strong> ·{' '}
-                          {c.author_section} · Post #{c.post_id.slice(-6)} ·{' '}
+                          Post #{c.post_id.slice(-6)} ·{' '}
                           <span className="tabular-nums">{formatRelativeTime(c.created_at)}</span>
                         </p>
                         <p className="text-sm text-zinc-800 dark:text-zinc-200 mt-0.5 break-words">{c.content}</p>
@@ -728,7 +731,6 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
                       <div className="min-w-0 flex-1">
                         <p className="text-xs text-zinc-500">
                           <strong className="text-zinc-900 dark:text-zinc-100">{m.sender_name}</strong> ·{' '}
-                          {m.sender_section} · <span className="uppercase">{m.room}</span> ·{' '}
                           <span className="tabular-nums">{formatRelativeTime(m.created_at)}</span>
                         </p>
                         <p className="text-sm text-zinc-800 dark:text-zinc-200 truncate mt-0.5">
@@ -760,7 +762,7 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
                           )}
                         <button
                           type="button"
-                          onClick={() => handleModerateDelete('message', m.id)}
+                          onClick={() => handleModerateDelete('message', m.id, m.room)}
                           className="rounded-lg border border-zinc-200 dark:border-zinc-800 px-2.5 py-1 text-xs text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30"
                         >
                           Delete
@@ -774,48 +776,6 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
         </div>
       ) : subTab === 'access' ? (
         <div className="space-y-6">
-          <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 overflow-hidden">
-            <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 flex items-center gap-2">
-              <GraduationCap className="h-4 w-4 text-violet-500" />
-              <div>
-                <h3 className="font-display text-sm font-bold">Academic Group Enrollment</h3>
-                <p className="text-[11px] text-zinc-500">
-                  Approved student distribution across Science, Arts / Humanities, and Commerce / Business Studies.
-                </p>
-              </div>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500 bg-zinc-50 dark:bg-zinc-900/50">
-                    <th className="py-2.5 px-4 font-medium">HSC Academic Group</th>
-                    <th className="py-2.5 px-4 font-medium text-right">Approved Students</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-zinc-100 dark:divide-zinc-900 font-mono tabular-nums">
-                  {groupRows.map((row) => (
-                    <tr key={row.section}>
-                      <td className="py-2.5 px-4 font-sans font-semibold text-zinc-900 dark:text-zinc-100">
-                        {row.section}
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-bold text-violet-600 dark:text-violet-400">
-                        {row.total}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-                <tfoot>
-                  <tr className="border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60 font-mono font-bold tabular-nums">
-                    <td className="py-2.5 px-4 font-sans">Total Approved Students</td>
-                    <td className="py-2.5 px-4 text-right text-violet-600 dark:text-violet-400">
-                      {totalEnrolled}
-                    </td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
-          </div>
-
           <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4 space-y-4">
             <div className="flex items-center gap-2">
               <KeyRound className="h-4 w-4 text-violet-500" />
@@ -834,7 +794,7 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
                 type="text"
                 value={newLabel}
                 onChange={(e) => setNewLabel(e.target.value)}
-                placeholder="Label (e.g. Science Group)"
+                placeholder="Label (e.g. HSC 2027 Invite)"
                 className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-3 py-2 text-xs focus:border-violet-500 focus:outline-none"
               />
               <input

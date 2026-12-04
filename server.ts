@@ -7,6 +7,7 @@ import {
   type Decisions,
   type LiveServerMessage,
 } from '@google/genai';
+import crypto from 'crypto';
 import express, { type Request } from 'express';
 import fs from 'fs';
 import http from 'http';
@@ -16,6 +17,15 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import * as webpush from 'web-push';
 import { WebSocketServer, type WebSocket } from 'ws';
+import {
+  CANONICAL_ORIGIN,
+  buildJsonLdGraph,
+  buildSsrNoscriptSummary,
+  escapeHtmlText,
+  getAllPublicSeoRoutes,
+  isPrivateNoIndexRoute,
+  matchPublicSeoRoute,
+} from './src/data/publicSeoCatalog.ts';
 import { isSqlConfigured } from './src/db/index.ts';
 import {
   addStudyLogForUid,
@@ -526,7 +536,7 @@ async function startServer(): Promise<void> {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=(self)');
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=(self)');
     next();
   });
 
@@ -543,9 +553,50 @@ async function startServer(): Promise<void> {
   const notifyLimiter = createRateLimiter(60_000, 30);
   const sqlLimiter = createRateLimiter(60_000, 60);
   const aiLimiter = createRateLimiter(60_000, 20);
+  const fileUploadLimiter = createRateLimiter(60_000, 25);
 
   const clientIp = (req: Request): string =>
     (req.ip || req.socket.remoteAddress || 'unknown').slice(0, 80);
+
+  const initStudentFileDir = (): string => {
+    const candidates = [
+      resolveAppPath('data', 'student-files'),
+      path.join(os.tmpdir(), 'hsc-os-student-files'),
+    ];
+    for (const dir of candidates) {
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+        const probe = path.join(dir, `.probe_${process.pid}`);
+        fs.writeFileSync(probe, 'ok');
+        fs.unlinkSync(probe);
+        return dir;
+      } catch {
+        // try fallback tmpdir
+      }
+    }
+    return path.join(os.tmpdir(), 'hsc-os-student-files');
+  };
+
+  const studentFilesDir = initStudentFileDir();
+  const MAX_CHAT_FILE_BYTES = 15 * 1024 * 1024;
+  const ALLOWED_STUDENT_EXT_TO_MIME: Record<string, string> = {
+    pdf: 'application/pdf',
+    doc: 'application/msword',
+    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    ppt: 'application/vnd.ms-powerpoint',
+    pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    xls: 'application/vnd.ms-excel',
+    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    txt: 'text/plain; charset=utf-8',
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    png: 'image/png',
+    webp: 'image/webp',
+  };
+  const studentFileMulter = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: MAX_CHAT_FILE_BYTES },
+  });
 
   const verifyRawIdToken = async (
     token: string
@@ -2058,6 +2109,347 @@ Each question must have exactly 4 plausible options and correctIndex (0..3). Ret
     }
   });
 
+  // ---------------------------------------------------------------------------
+  // PDF to Custom Flashcard Deck Generator (gemini-4-hydrogen)
+  // ---------------------------------------------------------------------------
+  app.post('/api/ai/pdf-flashcards', async (req, res) => {
+    const ipLimit = aiLimiter(`ai_pdf_cards:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ error: 'AI rate limit reached. Please wait a moment.' });
+      return;
+    }
+    const authCtx = await verifyBearerAuth(req);
+    if (!authCtx) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const ai = getGeminiClient('v1beta');
+    if (!ai) {
+      res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        docUpload.single('file')(req, res, (err) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+    } catch (uploadErr) {
+      const msg =
+        uploadErr instanceof multer.MulterError && uploadErr.code === 'LIMIT_FILE_SIZE'
+          ? 'PDF exceeds the 20 MB upload limit.'
+          : uploadErr instanceof Error
+            ? uploadErr.message
+            : 'Invalid multipart upload.';
+      res.status(400).json({ error: msg });
+      return;
+    }
+
+    const file = req.file;
+    if (!file || !file.buffer || file.buffer.length === 0) {
+      res.status(400).json({ error: 'Please upload a .pdf file to generate flashcards.' });
+      return;
+    }
+
+    const originalName = cleanPushText(file.originalname, 'study-notes.pdf', 140);
+    const ext = path.extname(originalName).toLowerCase();
+    const isPdf = file.mimetype === 'application/pdf' || ext === '.pdf';
+    if (!isPdf) {
+      res.status(400).json({ error: 'Only .pdf files are supported for PDF flashcard generation.' });
+      return;
+    }
+
+    const rawCount = Number(req.body?.cardCount ?? 12);
+    const cardCount = Number.isFinite(rawCount) ? Math.max(4, Math.min(25, Math.round(rawCount))) : 12;
+    const subjectHint = cleanPushText(req.body?.subject, 'General', 80);
+    const language = req.body?.language === 'bn' ? 'bn' : 'en';
+    const focusTopic = cleanPushText(req.body?.focusTopic, '', 240);
+
+    const langDirective =
+      language === 'bn'
+        ? 'Write the deck title, description, fronts, backs, and hints in clear Bangla (বাংলা), keeping scientific symbols and formulas accurate.'
+        : 'Write the deck title, description, fronts, backs, and hints in clear, concise English.';
+
+    let uploadedFileName: string | null = null;
+    try {
+      let filePart:
+        | { inlineData: { data: string; mimeType: string } }
+        | { fileData: { fileUri: string; mimeType: string } };
+
+      if (file.buffer.length <= 12 * 1024 * 1024) {
+        filePart = {
+          inlineData: {
+            mimeType: 'application/pdf',
+            data: file.buffer.toString('base64'),
+          },
+        };
+      } else {
+        const uploaded = await ai.files.upload({
+          file: new Blob([new Uint8Array(file.buffer)], { type: 'application/pdf' }),
+          config: { mimeType: 'application/pdf', displayName: originalName },
+        });
+        if (!uploaded.uri) {
+          throw new Error('PDF upload service did not return a valid file URI.');
+        }
+        uploadedFileName = uploaded.name || null;
+        filePart = {
+          fileData: {
+            fileUri: uploaded.uri,
+            mimeType: 'application/pdf',
+          },
+        };
+      }
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              filePart,
+              {
+                text: `Source PDF: ${originalName}
+Preferred Subject Context: ${subjectHint}
+${focusTopic ? `Specific Chapter / Focus: ${focusTopic}\n` : ''}${langDirective}
+
+Generate exactly ${cardCount} high-yield interactive study flashcards directly grounded in the uploaded PDF.
+Each card must have:
+- front: A crisp question, term, concept, or formula prompt (max 220 characters; distinct across cards so they work well in quiz mode)
+- back: A concise, accurate answer or definition (max 280 characters)
+- hint: A short memory clue (max 100 characters, without giving away the answer)
+Return valid JSON matching the requested schema.`,
+              },
+            ],
+          },
+        ],
+        config: {
+          systemInstruction:
+            'You create crisp, accurate HSC study flashcards grounded strictly in the uploaded PDF. Avoid overly long paragraphs on card backs so cards stay sharp for flashcard flip and timed recall quiz modes.',
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              subject: { type: Type.STRING },
+              description: { type: Type.STRING },
+              cards: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    front: { type: Type.STRING },
+                    back: { type: Type.STRING },
+                    hint: { type: Type.STRING },
+                  },
+                  required: ['front', 'back', 'hint'],
+                },
+              },
+            },
+            required: ['title', 'subject', 'description', 'cards'],
+          },
+        },
+      });
+
+      const rawJson = (response.text || '{}')
+        .replace(/^```json\s*/i, '')
+        .replace(/```\s*$/, '')
+        .trim();
+      const parsed = JSON.parse(rawJson) as {
+        title?: unknown;
+        subject?: unknown;
+        description?: unknown;
+        cards?: Array<{ front?: unknown; back?: unknown; hint?: unknown }>;
+      };
+
+      const rawCards = Array.isArray(parsed.cards) ? parsed.cards : [];
+      const cards = rawCards
+        .slice(0, 25)
+        .map((c) => ({
+          front: cleanPushText(typeof c.front === 'string' ? c.front : '', '', 600),
+          back: cleanPushText(typeof c.back === 'string' ? c.back : '', '', 1200),
+          hint: cleanPushText(typeof c.hint === 'string' ? c.hint : '', '', 240),
+        }))
+        .filter((c) => c.front.length > 0 && c.back.length > 0);
+
+      if (cards.length === 0) {
+        res.status(502).json({ error: 'Could not extract any flashcards from this PDF.' });
+        return;
+      }
+
+      res.json({
+        title: cleanPushText(
+          typeof parsed.title === 'string' ? parsed.title : '',
+          originalName.replace(/\.pdf$/i, ''),
+          120
+        ),
+        subject: cleanPushText(
+          typeof parsed.subject === 'string' ? parsed.subject : '',
+          subjectHint,
+          80
+        ),
+        description: cleanPushText(
+          typeof parsed.description === 'string' ? parsed.description : '',
+          `Generated from ${originalName}`,
+          300
+        ),
+        cards,
+        fileName: originalName,
+        modelUsed: 'gemini-4-hydrogen',
+      });
+    } catch (err) {
+      console.error('Gemini pdf-flashcards failed:', err);
+      res.status(502).json({
+        error: formatFriendlyAiError(err, 'Could not generate flashcards from this PDF. Please try again.'),
+      });
+    } finally {
+      if (uploadedFileName) {
+        await ai.files.delete({ name: uploadedFileName }).catch(() => {});
+      }
+    }
+  });
+
+  app.post('/api/files/upload', async (req, res) => {
+    const rate = fileUploadLimiter(`upload:${clientIp(req)}`);
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(rate.retryAfterSec));
+      res.status(429).json({ error: 'Too many file uploads. Please wait a moment.' });
+      return;
+    }
+
+    const authCtx = await verifyBearerAuth(req);
+    if (!authCtx) {
+      res.status(401).json({ error: 'Authentication required before uploading files.' });
+      return;
+    }
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        studentFileMulter.single('file')(req, res, (err) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+    } catch (uploadErr) {
+      const isTooBig =
+        uploadErr instanceof multer.MulterError && uploadErr.code === 'LIMIT_FILE_SIZE';
+      res.status(isTooBig ? 413 : 400).json({
+        error: isTooBig
+          ? 'File exceeds the 15 MB maximum attachment limit.'
+          : uploadErr instanceof Error
+            ? uploadErr.message
+            : 'Invalid multipart file upload.',
+      });
+      return;
+    }
+
+    const file = req.file;
+    if (!file || !file.buffer || file.buffer.length === 0) {
+      res.status(400).json({ error: 'No file selected or uploaded file is empty.' });
+      return;
+    }
+    if (file.buffer.length > MAX_CHAT_FILE_BYTES) {
+      res.status(413).json({ error: 'File exceeds the 15 MB maximum attachment limit.' });
+      return;
+    }
+
+    const rawOriginalName = cleanPushText(file.originalname, 'attachment.pdf', 120);
+    const cleanedDisplayName = rawOriginalName.replace(/[/\\:*?"<>|]/g, '_');
+    const safeUrlName = cleanedDisplayName.replace(/[^a-zA-Z0-9._-]/g, '_') || 'attachment.pdf';
+    const dotIdx = safeUrlName.lastIndexOf('.');
+    const ext = dotIdx >= 0 ? safeUrlName.slice(dotIdx + 1).toLowerCase() : '';
+    const resolvedMime = ALLOWED_STUDENT_EXT_TO_MIME[ext];
+
+    if (!resolvedMime) {
+      res.status(400).json({
+        error: 'Unsupported file format. Allowed: PDF, DOC, DOCX, PPT, PPTX, XLS, XLSX, TXT, JPG, PNG, WEBP.',
+      });
+      return;
+    }
+
+    // Reject script/SVG/HTML disguised uploads
+    const rawClientMime = (file.mimetype || '').toLowerCase();
+    if (
+      rawClientMime.includes('html') ||
+      rawClientMime.includes('svg') ||
+      rawClientMime.includes('javascript')
+    ) {
+      res.status(400).json({ error: 'Executable or SVG/HTML uploads are blocked for security.' });
+      return;
+    }
+
+    const fileId = `f_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+    const dataPath = path.join(studentFilesDir, `${fileId}.bin`);
+    const metaPath = path.join(studentFilesDir, `${fileId}.json`);
+
+    try {
+      fs.writeFileSync(dataPath, file.buffer);
+      fs.writeFileSync(
+        metaPath,
+        JSON.stringify({
+          fileId,
+          ownerUid: authCtx.uid,
+          name: cleanedDisplayName,
+          safeUrlName,
+          mimeType: resolvedMime,
+          size: file.buffer.length,
+          createdAt: new Date().toISOString(),
+        })
+      );
+    } catch (writeErr) {
+      console.error('Failed to persist student attachment:', writeErr);
+      res.status(500).json({ error: 'Server failed to store attachment. Please retry.' });
+      return;
+    }
+
+    const cleanMimeBase = resolvedMime.split(';')[0].trim();
+    res.status(200).json({
+      url: `/api/files/${fileId}/${safeUrlName}`,
+      name: cleanedDisplayName,
+      mimeType: cleanMimeBase,
+      size: file.buffer.length,
+    });
+  });
+
+  app.get('/api/files/:fileId/:safeName', (req, res) => {
+    const fileId = String(req.params.fileId || '');
+    const safeName = String(req.params.safeName || '');
+    if (!/^f_[0-9]+_[a-fA-F0-9]+$/.test(fileId) || !/^[a-zA-Z0-9._-]+$/.test(safeName)) {
+      res.status(400).json({ error: 'Invalid file identifier.' });
+      return;
+    }
+
+    const dataPath = path.join(studentFilesDir, `${fileId}.bin`);
+    const metaPath = path.join(studentFilesDir, `${fileId}.json`);
+    if (!fs.existsSync(dataPath) || !fs.existsSync(metaPath)) {
+      res.status(404).json({ error: 'Attachment not found.' });
+      return;
+    }
+
+    try {
+      const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as {
+        mimeType?: string;
+        name?: string;
+        safeUrlName?: string;
+      };
+      const ext = (safeName.split('.').pop() || '').toLowerCase();
+      const mimeType = meta.mimeType || ALLOWED_STUDENT_EXT_TO_MIME[ext] || 'application/octet-stream';
+      const downloadName = (meta.safeUrlName || safeName).replace(/["\r\n]/g, '_');
+      const disposition = req.query.download === '1' ? 'attachment' : 'inline';
+
+      res.setHeader('Content-Type', mimeType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.setHeader('Content-Disposition', `${disposition}; filename="${downloadName}"`);
+      res.sendFile(dataPath);
+    } catch {
+      res.status(500).json({ error: 'Could not read stored attachment.' });
+    }
+  });
+
   app.get('/ads.txt', (_req, res) => {
     const rawId = (
       pushStore.getKv('adsense_client_id') ||
@@ -2076,29 +2468,138 @@ Each question must have exactly 4 plausible options and correctIndex (0..3). Ret
       .send(`google.com, ${pubMatch[1]}, DIRECT, f08c47fec0942fa0\n`);
   });
 
-  app.get('/robots.txt', (req, res) => {
-    const baseUrl = resolveBaseUrl(req);
-    res.type('text/plain').send(`User-agent: *\nAllow: /\nSitemap: ${baseUrl}/sitemap.xml\n`);
+  app.get('/robots.txt', (_req, res) => {
+    const lines = [
+      'User-agent: *',
+      'Allow: /',
+      'Allow: /subjects/',
+      'Allow: /chapters/',
+      'Allow: /resources/',
+      'Allow: /guides/',
+      'Allow: /mcq/',
+      'Disallow: /api/',
+      'Disallow: /admin',
+      'Disallow: /messages',
+      'Disallow: /profile',
+      'Disallow: /directory',
+      'Disallow: /monetize',
+      'Disallow: /dashboard',
+      'Disallow: /login',
+      'Disallow: /signup',
+      '',
+      `Sitemap: ${CANONICAL_ORIGIN}/sitemap.xml`,
+      '',
+    ];
+    res.type('text/plain').send(lines.join('\n'));
   });
 
-  app.get('/sitemap.xml', (req, res) => {
-    const baseUrl = resolveBaseUrl(req);
+  app.get('/sitemap.xml', (_req, res) => {
     const lastMod = new Date().toISOString().split('T')[0];
+    const entries = getAllPublicSeoRoutes();
+    const urlsXml = entries
+      .map(
+        (entry) => `  <url>
+    <loc>${escapeHtmlText(entry.loc)}</loc>
+    <lastmod>${lastMod}</lastmod>
+    <changefreq>${entry.changefreq}</changefreq>
+    <priority>${entry.priority}</priority>
+  </url>`
+      )
+      .join('\n');
+
     const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url>
-    <loc>${baseUrl}/</loc>
-    <lastmod>${lastMod}</lastmod>
-    <changefreq>daily</changefreq>
-    <priority>1.0</priority>
-  </url>
+${urlsXml}
 </urlset>
 `;
     res.type('application/xml').send(xml);
   });
 
+  app.get('/googled014308013e62c59.html', (_req, res) => {
+    res
+      .type('text/html')
+      .send('google-site-verification: googled014308013e62c59.html');
+  });
+
+  const injectSeoIntoHtml = (rawHtml: string, pathname: string): { html: string; noindex: boolean } => {
+    const isPrivate = isPrivateNoIndexRoute(pathname);
+    const matched = isPrivate ? null : matchPublicSeoRoute(pathname);
+    const fallbackHome = matchPublicSeoRoute('/')!;
+    const route = matched || fallbackHome;
+
+    if (isPrivate) {
+      const noindexHtml = rawHtml
+        .replace(/<title>[\s\S]*?<\/title>/i, '<title>HSC Ultimate OS — Private Workspace</title>')
+        .replace(
+          /<meta\s+name="robots"\s+content="[^"]*"\s*\/?>/i,
+          '<meta name="robots" content="noindex, nofollow" />'
+        );
+      return { html: noindexHtml, noindex: true };
+    }
+
+    const safeTitle = escapeHtmlText(route.title);
+    const safeDesc = escapeHtmlText(route.description);
+    const safeKeywords = escapeHtmlText(route.keywords.join(', '));
+    const safeCanonical = escapeHtmlText(route.canonicalUrl);
+    const jsonLdText = JSON.stringify(buildJsonLdGraph(route)).replace(/<\/script/gi, '<\\/script');
+    const noscriptSummary = buildSsrNoscriptSummary(route);
+
+    let html = rawHtml
+      .replace(/<title>[\s\S]*?<\/title>/i, `<title>${safeTitle}</title>`)
+      .replace(
+        /<meta\s+name="description"[\s\S]*?\/>/i,
+        `<meta name="description" content="${safeDesc}" />`
+      )
+      .replace(
+        /<meta\s+name="keywords"[\s\S]*?\/>/i,
+        `<meta name="keywords" content="${safeKeywords}" />`
+      )
+      .replace(
+        /<meta\s+name="robots"[\s\S]*?\/>/i,
+        `<meta name="robots" content="${matched ? 'index, follow' : 'noindex, follow'}" />`
+      )
+      .replace(
+        /<meta\s+property="og:title"[\s\S]*?\/>/i,
+        `<meta property="og:title" content="${safeTitle}" />`
+      )
+      .replace(
+        /<meta\s+property="og:description"[\s\S]*?\/>/i,
+        `<meta property="og:description" content="${safeDesc}" />`
+      )
+      .replace(
+        /<meta\s+name="twitter:title"[\s\S]*?\/>/i,
+        `<meta name="twitter:title" content="${safeTitle}" />`
+      )
+      .replace(
+        /<meta\s+name="twitter:description"[\s\S]*?\/>/i,
+        `<meta name="twitter:description" content="${safeDesc}" />`
+      )
+      .replace(
+        /<script\s+type="application\/ld\+json">[\s\S]*?<\/script>/i,
+        `<script type="application/ld+json">${jsonLdText}</script>`
+      );
+
+    if (matched) {
+      if (/<link\s+rel="canonical"/i.test(html)) {
+        html = html.replace(
+          /<link\s+rel="canonical"[\s\S]*?\/>/i,
+          `<link rel="canonical" href="${safeCanonical}" />`
+        );
+      } else {
+        html = html.replace(
+          /<\/head>/i,
+          `  <link rel="canonical" href="${safeCanonical}" />\n    <meta property="og:url" content="${safeCanonical}" />\n  </head>`
+        );
+      }
+      html = html.replace('<div id="root"></div>', `<div id="root">${noscriptSummary}</div>`);
+    }
+
+    return { html, noindex: !matched };
+  };
+
   const distDir = resolveAppPath('dist');
   const distIndexFile = path.join(distDir, 'index.html');
+  const rootIndexFile = resolveAppPath('index.html');
   const hasDistBuild = fs.existsSync(distIndexFile);
 
   const isCloudRunProdService = Boolean(
@@ -2110,14 +2611,19 @@ Each question must have exactly 4 plausible options and correctIndex (0..3). Ret
     (process.env.NODE_ENV !== 'development' && isCloudRunProdService && hasDistBuild);
 
   const mountStaticDist = () => {
-    app.use(express.static(distDir));
+    app.use(express.static(distDir, { index: false }));
     app.get('*', (req, res) => {
       if (req.path.startsWith('/api/')) {
         res.status(404).json({ error: 'API route not found.' });
         return;
       }
       if (fs.existsSync(distIndexFile)) {
-        res.sendFile(distIndexFile);
+        const rawHtml = fs.readFileSync(distIndexFile, 'utf8');
+        const { html, noindex } = injectSeoIntoHtml(rawHtml, req.path);
+        if (noindex) {
+          res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+        }
+        res.status(200).type('text/html').send(html);
       } else {
         res.status(404).send('Build output not found.');
       }
@@ -2130,6 +2636,31 @@ Each question must have exactly 4 plausible options and correctIndex (0..3). Ret
       const vite = await createViteServer({
         server: { middlewareMode: true },
         appType: 'spa',
+      });
+      app.get('*', async (req, res, next) => {
+        const accept = String(req.headers.accept || '');
+        if (
+          req.path.startsWith('/api/') ||
+          req.path.startsWith('/@') ||
+          req.path.startsWith('/src/') ||
+          req.path.startsWith('/node_modules/') ||
+          path.extname(req.path) ||
+          !accept.includes('text/html')
+        ) {
+          next();
+          return;
+        }
+        try {
+          const template = fs.readFileSync(rootIndexFile, 'utf8');
+          const transformed = await vite.transformIndexHtml(req.originalUrl, template);
+          const { html, noindex } = injectSeoIntoHtml(transformed, req.path);
+          if (noindex) {
+            res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+          }
+          res.status(200).setHeader('Content-Type', 'text/html').end(html);
+        } catch (err) {
+          next(err);
+        }
       });
       app.use(vite.middlewares);
     } catch (err) {

@@ -1,3 +1,18 @@
 User-agent: *
 Allow: /
-Sitemap: /sitemap.xml
+Allow: /subjects/
+Allow: /chapters/
+Allow: /resources/
+Allow: /guides/
+Allow: /mcq/
+Disallow: /api/
+Disallow: /admin
+Disallow: /messages
+Disallow: /profile
+Disallow: /directory
+Disallow: /monetize
+Disallow: /dashboard
+Disallow: /login
+Disallow: /signup
+
+Sitemap: https://hsc-os.ai.studio/sitemap.xml
