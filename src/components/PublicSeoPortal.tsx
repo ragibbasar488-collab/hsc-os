@@ -151,11 +151,17 @@ function updateClientHeadTags(route: ResolvedSeoRoute, lang: AppLanguage) {
     el.href = href;
   };
 
+  document
+    .querySelectorAll('link[rel="alternate"][hreflang="en"], link[rel="alternate"][hreflang="bn"]')
+    .forEach((node) => node.remove());
+
   upsertLink('canonical', route.canonicalUrl);
   if (route.kind !== 'not_found') {
-    upsertLink('alternate', route.canonicalUrl, 'en');
-    upsertLink('alternate', route.canonicalUrl, 'bn');
     upsertLink('alternate', route.canonicalUrl, 'x-default');
+  } else {
+    document
+      .querySelectorAll('link[rel="alternate"][hreflang="x-default"]')
+      .forEach((node) => node.remove());
   }
 
   let jsonLd = document.querySelector<HTMLScriptElement>('script[type="application/ld+json"]');

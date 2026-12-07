@@ -625,3 +625,31 @@ export interface StudyRoomCheckin {
   message: string;
   created_at: string;
 }
+
+export type CurriculumStream =
+  | 'Science'
+  | 'Arts / Humanities'
+  | 'Commerce / Business Studies'
+  | 'Common';
+
+export type CurriculumModuleType = 'note' | 'mcq_practice';
+
+export interface CurriculumModule {
+  id: string;
+  title: string;
+  subject: string;
+  stream: CurriculumStream;
+  module_type: CurriculumModuleType;
+  summary: string;
+  content: string;
+  mcq_question?: string;
+  mcq_options?: string[];
+  mcq_correct_index?: number;
+  mcq_explanation?: string;
+  source_label: 'Admin Curated Note' | 'Admin Practice MCQ';
+  author_id: string;
+  author_name: string;
+  created_at: string;
+  updated_at: string;
+}
+

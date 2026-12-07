@@ -646,6 +646,146 @@ async function startServer(): Promise<void> {
     return verifyRawIdToken(match[1].trim());
   };
 
+  const isCallerAdmin = async (authCtx: { uid: string; email: string; token: string }): Promise<boolean> => {
+    if (authCtx.email.toLowerCase() === 'ragibbasar488@gmail.com') return true;
+    if (!fbConfig.projectId || !fbConfig.firestoreDatabaseId) return false;
+    try {
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        fbConfig.projectId
+      )}/databases/${encodeURIComponent(fbConfig.firestoreDatabaseId)}/documents/admins/${encodeURIComponent(
+        authCtx.uid
+      )}`;
+      const resp = await fetch(url, {
+        headers: { Authorization: `Bearer ${authCtx.token}` },
+      });
+      return resp.ok;
+    } catch {
+      return false;
+    }
+  };
+
+  interface CallerFirestoreContext {
+    exists: boolean;
+    isApproved: boolean;
+    isAdmin: boolean;
+    gender: 'male' | 'female' | '';
+    genderVerifiedStatus: 'unverified' | 'pending' | 'verified' | 'flagged';
+  }
+
+  const fetchCallerFirestoreContext = async (authCtx: {
+    uid: string;
+    email: string;
+    token: string;
+  }): Promise<CallerFirestoreContext> => {
+    const adminFlag = await isCallerAdmin(authCtx);
+    const fallback: CallerFirestoreContext = {
+      exists: false,
+      isApproved: adminFlag,
+      isAdmin: adminFlag,
+      gender: '',
+      genderVerifiedStatus: 'unverified',
+    };
+    if (!fbConfig.projectId || !fbConfig.firestoreDatabaseId) return fallback;
+    try {
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        fbConfig.projectId
+      )}/databases/${encodeURIComponent(fbConfig.firestoreDatabaseId)}/documents/profiles/${encodeURIComponent(
+        authCtx.uid
+      )}`;
+      const resp = await fetch(url, {
+        headers: { Authorization: `Bearer ${authCtx.token}` },
+      });
+      if (!resp.ok) return fallback;
+      const docJson = (await resp.json()) as {
+        fields?: Record<string, { stringValue?: string; booleanValue?: boolean }>;
+      };
+      const fields = docJson.fields || {};
+      const status = fields.status?.stringValue || '';
+      const rawGender = fields.gender?.stringValue || '';
+      const gender: 'male' | 'female' | '' =
+        rawGender === 'male' || rawGender === 'female' ? rawGender : '';
+      const rawVerified = fields.gender_verified_status?.stringValue || 'unverified';
+      const genderVerifiedStatus: CallerFirestoreContext['genderVerifiedStatus'] =
+        rawVerified === 'pending' || rawVerified === 'verified' || rawVerified === 'flagged'
+          ? rawVerified
+          : 'unverified';
+      const profileAdmin =
+        adminFlag ||
+        (status === 'approved' &&
+          (fields.role?.stringValue === 'admin' || fields.is_permanent_admin?.booleanValue === true));
+      return {
+        exists: true,
+        isApproved: status === 'approved' || profileAdmin,
+        isAdmin: profileAdmin,
+        gender,
+        genderVerifiedStatus,
+      };
+    } catch {
+      return fallback;
+    }
+  };
+
+  const isSafeUploadedMagicBytes = (ext: string, buf: Buffer): boolean => {
+    if (!buf || buf.length === 0) return false;
+    if (ext === 'pdf') {
+      return buf.subarray(0, 5).toString('ascii') === '%PDF-';
+    }
+    if (ext === 'png') {
+      return (
+        buf.length >= 8 &&
+        buf[0] === 0x89 &&
+        buf[1] === 0x50 &&
+        buf[2] === 0x4e &&
+        buf[3] === 0x47 &&
+        buf[4] === 0x0d &&
+        buf[5] === 0x0a &&
+        buf[6] === 0x1a &&
+        buf[7] === 0x0a
+      );
+    }
+    if (ext === 'jpg' || ext === 'jpeg') {
+      return buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    }
+    if (ext === 'webp') {
+      return (
+        buf.length >= 12 &&
+        buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        buf.subarray(8, 12).toString('ascii') === 'WEBP'
+      );
+    }
+    if (ext === 'docx' || ext === 'pptx' || ext === 'xlsx') {
+      return (
+        buf.length >= 4 &&
+        buf[0] === 0x50 &&
+        buf[1] === 0x4b &&
+        ((buf[2] === 0x03 && buf[3] === 0x04) || (buf[2] === 0x05 && buf[3] === 0x06))
+      );
+    }
+    if (ext === 'doc' || ext === 'ppt' || ext === 'xls') {
+      return (
+        buf.length >= 8 &&
+        buf[0] === 0xd0 &&
+        buf[1] === 0xcf &&
+        buf[2] === 0x11 &&
+        buf[3] === 0xe0 &&
+        buf[4] === 0xa1 &&
+        buf[5] === 0xb1 &&
+        buf[6] === 0x1a &&
+        buf[7] === 0xe1
+      );
+    }
+    if (ext === 'txt') {
+      const sample = buf.subarray(0, Math.min(buf.length, 4096));
+      if (sample.includes(0x00)) return false;
+      const headText = sample.toString('utf8');
+      if (/<(script|svg|html|iframe|object|embed)\b|<!doctype\s+html/i.test(headText)) {
+        return false;
+      }
+      return true;
+    }
+    return false;
+  };
+
   app.get('/api/push/vapid-key', (req, res) => {
     const rate = vapidKeyLimiter(`vapid:${clientIp(req)}`);
     if (!rate.allowed) {
@@ -811,6 +951,12 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const callerCtx = await fetchCallerFirestoreContext(authCtx);
+    if (!callerCtx.isApproved && !callerCtx.isAdmin) {
+      res.status(403).json({ error: 'Approved account required to trigger notifications.' });
+      return;
+    }
+
     const uidLimit = notifyLimiter(`notify_uid:${authCtx.uid}`);
     if (!uidLimit.allowed) {
       res.setHeader('Retry-After', String(uidLimit.retryAfterSec));
@@ -820,6 +966,10 @@ async function startServer(): Promise<void> {
 
     const rawKind = String(req.body?.kind || 'post').trim();
     const kind = VALID_NOTIFY_KINDS.has(rawKind) ? rawKind : 'post';
+    if (kind === 'notice' && !callerCtx.isAdmin) {
+      res.status(403).json({ error: 'Admin permission required to broadcast official notices.' });
+      return;
+    }
 
     const rawRecipient = String(req.body?.recipientUid || '').trim();
     const recipientUid = /^[a-zA-Z0-9_-]{1,128}$/.test(rawRecipient) ? rawRecipient : '';
@@ -898,24 +1048,6 @@ async function startServer(): Promise<void> {
       hostedBkashUrl: kvHostedBkash.startsWith('https://') ? kvHostedBkash : '',
       hostedNagadUrl: kvHostedNagad.startsWith('https://') ? kvHostedNagad : '',
     };
-  };
-
-  const isCallerAdmin = async (authCtx: { uid: string; email: string; token: string }): Promise<boolean> => {
-    if (authCtx.email.toLowerCase() === 'ragibbasar488@gmail.com') return true;
-    if (!fbConfig.projectId || !fbConfig.firestoreDatabaseId) return false;
-    try {
-      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-        fbConfig.projectId
-      )}/databases/${encodeURIComponent(fbConfig.firestoreDatabaseId)}/documents/admins/${encodeURIComponent(
-        authCtx.uid
-      )}`;
-      const resp = await fetch(url, {
-        headers: { Authorization: `Bearer ${authCtx.token}` },
-      });
-      return resp.ok;
-    } catch {
-      return false;
-    }
   };
 
   app.get('/api/support/status', async (req, res) => {
@@ -2758,11 +2890,65 @@ Return valid JSON matching the requested schema.`,
       return;
     }
 
+    if (!isSafeUploadedMagicBytes(ext, file.buffer)) {
+      res.status(400).json({
+        error: 'Uploaded file signature does not match its declared extension.',
+      });
+      return;
+    }
+
+    const rawVisibility = String(req.body?.visibility || '').trim();
+    const rawScope = String(req.body?.scope || '').trim();
+    const rawThreadId = String(req.body?.threadId || '').trim();
+    const purpose = cleanPushText(req.body?.purpose, 'chat', 40);
+
+    const isPrivateUpload = rawVisibility === 'private' || rawScope === 'private';
+    const scope: 'batch' | 'male_group' | 'female_group' | 'dm' | 'private' = isPrivateUpload
+      ? 'private'
+      : rawScope === 'dm' || rawScope === 'male_group' || rawScope === 'female_group'
+        ? rawScope
+        : 'batch';
+
+    const callerCtx = await fetchCallerFirestoreContext(authCtx);
+    if (!isPrivateUpload) {
+      if (!callerCtx.isApproved && !callerCtx.isAdmin) {
+        res.status(403).json({ error: 'Approved membership required before uploading chat files.' });
+        return;
+      }
+      if (
+        scope === 'male_group' &&
+        !callerCtx.isAdmin &&
+        (callerCtx.gender !== 'male' || callerCtx.genderVerifiedStatus === 'flagged')
+      ) {
+        res.status(403).json({ error: 'Male group access is restricted to verified male members.' });
+        return;
+      }
+      if (
+        scope === 'female_group' &&
+        !callerCtx.isAdmin &&
+        (callerCtx.gender !== 'female' || callerCtx.genderVerifiedStatus === 'flagged')
+      ) {
+        res.status(403).json({ error: 'Female group access is restricted to verified female members.' });
+        return;
+      }
+    }
+
+    let threadId = '';
+    if (scope === 'dm') {
+      if (
+        !/^[a-zA-Z0-9_-]{1,128}__[a-zA-Z0-9_-]{1,128}$/.test(rawThreadId) ||
+        !rawThreadId.split('__').includes(authCtx.uid)
+      ) {
+        res.status(403).json({ error: 'Forbidden: invalid or unauthorized DM conversation thread.' });
+        return;
+      }
+      threadId = rawThreadId;
+    }
+
     const fileId = `f_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
     const dataPath = path.join(studentFilesDir, `${fileId}.bin`);
     const metaPath = path.join(studentFilesDir, `${fileId}.json`);
-    const visibility = req.body?.visibility === 'private' ? 'private' : 'public';
-    const purpose = cleanPushText(req.body?.purpose, 'chat', 40);
+    const visibility = isPrivateUpload ? 'private' : 'scoped';
 
     try {
       fs.writeFileSync(dataPath, file.buffer);
@@ -2772,6 +2958,8 @@ Return valid JSON matching the requested schema.`,
           fileId,
           ownerUid: authCtx.uid,
           visibility,
+          scope,
+          threadId,
           purpose,
           name: cleanedDisplayName,
           safeUrlName,
@@ -2803,6 +2991,12 @@ Return valid JSON matching the requested schema.`,
       return;
     }
 
+    const authCtx = await verifyBearerAuth(req);
+    if (!authCtx) {
+      res.status(401).json({ error: 'Authentication required to access student files.' });
+      return;
+    }
+
     const dataPath = path.join(studentFilesDir, `${fileId}.bin`);
     const metaPath = path.join(studentFilesDir, `${fileId}.json`);
     if (!fs.existsSync(dataPath) || !fs.existsSync(metaPath)) {
@@ -2813,24 +3007,48 @@ Return valid JSON matching the requested schema.`,
     try {
       const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as {
         ownerUid?: string;
-        visibility?: 'public' | 'private';
+        visibility?: 'public' | 'private' | 'scoped';
+        scope?: 'batch' | 'male_group' | 'female_group' | 'dm' | 'private';
+        threadId?: string;
         mimeType?: string;
         name?: string;
         safeUrlName?: string;
       };
 
-      const isPrivateFile = meta.visibility === 'private';
-      if (isPrivateFile) {
-        const authCtx = await verifyBearerAuth(req);
-        if (!authCtx) {
-          res.status(401).json({ error: 'Authentication required to access private verification file.' });
-          return;
-        }
-        const allowed = authCtx.uid === meta.ownerUid || (await isCallerAdmin(authCtx));
-        if (!allowed) {
-          res.status(403).json({ error: 'Forbidden: Only the owner or an Admin can view this file.' });
-          return;
-        }
+      const callerCtx = await fetchCallerFirestoreContext(authCtx);
+      const effectiveScope =
+        meta.visibility === 'private' || meta.scope === 'private'
+          ? 'private'
+          : meta.scope || 'batch';
+
+      let allowed = false;
+      if (effectiveScope === 'private') {
+        allowed = authCtx.uid === meta.ownerUid || callerCtx.isAdmin;
+      } else if (effectiveScope === 'dm') {
+        const participants = (meta.threadId || '').split('__');
+        allowed =
+          callerCtx.isAdmin ||
+          authCtx.uid === meta.ownerUid ||
+          (callerCtx.isApproved && participants.includes(authCtx.uid));
+      } else if (effectiveScope === 'male_group') {
+        allowed =
+          callerCtx.isAdmin ||
+          (callerCtx.isApproved &&
+            callerCtx.gender === 'male' &&
+            callerCtx.genderVerifiedStatus !== 'flagged');
+      } else if (effectiveScope === 'female_group') {
+        allowed =
+          callerCtx.isAdmin ||
+          (callerCtx.isApproved &&
+            callerCtx.gender === 'female' &&
+            callerCtx.genderVerifiedStatus !== 'flagged');
+      } else {
+        allowed = callerCtx.isAdmin || callerCtx.isApproved;
+      }
+
+      if (!allowed) {
+        res.status(403).json({ error: 'Forbidden: You do not have permission to access this file.' });
+        return;
       }
 
       const ext = (safeName.split('.').pop() || '').toLowerCase();
@@ -2840,10 +3058,7 @@ Return valid JSON matching the requested schema.`,
 
       res.setHeader('Content-Type', mimeType);
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader(
-        'Cache-Control',
-        isPrivateFile ? 'private, no-store' : 'public, max-age=31536000, immutable'
-      );
+      res.setHeader('Cache-Control', 'private, no-store');
       res.setHeader('Content-Disposition', `${disposition}; filename="${downloadName}"`);
       res.sendFile(dataPath);
     } catch {
@@ -3547,7 +3762,7 @@ Return valid JSON matching the requested schema.`,
       }
       html = html.replace(
         /<\/head>/i,
-        `  <link rel="alternate" hreflang="en" href="${safeCanonical}" />\n  <link rel="alternate" hreflang="bn" href="${safeCanonical}" />\n  <link rel="alternate" hreflang="x-default" href="${safeCanonical}" />\n  </head>`
+        `  <link rel="alternate" hreflang="x-default" href="${safeCanonical}" />\n  </head>`
       );
       if (/<meta\s+property="og:url"/i.test(html)) {
         html = html.replace(

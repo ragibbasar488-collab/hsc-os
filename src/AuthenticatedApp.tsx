@@ -30,6 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AdminVerifiedBadge, isPermanentAdminAccount } from './components/AdminVerifiedBadge';
 import { Avatar } from './components/Avatar';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import type { FacebookNotificationEntry } from './components/FacebookNotificationPanel';
@@ -43,6 +44,7 @@ import { PublicSeoPortal } from './components/PublicSeoPortal';
 import { ReadingProgressBar } from './components/ReadingProgressBar';
 import { SponsorAdBanner } from './components/SponsorAdBanner';
 import type { BioModelKey, LabModule } from './components/ThreeLabView';
+import { recordHydrationTiming, recordMountTiming } from './lib/perfDiagnostics';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import type { AppLanguage } from './data/hscBanglaTranslations';
 import { useActivityAdPacer } from './lib/adPacer';
@@ -338,6 +340,12 @@ export default function AuthenticatedApp({
 
   const initialRoute = useMemo(() => readInitialRoute(), []);
   const [activeTab, setActiveTab] = useState<NavTab>(initialRoute.tab);
+  const tabSwitchStartRef = useRef<number>(
+    typeof performance !== 'undefined' ? performance.now() : Date.now()
+  );
+  const bootStartRef = useRef<number>(
+    typeof performance !== 'undefined' ? performance.now() : Date.now()
+  );
   const [profileUserId, setProfileUserId] = useState<string | null>(null);
   const [dmPeerId, setDmPeerId] = useState<string | null>(initialRoute.peerId);
   const [spotlightOpen, setSpotlightOpen] = useState(false);
@@ -367,6 +375,27 @@ export default function AuthenticatedApp({
       setAuthScreenMode(initialAuthScreenMode);
     }
   }, [initialAuthScreenMode]);
+
+  useEffect(() => {
+    if (!booting) {
+      const elapsed =
+        (typeof performance !== 'undefined' ? performance.now() : Date.now()) - bootStartRef.current;
+      recordHydrationTiming(elapsed);
+    }
+  }, [booting]);
+
+  useEffect(() => {
+    const started = tabSwitchStartRef.current;
+    const rafId = window.requestAnimationFrame(() => {
+      const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - started;
+      recordMountTiming(activeTab, elapsed);
+    });
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      tabSwitchStartRef.current =
+        typeof performance !== 'undefined' ? performance.now() : Date.now();
+    };
+  }, [activeTab]);
 
   useEffect(() => {
     if (!currentUser || backgroundProbeOnly || typeof window === 'undefined') return;
@@ -2098,7 +2127,16 @@ export default function AuthenticatedApp({
             >
               <Avatar name={currentUser.full_name} src={currentUser.avatar_url} size="sm" online />
               <div className="min-w-0 flex-1">
-                <p className="text-xs font-semibold truncate">{currentUser.full_name}</p>
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <p className="text-xs font-semibold truncate">{currentUser.full_name}</p>
+                  {currentUser.role === 'admin' && (
+                    <AdminVerifiedBadge
+                      variant="compact"
+                      isPermanent={isPermanentAdminAccount(currentUser)}
+                      appLang={appLang}
+                    />
+                  )}
+                </div>
                 <p className="text-[11px] text-zinc-500 truncate">
                   {currentUser.section} · {currentUser.role}
                 </p>

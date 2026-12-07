@@ -856,6 +856,30 @@
         "created_at": { "type": "string" }
       },
       "required": ["sender_id", "role", "candidate", "created_at"]
+    },
+    "CurriculumModule": {
+      "title": "Admin Curriculum Module",
+      "description": "Admin-curated HSC study notes and practice MCQs organized by HSC stream",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "subject": { "type": "string" },
+        "stream": { "type": "string", "enum": ["Science", "Arts / Humanities", "Commerce / Business Studies", "Common"] },
+        "module_type": { "type": "string", "enum": ["note", "mcq_practice"] },
+        "summary": { "type": "string" },
+        "content": { "type": "string" },
+        "mcq_question": { "type": "string" },
+        "mcq_options": { "type": "array", "items": { "type": "string" } },
+        "mcq_correct_index": { "type": "number" },
+        "mcq_explanation": { "type": "string" },
+        "source_label": { "type": "string", "enum": ["Admin Curated Note", "Admin Practice MCQ"] },
+        "author_id": { "type": "string" },
+        "author_name": { "type": "string" },
+        "created_at": { "type": "string" },
+        "updated_at": { "type": "string" }
+      },
+      "required": ["id", "title", "subject", "stream", "module_type", "summary", "content", "source_label", "author_id", "author_name", "created_at", "updated_at"]
     }
   },
   "firestore": {
@@ -897,6 +921,7 @@
     "/mock_test_scores/{scoreId}": { "schema": "MockTestScore", "description": "Subject-wise HSC Pro Mock Test personal bests and live leaderboard ranks" },
     "/study_rooms/{roomId}": { "schema": "StudyRoom", "description": "Real-time synchronized Virtual Study Rooms with shared Pomodoro timer and soundscape state" },
     "/study_rooms/{roomId}/participants/{uid}": { "schema": "StudyRoomParticipant", "description": "Active co-working participants, live study goals, and Pomodoro counts in a study room" },
-    "/study_rooms/{roomId}/checkins/{checkinId}": { "schema": "StudyRoomCheckin", "description": "Accountability milestones and session events posted inside a study room" }
+    "/study_rooms/{roomId}/checkins/{checkinId}": { "schema": "StudyRoomCheckin", "description": "Accountability milestones and session events posted inside a study room" },
+    "/curriculum_modules/{moduleId}": { "schema": "CurriculumModule", "description": "Admin-curated HSC study notes and practice MCQs by track" }
   }
 }

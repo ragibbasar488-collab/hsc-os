@@ -1,4 +1,5 @@
 import {
+  BookOpen,
   Check,
   CheckCircle2,
   Circle,
@@ -7,14 +8,19 @@ import {
   Headphones,
   Plus,
   RotateCcw,
+  Target,
   Trash2,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { normalizeAcademicGroup } from '../lib/api';
 import { tLabel, type AppLanguage } from '../lib/i18n';
 import { cacheAcademicHubOffline } from '../lib/pushClient';
-import { subscribeToMockTestScores, subscribeToStudyStreaks } from '../lib/store';
-import type { MockTestScore, StudyStreak, User } from '../types';
+import {
+  subscribeToCurriculumModules,
+  subscribeToMockTestScores,
+  subscribeToStudyStreaks,
+} from '../lib/store';
+import type { CurriculumModule, MockTestScore, StudyStreak, User } from '../types';
 import { BoardCountdownStreakWidget } from './BoardCountdownStreakWidget';
 import { HscProMockTest } from './HscProMockTest';
 import { MilestoneBadgesPanel } from './MilestoneBadgesPanel';
@@ -79,6 +85,9 @@ export function AcademicHubView({
   const soundCtxRef = useRef<AudioContext | null>(null);
   const [streaks, setStreaks] = useState<StudyStreak[]>([]);
   const [mockScores, setMockScores] = useState<MockTestScore[]>([]);
+  const [curriculumModules, setCurriculumModules] = useState<CurriculumModule[]>([]);
+  const [curriculumTrackFilter, setCurriculumTrackFilter] = useState<string>(track);
+  const [mcqAnswers, setMcqAnswers] = useState<Record<string, number>>({});
 
   useEffect(() => {
     if (soundMode === 'off') {
@@ -149,15 +158,38 @@ export function AcademicHubView({
   useEffect(() => {
     const unsubStreaks = subscribeToStudyStreaks(setStreaks, () => {});
     const unsubMocks = subscribeToMockTestScores(setMockScores, () => {});
+    const unsubCur = subscribeToCurriculumModules(setCurriculumModules, () => {});
     return () => {
       unsubStreaks();
       unsubMocks();
+      unsubCur();
     };
   }, []);
 
   useEffect(() => {
     setNewSubject(STREAM_SUBJECTS[track][0]);
+    setCurriculumTrackFilter(track);
   }, [track]);
+
+  const myWeakTopics = useMemo(() => {
+    const mine = mockScores
+      .filter((s) => s.user_id === currentUser.id)
+      .sort((a, b) => a.accuracy_pct - b.accuracy_pct);
+    const weakest = mine[0] || null;
+    const strongest = mine.length > 0 ? mine[mine.length - 1] : null;
+    const avgAccuracy =
+      mine.length > 0
+        ? Math.round(mine.reduce((acc, row) => acc + row.accuracy_pct, 0) / mine.length)
+        : null;
+    return { mine, weakest, strongest, avgAccuracy };
+  }, [mockScores, currentUser.id]);
+
+  const visibleCurriculum = useMemo(() => {
+    if (curriculumTrackFilter === 'All') return curriculumModules;
+    return curriculumModules.filter(
+      (m) => m.stream === curriculumTrackFilter || m.stream === 'Common'
+    );
+  }, [curriculumModules, curriculumTrackFilter]);
 
   useEffect(() => {
     setWorkspaceLoaded(false);
@@ -558,8 +590,196 @@ export function AcademicHubView({
         )}
       </section>
 
+      <section className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-widest text-violet-500 flex items-center gap-1.5">
+              <Target className="h-3.5 w-3.5" />
+              <span>{tLabel(appLang, 'Weak-Topic Analytics', 'দুর্বল বিষয় বিশ্লেষণ')}</span>
+            </p>
+            <h2 className="mt-1 font-display text-lg font-bold">
+              {tLabel(appLang, 'Subject Readiness & Focus Diagnostics', 'বিষয়ভিত্তিক প্রস্তুতি ও ফোকাস')}
+            </h2>
+          </div>
+          {myWeakTopics.avgAccuracy !== null && (
+            <span className="rounded-xl border border-violet-300/60 dark:border-violet-800 bg-violet-50 dark:bg-violet-950/30 px-3 py-1.5 text-xs font-semibold text-violet-700 dark:text-violet-300 tabular-nums">
+              {tLabel(appLang, `Avg Mock Accuracy: ${myWeakTopics.avgAccuracy}%`, `গড় মক নির্ভুলতা: ${myWeakTopics.avgAccuracy}%`)}
+            </span>
+          )}
+        </div>
+
+        {myWeakTopics.mine.length === 0 ? (
+          <p className="text-xs text-zinc-500 dark:text-zinc-400 rounded-xl bg-zinc-50 dark:bg-zinc-900/50 p-4">
+            {tLabel(
+              appLang,
+              'Complete a Mock Test above to automatically identify your lowest-scoring subject and focus priorities.',
+              'আপনার দুর্বল বিষয় ও ফোকাস অগ্রাধিকার শনাক্ত করতে উপরের মক টেস্টে অংশ নিন।'
+            )}
+          </p>
+        ) : (
+          <div className="space-y-3">
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              {myWeakTopics.weakest && (
+                <div className="rounded-xl border border-amber-300/70 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/20 p-3">
+                  <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                    {tLabel(appLang, 'Priority Focus Area', 'অগ্রাধিকার ফোকাস')}
+                  </p>
+                  <p className="font-display text-sm font-bold text-zinc-950 dark:text-zinc-50 mt-0.5">
+                    {myWeakTopics.weakest.subject_name} ({myWeakTopics.weakest.accuracy_pct}%)
+                  </p>
+                </div>
+              )}
+              {myWeakTopics.strongest && (
+                <div className="rounded-xl border border-emerald-300/70 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/20 p-3">
+                  <p className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
+                    {tLabel(appLang, 'Strongest Subject', 'সবচেয়ে শক্তিশালী বিষয়')}
+                  </p>
+                  <p className="font-display text-sm font-bold text-zinc-950 dark:text-zinc-50 mt-0.5">
+                    {myWeakTopics.strongest.subject_name} ({myWeakTopics.strongest.accuracy_pct}%)
+                  </p>
+                </div>
+              )}
+            </div>
+            <div className="space-y-2">
+              {myWeakTopics.mine.slice(0, 6).map((item) => (
+                <div key={item.id} className="space-y-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-zinc-800 dark:text-zinc-200">
+                      {item.subject_name}
+                    </span>
+                    <span className="font-mono tabular-nums text-zinc-500">
+                      {item.accuracy_pct}% · {item.attempts} {item.attempts === 1 ? 'attempt' : 'attempts'}
+                    </span>
+                  </div>
+                  <div className="h-2 rounded-full bg-zinc-100 dark:bg-zinc-800 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full ${
+                        item.accuracy_pct < 60
+                          ? 'bg-amber-500'
+                          : item.accuracy_pct >= 80
+                            ? 'bg-emerald-500'
+                            : 'bg-violet-500'
+                      }`}
+                      style={{ width: `${Math.min(100, Math.max(4, item.accuracy_pct))}%` }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
+
+      <section className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-widest text-violet-500 flex items-center gap-1.5">
+              <BookOpen className="h-3.5 w-3.5" />
+              <span>{tLabel(appLang, 'Admin Curated Study Library', 'অ্যাডমিন কিউরেটেড স্টাডি লাইব্রেরি')}</span>
+            </p>
+            <h2 className="mt-1 font-display text-lg font-bold">
+              {tLabel(appLang, 'Track Study Notes & Practice MCQs', 'বিভাগভিত্তিক নোটস ও অনুশীলন MCQ')}
+            </h2>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {['All', 'Science', 'Arts / Humanities', 'Commerce / Business Studies'].map((item) => (
+              <button
+                key={item}
+                type="button"
+                onClick={() => setCurriculumTrackFilter(item)}
+                className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                  curriculumTrackFilter === item
+                    ? 'bg-violet-600 text-white'
+                    : 'border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-900'
+                }`}
+              >
+                {item}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {visibleCurriculum.length === 0 ? (
+          <p className="text-xs text-zinc-500 dark:text-zinc-400 rounded-xl bg-zinc-50 dark:bg-zinc-900/50 p-4">
+            {tLabel(
+              appLang,
+              'No Admin curated notes or practice MCQs published for this track yet.',
+              'এই বিভাগের জন্য এখনো কোনো অ্যাডমিন কিউরেটেড নোটস বা MCQ প্রকাশ করা হয়নি।'
+            )}
+          </p>
+        ) : (
+          <div className="grid gap-3 md:grid-cols-2">
+            {visibleCurriculum.map((mod) => {
+              const selectedOpt = mcqAnswers[mod.id];
+              const isAnswered = typeof selectedOpt === 'number';
+              return (
+                <article
+                  key={mod.id}
+                  className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/40 p-4 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="rounded-md bg-violet-500/15 px-2 py-0.5 text-[10px] font-semibold text-violet-700 dark:text-violet-300">
+                      {mod.source_label}
+                    </span>
+                    <span className="text-[11px] text-zinc-500">
+                      {mod.stream} · {mod.subject}
+                    </span>
+                  </div>
+                  <h3 className="font-display text-sm font-bold text-zinc-950 dark:text-zinc-50">
+                    {mod.title}
+                  </h3>
+                  <p className="text-xs text-zinc-700 dark:text-zinc-300 whitespace-pre-wrap leading-relaxed">
+                    {mod.content}
+                  </p>
+
+                  {mod.module_type === 'mcq_practice' && mod.mcq_question && mod.mcq_options && (
+                    <div className="mt-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-3 space-y-2">
+                      <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                        {mod.mcq_question}
+                      </p>
+                      <div className="space-y-1.5">
+                        {mod.mcq_options.map((opt, idx) => {
+                          const isCorrect = idx === mod.mcq_correct_index;
+                          const isChosen = selectedOpt === idx;
+                          return (
+                            <button
+                              key={`${mod.id}_opt_${idx}`}
+                              type="button"
+                              onClick={() =>
+                                setMcqAnswers((prev) => ({ ...prev, [mod.id]: idx }))
+                              }
+                              className={`w-full text-left rounded-lg border px-3 py-1.5 text-xs transition-colors cursor-pointer ${
+                                !isAnswered
+                                  ? 'border-zinc-200 dark:border-zinc-800 hover:border-violet-400'
+                                  : isCorrect
+                                    ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 font-semibold'
+                                    : isChosen
+                                      ? 'border-rose-400 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
+                                      : 'border-zinc-200 dark:border-zinc-800 opacity-70'
+                              }`}
+                            >
+                              {String.fromCharCode(65 + idx)}. {opt}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {isAnswered && mod.mcq_explanation && (
+                        <p className="text-[11px] text-zinc-600 dark:text-zinc-400 pt-1">
+                          {mod.mcq_explanation}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
       <p className="rounded-xl bg-amber-500/10 p-3 text-xs leading-5 text-amber-800 dark:text-amber-200">
-        Important note: subject dropdown options are general stream examples and not an official NCTB syllabus database. Always verify exact chapter titles and combinations with your education board or college. Chapter tracker and study task data are stored locally on this browser/device only and do not cloud-sync across devices.
+        Important note: subject dropdown options and Admin Curated Study Notes/Practice MCQs are educational practice aids and not official NCTB board exam papers. Always verify exact chapter titles and combinations with your education board or college. Chapter tracker and study task data are stored locally on this browser/device only and do not cloud-sync across devices.
       </p>
     </div>
   );

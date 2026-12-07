@@ -29,6 +29,7 @@ import {
   unblockUser,
 } from '../lib/store';
 import type { CallType, Friendship, User, UserBlock } from '../types';
+import { AdminVerifiedBadge, isPermanentAdminAccount } from './AdminVerifiedBadge';
 import { Avatar } from './Avatar';
 
 interface DirectoryViewProps {
@@ -186,14 +187,21 @@ export function DirectoryView({
                 >
                   <Avatar name={s.full_name} src={s.avatar_url} size="md" online={isOnline} />
                   <div className="min-w-0">
-                    <p className="font-display text-sm font-semibold text-zinc-950 dark:text-zinc-50 group-hover:underline truncate">
-                      {s.full_name}
-                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="font-display text-sm font-semibold text-zinc-950 dark:text-zinc-50 group-hover:underline truncate">
+                        {s.full_name}
+                      </p>
+                      {targetIsAdmin && (
+                        <AdminVerifiedBadge
+                          variant="compact"
+                          isPermanent={isPermanentAdminAccount(s)}
+                        />
+                      )}
+                    </div>
                     <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
                       {s.nickname ? `@${s.nickname} · ` : ''}
                       {displayGroup}
                       {isValidGender(s.gender) ? ` · ${formatGenderLabel(s.gender)}` : ''}
-                      {targetIsAdmin ? ' · Admin' : ''}
                     </p>
                   </div>
                 </button>

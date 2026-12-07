@@ -296,7 +296,7 @@ service cloud.firestore {
         data.author_nickname is string && data.author_nickname.size() <= 60 &&
         data.author_section is string && data.author_section.size() <= 60 &&
         data.author_avatar is string && data.author_avatar.size() <= 1024 &&
-        data.author_role in ['student', 'admin'] &&
+        (data.author_role == 'student' || (data.author_role == 'admin' && isAdmin())) &&
         data.created_at is string && data.created_at.size() <= 64;
     }
 
@@ -331,7 +331,7 @@ service cloud.firestore {
         data.author_nickname is string && data.author_nickname.size() <= 60 &&
         data.author_section is string && data.author_section.size() <= 60 &&
         data.author_avatar is string && data.author_avatar.size() <= 1024 &&
-        data.author_role in ['student', 'admin'] &&
+        (data.author_role == 'student' || (data.author_role == 'admin' && isAdmin())) &&
         data.created_at is string && data.created_at.size() <= 64;
     }
 
@@ -362,7 +362,7 @@ service cloud.firestore {
         data.sender_nickname is string && data.sender_nickname.size() <= 60 &&
         data.sender_section is string && data.sender_section.size() <= 60 &&
         data.sender_avatar is string && data.sender_avatar.size() <= 1024 &&
-        data.sender_role in ['student', 'admin'] &&
+        (data.sender_role == 'student' || (data.sender_role == 'admin' && isAdmin())) &&
         data.created_at is string && data.created_at.size() <= 64;
     }
 
@@ -393,7 +393,7 @@ service cloud.firestore {
         data.sender_nickname is string && data.sender_nickname.size() <= 60 &&
         data.sender_section is string && data.sender_section.size() <= 60 &&
         data.sender_avatar is string && data.sender_avatar.size() <= 1024 &&
-        data.sender_role in ['student', 'admin'] &&
+        (data.sender_role == 'student' || (data.sender_role == 'admin' && isAdmin())) &&
         data.created_at is string && data.created_at.size() <= 64;
     }
 
@@ -582,7 +582,7 @@ service cloud.firestore {
         data.sender_nickname is string && data.sender_nickname.size() <= 60 &&
         data.sender_section is string && data.sender_section.size() <= 60 &&
         data.sender_avatar is string && data.sender_avatar.size() <= 1024 &&
-        data.sender_role in ['student', 'admin'] &&
+        (data.sender_role == 'student' || (data.sender_role == 'admin' && isAdmin())) &&
         data.created_at is string && data.created_at.size() <= 64;
     }
 
@@ -862,6 +862,34 @@ service cloud.firestore {
         data.target_exam_name is string && data.target_exam_name.size() <= 120 &&
         data.target_exam_date is string && data.target_exam_date.size() <= 32 &&
         data.updated_at is string && data.updated_at.size() >= 10 && data.updated_at.size() <= 64;
+    }
+
+    function isValidCurriculumModule(moduleId, data) {
+      return data.keys().hasAll([
+          'id', 'title', 'subject', 'stream', 'module_type', 'summary', 'content',
+          'source_label', 'author_id', 'author_name', 'created_at', 'updated_at'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title', 'subject', 'stream', 'module_type', 'summary', 'content',
+          'mcq_question', 'mcq_options', 'mcq_correct_index', 'mcq_explanation',
+          'source_label', 'author_id', 'author_name', 'created_at', 'updated_at'
+        ]) &&
+        data.id == moduleId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 180 &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 80 &&
+        data.stream in ['Science', 'Arts / Humanities', 'Commerce / Business Studies', 'Common'] &&
+        data.module_type in ['note', 'mcq_practice'] &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 320 &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 6000 &&
+        data.source_label in ['Admin Curated Note', 'Admin Practice MCQ'] &&
+        data.author_id is string && data.author_id.size() >= 1 && data.author_id.size() <= 128 &&
+        data.author_name is string && data.author_name.size() >= 1 && data.author_name.size() <= 120 &&
+        data.created_at is string && data.created_at.size() >= 10 && data.created_at.size() <= 64 &&
+        data.updated_at is string && data.updated_at.size() >= 10 && data.updated_at.size() <= 64 &&
+        (!('mcq_question' in data.keys()) || (data.mcq_question is string && data.mcq_question.size() <= 400)) &&
+        (!('mcq_options' in data.keys()) || (data.mcq_options is list && data.mcq_options.size() >= 2 && data.mcq_options.size() <= 4)) &&
+        (!('mcq_correct_index' in data.keys()) || (data.mcq_correct_index is int && data.mcq_correct_index >= 0 && data.mcq_correct_index <= 3)) &&
+        (!('mcq_explanation' in data.keys()) || (data.mcq_explanation is string && data.mcq_explanation.size() <= 600));
     }
 
     function isValidSponsorAd(adId, data) {
@@ -1542,8 +1570,8 @@ service cloud.firestore {
     }
 
     match /push_devices/{deviceId} {
-      allow get: if isApprovedMember() && isValidId(deviceId);
-      allow list: if isApprovedMember();
+      allow get: if isValidId(deviceId) && (isAdmin() || (isApprovedMember() && existing().uid == request.auth.uid));
+      allow list: if isAdmin() || (isApprovedMember() && existing().uid == request.auth.uid);
       allow create: if isApprovedMember() && isValidId(deviceId) && isValidPushDevice(incoming());
       allow update: if isApprovedMember() && isValidId(deviceId) &&
         existing().uid == request.auth.uid &&
@@ -1739,6 +1767,13 @@ service cloud.firestore {
         allow delete: if isValidId(roomId) && isValidId(checkinId) &&
           ((isApprovedMember() && existing().user_id == request.auth.uid) || isAdmin());
       }
+    }
+
+    match /curriculum_modules/{moduleId} {
+      allow get: if isApprovedMember() && isValidId(moduleId);
+      allow list: if isApprovedMember();
+      allow create, update: if isAdmin() && isValidId(moduleId) && isValidCurriculumModule(moduleId, incoming());
+      allow delete: if isAdmin() && isValidId(moduleId);
     }
   }
 }

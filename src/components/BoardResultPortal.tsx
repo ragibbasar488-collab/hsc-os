@@ -12,6 +12,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { timedFetch } from '../lib/perfDiagnostics';
 
 export interface BoardSubjectRow {
   code: string;
@@ -114,7 +115,7 @@ export function BoardResultPortal({ isBn = false, defaultExam = 'hsc' }: BoardRe
       const qs = existingSessionId
         ? `?refreshSession=${encodeURIComponent(existingSessionId)}`
         : '';
-      const res = await fetch(`/api/board-result/session${qs}`, {
+      const res = await timedFetch(`/api/board-result/session${qs}`, {
         method: 'GET',
         headers: { Accept: 'application/json' },
       });
@@ -200,7 +201,7 @@ export function BoardResultPortal({ isBn = false, defaultExam = 'hsc' }: BoardRe
 
     setSubmitting(true);
     try {
-      const res = await fetch('/api/board-result/lookup', {
+      const res = await timedFetch('/api/board-result/lookup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({

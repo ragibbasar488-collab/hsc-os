@@ -25,6 +25,7 @@ import {
   toggleResourceBookmark,
 } from '../lib/store';
 import type { FlashcardDeck, SharedStudyDocument, User } from '../types';
+import { FilePreviewModal } from './FilePreviewModal';
 import { FlashcardsTool } from './FlashcardsTool';
 import { PdfPackDownloader } from './PdfPackDownloader';
 import { PracticalPdfLibrary } from './PracticalPdfLibrary';
@@ -106,6 +107,7 @@ export function ResourceLibraryView({
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [pdfGeneratorTrigger, setPdfGeneratorTrigger] = useState(0);
+  const [previewDoc, setPreviewDoc] = useState<SharedStudyDocument | null>(null);
 
   useEffect(() => {
     setLoadingDocs(true);
@@ -556,15 +558,26 @@ export function ResourceLibraryView({
 
                     <div className="flex items-center gap-2 pt-1">
                       {canPreview && (
-                        <a
-                          href={docItem.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:border-violet-400"
-                        >
-                          <ExternalLink className="h-3.5 w-3.5" />
-                          <span>Open</span>
-                        </a>
+                        docItem.url.startsWith('/api/files/') ? (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewDoc(docItem)}
+                            className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:border-violet-400 cursor-pointer"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            <span>Open</span>
+                          </button>
+                        ) : (
+                          <a
+                            href={docItem.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:border-violet-400"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            <span>Open</span>
+                          </a>
+                        )
                       )}
                       <button
                         type="button"
@@ -582,6 +595,15 @@ export function ResourceLibraryView({
             </div>
           )}
         </section>
+      )}
+      {previewDoc && (
+        <FilePreviewModal
+          url={previewDoc.url}
+          name={previewDoc.name}
+          mimeType={previewDoc.mimeType}
+          size={previewDoc.size}
+          onClose={() => setPreviewDoc(null)}
+        />
       )}
     </div>
   );

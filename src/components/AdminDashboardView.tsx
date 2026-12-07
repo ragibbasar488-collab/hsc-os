@@ -55,6 +55,9 @@ import type {
   UserRole,
   UserStatus,
 } from '../types';
+import { AdminCurriculumCmsPanel } from './AdminCurriculumCmsPanel';
+import { AdminDiagnosticsPanel } from './AdminDiagnosticsPanel';
+import { AdminVerifiedBadge, isPermanentAdminAccount } from './AdminVerifiedBadge';
 import { Avatar } from './Avatar';
 
 interface AdminDashboardViewProps {
@@ -63,7 +66,9 @@ interface AdminDashboardViewProps {
 }
 
 export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboardViewProps) {
-  const [subTab, setSubTab] = useState<'members' | 'moderation' | 'access' | 'audit' | 'seo'>('members');
+  const [subTab, setSubTab] = useState<
+    'members' | 'moderation' | 'curriculum' | 'access' | 'audit' | 'seo' | 'diagnostics'
+  >('members');
   const [modCategory, setModCategory] = useState<'posts' | 'comments' | 'messages'>('posts');
   const [modSearch, setModSearch] = useState('');
   const [userSearch, setUserSearch] = useState('');
@@ -500,9 +505,15 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
     <div className="p-4 sm:p-6 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="font-display text-xl font-bold tracking-tight">Platform Admin Console</h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="font-display text-xl font-bold tracking-tight">Platform Admin Console</h2>
+            <AdminVerifiedBadge
+              variant="pill"
+              isPermanent={isPermanentAdminAccount(currentUser)}
+            />
+          </div>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-            Users &amp; roles, content moderation panel, invitation codes, and audit logs.
+            Users &amp; roles, content moderation panel, HSC Curriculum CMS, SEO audit, and Furious performance diagnostics.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -572,9 +583,11 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
         {[
           { id: 'members', label: `Users & Roles (${users.length})` },
           { id: 'moderation', label: `Moderation Panel (${reports.filter((r) => r.status === 'open').length})` },
+          { id: 'curriculum', label: 'Content CMS' },
           { id: 'access', label: 'Invite Codes' },
           { id: 'audit', label: 'Audit Logs' },
           { id: 'seo', label: `SEO & Search Console (${seoRouteAudit.length})` },
+          { id: 'diagnostics', label: 'Diagnostics' },
         ].map((tab) => (
           <button
             key={tab.id}
@@ -757,16 +770,16 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
                           <div className="flex items-center gap-2.5">
                             <Avatar name={u.full_name} src={u.avatar_url} size="xs" />
                             <div>
-                              <p className="font-semibold text-zinc-950 dark:text-zinc-50 flex flex-wrap items-center gap-1">
+                              <p className="font-semibold text-zinc-950 dark:text-zinc-50 flex flex-wrap items-center gap-1.5">
                                 <span>{u.full_name}</span>
                                 {vStatus === 'verified' && (
                                   <BadgeCheck className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
                                 )}
-                                {isLockedPermanent && (
-                                  <span className="ml-1 inline-flex items-center gap-1 text-[10px] font-semibold text-violet-600 dark:text-violet-400">
-                                    <Lock className="h-2.5 w-2.5" />
-                                    Permanent Admin
-                                  </span>
+                                {u.role === 'admin' && (
+                                  <AdminVerifiedBadge
+                                    variant="compact"
+                                    isPermanent={isLockedPermanent}
+                                  />
                                 )}
                               </p>
                               <p className="text-[11px] text-zinc-500">
@@ -1444,7 +1457,7 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
             </table>
           </div>
         </div>
-      ) : (
+      ) : subTab === 'seo' ? (
         <div className="space-y-6">
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 p-3.5">
@@ -1763,6 +1776,10 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
             </div>
           </div>
         </div>
+      ) : subTab === 'curriculum' ? (
+        <AdminCurriculumCmsPanel currentUser={currentUser} />
+      ) : (
+        <AdminDiagnosticsPanel />
       )}
 
       {statusModal && (

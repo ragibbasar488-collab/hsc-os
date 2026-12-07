@@ -10,6 +10,12 @@ service firebase.storage {
       return request.auth != null && request.auth.token.email_verified == true;
     }
 
+    function isValidFileName(fileName) {
+      return fileName.size() >= 1
+        && fileName.size() <= 180
+        && fileName.matches('^[a-zA-Z0-9._\\-]+$');
+    }
+
     function isAllowedStudentFile() {
       return request.resource != null
         && request.resource.size > 0
@@ -19,25 +25,50 @@ service firebase.storage {
         && request.resource.contentType.matches('application/pdf|application/msword|application/vnd\\.openxmlformats-officedocument\\.wordprocessingml\\.document|application/vnd\\.ms-powerpoint|application/vnd\\.openxmlformats-officedocument\\.presentationml\\.presentation|application/vnd\\.ms-excel|application/vnd\\.openxmlformats-officedocument\\.spreadsheetml\\.sheet|text/plain|image/jpeg|image/png|image/webp');
     }
 
-    // Group Chat attachments: readable by authenticated accounts, writable only by owner
+    // Batch chat attachments: authenticated email-verified read; owner-only write
     match /student-files/batch/{ownerUid}/{fileName} {
-      allow read: if isSignedIn();
+      allow read: if isSignedIn() && isValidFileName(fileName);
       allow write: if isSignedIn()
         && request.auth.uid == ownerUid
-        && fileName.size() >= 1
-        && fileName.size() <= 180
+        && isValidFileName(fileName)
+        && isAllowedStudentFile();
+    }
+
+    // Gender-segregated group folders (primary live upload enforcement runs via /api/files/* with Firestore gender lookup)
+    match /student-files/male_group/{ownerUid}/{fileName} {
+      allow read: if isSignedIn() && isValidFileName(fileName);
+      allow write: if isSignedIn()
+        && request.auth.uid == ownerUid
+        && isValidFileName(fileName)
+        && isAllowedStudentFile();
+    }
+
+    match /student-files/female_group/{ownerUid}/{fileName} {
+      allow read: if isSignedIn() && isValidFileName(fileName);
+      allow write: if isSignedIn()
+        && request.auth.uid == ownerUid
+        && isValidFileName(fileName)
+        && isAllowedStudentFile();
+    }
+
+    // Private owner-only uploads (verification selfies & private docs)
+    match /student-files/private/{ownerUid}/{fileName} {
+      allow read: if isSignedIn() && request.auth.uid == ownerUid && isValidFileName(fileName);
+      allow write: if isSignedIn()
+        && request.auth.uid == ownerUid
+        && isValidFileName(fileName)
         && isAllowedStudentFile();
     }
 
     // Private 1:1 DM attachments: readable/writable strictly by thread participants
     match /student-files/dm/{threadId}/{ownerUid}/{fileName} {
       allow read: if isSignedIn()
+        && isValidFileName(fileName)
         && request.auth.uid in threadId.split('__');
       allow write: if isSignedIn()
         && request.auth.uid == ownerUid
         && request.auth.uid in threadId.split('__')
-        && fileName.size() >= 1
-        && fileName.size() <= 180
+        && isValidFileName(fileName)
         && isAllowedStudentFile();
     }
   }

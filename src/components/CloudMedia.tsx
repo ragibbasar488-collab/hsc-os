@@ -43,7 +43,7 @@ export const CloudImg = memo(function CloudImg({
   if (!resolved) {
     return (
       <div
-        className={`bg-zinc-200 dark:bg-zinc-800 animate-pulse ${rest.className || 'h-40 w-full'}`}
+        className={`bg-zinc-200 dark:bg-zinc-800 ${rest.className || 'h-40 w-full'}`}
         aria-label={alt}
       />
     );

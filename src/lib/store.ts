@@ -49,6 +49,9 @@ import type {
   ChatMessage,
   ChatRoomKind,
   ConversationPeer,
+  CurriculumModule,
+  CurriculumModuleType,
+  CurriculumStream,
   FlashcardDeck,
   FlashcardItem,
   Friendship,
@@ -4719,5 +4722,140 @@ export function subscribeToCallIceCandidates(
     }
   );
 }
+
+// ---------------------------------------------------------------------------
+// Admin Curriculum CMS Modules (HSC Study Notes & Practice MCQs)
+// ---------------------------------------------------------------------------
+function mapCurriculumModuleDoc(id: string, data: Record<string, unknown>): CurriculumModule {
+  const rawStream = String(data.stream || 'Science');
+  const stream: CurriculumStream =
+    rawStream === 'Arts / Humanities' ||
+    rawStream === 'Commerce / Business Studies' ||
+    rawStream === 'Common'
+      ? rawStream
+      : 'Science';
+  const moduleType: CurriculumModuleType =
+    data.module_type === 'mcq_practice' ? 'mcq_practice' : 'note';
+  const sourceLabel =
+    moduleType === 'mcq_practice' ? 'Admin Practice MCQ' : 'Admin Curated Note';
+
+  return {
+    id,
+    title: String(data.title || ''),
+    subject: String(data.subject || ''),
+    stream,
+    module_type: moduleType,
+    summary: String(data.summary || ''),
+    content: String(data.content || ''),
+    mcq_question: typeof data.mcq_question === 'string' ? data.mcq_question : undefined,
+    mcq_options: Array.isArray(data.mcq_options)
+      ? data.mcq_options.map((item) => String(item))
+      : undefined,
+    mcq_correct_index:
+      typeof data.mcq_correct_index === 'number' ? data.mcq_correct_index : undefined,
+    mcq_explanation: typeof data.mcq_explanation === 'string' ? data.mcq_explanation : undefined,
+    source_label: sourceLabel,
+    author_id: String(data.author_id || ''),
+    author_name: String(data.author_name || 'Platform Admin'),
+    created_at: String(data.created_at || ''),
+    updated_at: String(data.updated_at || ''),
+  };
+}
+
+export function subscribeToCurriculumModules(
+  onUpdate: (items: CurriculumModule[]) => void,
+  onErr?: (e: Error) => void
+): Unsubscribe {
+  const q = query(collection(db, 'curriculum_modules'), orderBy('created_at', 'desc'), limit(120));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => mapCurriculumModuleDoc(d.id, d.data()));
+      onUpdate(list);
+    },
+    (err) => {
+      console.error('Curriculum modules subscription error:', err);
+      onErr?.(err);
+    }
+  );
+}
+
+export async function createCurriculumModule(
+  author: User,
+  input: {
+    title: string;
+    subject: string;
+    stream: CurriculumStream;
+    moduleType: CurriculumModuleType;
+    summary: string;
+    content: string;
+    mcqQuestion?: string;
+    mcqOptions?: string[];
+    mcqCorrectIndex?: number;
+    mcqExplanation?: string;
+  }
+): Promise<CurriculumModule> {
+  if (!isAdminAccount(author)) {
+    throw new Error('Admin access required to publish curriculum modules.');
+  }
+  const moduleId = makeId('cur');
+  const ts = nowIso();
+  const cleanTitle = clampString(input.title, 180);
+  const cleanSubject = clampString(input.subject, 80);
+  const cleanSummary = clampString(input.summary, 320);
+  const cleanContent = clampString(input.content, 6000);
+  if (!cleanTitle || !cleanSubject || !cleanContent) {
+    throw new Error('Title, subject, and study content are required.');
+  }
+
+  const payload: Record<string, unknown> = {
+    id: moduleId,
+    title: cleanTitle,
+    subject: cleanSubject,
+    stream: input.stream,
+    module_type: input.moduleType,
+    summary: cleanSummary || cleanTitle,
+    content: cleanContent,
+    source_label: input.moduleType === 'mcq_practice' ? 'Admin Practice MCQ' : 'Admin Curated Note',
+    author_id: author.id,
+    author_name: clampString(author.full_name || 'Platform Admin', 120),
+    created_at: ts,
+    updated_at: ts,
+  };
+
+  if (input.moduleType === 'mcq_practice') {
+    const cleanQ = clampString(input.mcqQuestion || '', 400);
+    const cleanOpts = (input.mcqOptions || []).map((o) => clampString(o, 180)).filter(Boolean);
+    if (!cleanQ || cleanOpts.length < 2 || cleanOpts.length > 4) {
+      throw new Error('Practice MCQ requires a question and 2–4 options.');
+    }
+    const idx =
+      typeof input.mcqCorrectIndex === 'number' &&
+      input.mcqCorrectIndex >= 0 &&
+      input.mcqCorrectIndex < cleanOpts.length
+        ? Math.round(input.mcqCorrectIndex)
+        : 0;
+    payload.mcq_question = cleanQ;
+    payload.mcq_options = cleanOpts;
+    payload.mcq_correct_index = idx;
+    payload.mcq_explanation = clampString(input.mcqExplanation || '', 600);
+  }
+
+  try {
+    await setDoc(doc(db, 'curriculum_modules', moduleId), payload);
+    return mapCurriculumModuleDoc(moduleId, payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `curriculum_modules/${moduleId}`);
+  }
+}
+
+export async function deleteCurriculumModule(moduleId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'curriculum_modules', moduleId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `curriculum_modules/${moduleId}`);
+  }
+}
+
 
 

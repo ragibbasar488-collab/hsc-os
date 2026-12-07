@@ -71,6 +71,7 @@ import {
   type StoredBiometricCredential,
 } from '../lib/webauthn';
 import type { BookmarkItem, CallType, Friendship, Post, User, UserBlock } from '../types';
+import { AdminVerifiedBadge, isPermanentAdminAccount } from './AdminVerifiedBadge';
 import { Avatar } from './Avatar';
 import { LiveSelfieVerifyModal } from './LiveSelfieVerifyModal';
 import { PostCard } from './PostCard';
@@ -547,10 +548,11 @@ export function ProfileView({
                   </>
                 )}
                 {targetIsAdmin && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-violet-600 dark:text-violet-400 font-semibold">Platform Admin</span>
-                  </>
+                  <AdminVerifiedBadge
+                    variant="full"
+                    isPermanent={isPermanentAdminAccount(student)}
+                    appLang={appLang}
+                  />
                 )}
               </div>
             </div>

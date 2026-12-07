@@ -12,6 +12,7 @@ import {
   togglePostLike,
 } from '../lib/store';
 import type { Post, PostComment, User } from '../types';
+import { AdminVerifiedBadge } from './AdminVerifiedBadge';
 import { AudioPlayer } from './AudioPlayer';
 import { Avatar } from './Avatar';
 import { CloudImg } from './CloudMedia';
@@ -206,6 +207,7 @@ export const PostCard = memo(function PostCard({
                 >
                   {post.author_name}
                 </button>
+                {post.author_role === 'admin' && <AdminVerifiedBadge variant="compact" />}
                 {post.author_nickname && (
                   <span className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
                     @{post.author_nickname}
@@ -214,12 +216,6 @@ export const PostCard = memo(function PostCard({
               </div>
               <div className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
                 <span>{post.author_section || 'HSC Student'}</span>
-                {post.author_role === 'admin' && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-violet-600 dark:text-violet-400 font-medium">Admin</span>
-                  </>
-                )}
                 <span aria-hidden="true">·</span>
                 <time className="tabular-nums">{formatRelativeTime(post.created_at)}</time>
               </div>
@@ -399,7 +395,7 @@ export const PostCard = memo(function PostCard({
                       />
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5 text-xs">
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs">
                             <button
                               type="button"
                               onClick={() => onViewProfile(c.user_id)}
@@ -407,6 +403,7 @@ export const PostCard = memo(function PostCard({
                             >
                               {c.author_name}
                             </button>
+                            {c.author_role === 'admin' && <AdminVerifiedBadge variant="compact" />}
                             <span className="text-zinc-400">·</span>
                             <span className="text-zinc-500 tabular-nums">{formatRelativeTime(c.created_at)}</span>
                           </div>

@@ -85,9 +85,11 @@ import type {
   User,
   UserBlock,
 } from '../types';
+import { AdminVerifiedBadge } from './AdminVerifiedBadge';
 import { AudioPlayer } from './AudioPlayer';
 import { Avatar } from './Avatar';
 import { CloudImg } from './CloudMedia';
+import { FilePreviewModal } from './FilePreviewModal';
 import { LinkifiedText } from './LinkifiedText';
 import { LiveSelfieVerifyModal } from './LiveSelfieVerifyModal';
 import { PhotoPreviewModal } from './PhotoPreviewModal';
@@ -161,6 +163,12 @@ export function MessagingView({
     createdAt: string;
     caption: string;
     id: string;
+  } | null>(null);
+  const [previewAttachment, setPreviewAttachment] = useState<{
+    url: string;
+    name: string;
+    mimeType: string;
+    size: number;
   } | null>(null);
   const [reportTarget, setReportTarget] = useState<{
     id: string;
@@ -447,8 +455,16 @@ export function MessagingView({
     setFailedFile(null);
     setError('');
     try {
+      const uploadScope =
+        activeRoom === 'dm'
+          ? 'dm'
+          : activeRoom === 'male_group'
+            ? 'male_group'
+            : activeRoom === 'female_group'
+              ? 'female_group'
+              : 'batch';
       const uploaded = await uploadStudentFile(file, {
-        scope: activeRoom === 'dm' ? 'dm' : 'batch',
+        scope: uploadScope,
         threadId:
           activeRoom === 'dm' && activePeerId
             ? getDmThreadId(currentUser.id, activePeerId)
@@ -853,8 +869,11 @@ export function MessagingView({
                   <Avatar name={peer.full_name} src={peer.avatar_url} size="md" online={isOnline} />
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-display text-sm font-semibold text-zinc-950 dark:text-zinc-50 truncate">
-                        {peer.full_name}
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <span className="font-display text-sm font-semibold text-zinc-950 dark:text-zinc-50 truncate">
+                          {peer.full_name}
+                        </span>
+                        {peer.role === 'admin' && <AdminVerifiedBadge variant="compact" />}
                       </span>
                       <div className="flex items-center gap-1.5 shrink-0">
                         {blk.anyBlocked ? (
@@ -959,13 +978,18 @@ export function MessagingView({
                   onClick={() => onViewProfile(activePeer.id)}
                 />
                 <div className="min-w-0">
-                  <button
-                    type="button"
-                    onClick={() => onViewProfile(activePeer.id)}
-                    className="font-display text-sm font-bold truncate hover:underline block text-left"
-                  >
-                    {activePeer.full_name}
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onViewProfile(activePeer.id)}
+                      className="font-display text-sm font-bold truncate hover:underline block text-left"
+                    >
+                      {activePeer.full_name}
+                    </button>
+                    {activePeer.role === 'admin' && (
+                      <AdminVerifiedBadge variant="compact" appLang={appLang} />
+                    )}
+                  </div>
                   <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
                     {activePeer.section || 'HSC Student'}
                     {isValidGender(activePeer.gender) ? ` · ${formatGenderLabel(activePeer.gender)}` : ''}
@@ -1150,7 +1174,7 @@ export function MessagingView({
                   )}
                   <div className={`max-w-[78%] sm:max-w-[70%] space-y-1 ${mine ? 'items-end flex flex-col' : ''}`}>
                     {!mine && activeRoom !== 'dm' && (
-                      <div className="flex items-center gap-1.5 text-[11px] text-zinc-500 px-1">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500 px-1">
                         <button
                           type="button"
                           onClick={() => onViewProfile(msg.sender_id)}
@@ -1158,6 +1182,7 @@ export function MessagingView({
                         >
                           {msg.sender_name}
                         </button>
+                        {msg.sender_role === 'admin' && <AdminVerifiedBadge variant="compact" />}
                         <span>·</span>
                         <span>{msg.sender_section}</span>
                       </div>
@@ -1222,11 +1247,17 @@ export function MessagingView({
                           </div>
                           <div className="flex flex-wrap items-center gap-1.5">
                             {canInlinePreview && (
-                              <a
-                                href={safeAttUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreviewAttachment({
+                                    url: safeAttUrl,
+                                    name: displayFileName,
+                                    mimeType: msg.attachment_type || '',
+                                    size: msg.attachment_size || 0,
+                                  })
+                                }
+                                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
                                   mine
                                     ? 'bg-white/20 hover:bg-white/30 text-white'
                                     : 'bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700'
@@ -1234,7 +1265,7 @@ export function MessagingView({
                               >
                                 <ExternalLink className="h-3 w-3" />
                                 Preview
-                              </a>
+                              </button>
                             )}
                             <button
                               type="button"
@@ -1553,6 +1584,16 @@ export function MessagingView({
           metaLabel={formatRelativeTime(previewPhoto.createdAt)}
           filenameBase={`hsc-ultimate-chat-${previewPhoto.senderName}-${previewPhoto.id.slice(-6)}`}
           onClose={() => setPreviewPhoto(null)}
+        />
+      )}
+
+      {previewAttachment && (
+        <FilePreviewModal
+          url={previewAttachment.url}
+          name={previewAttachment.name}
+          mimeType={previewAttachment.mimeType}
+          size={previewAttachment.size}
+          onClose={() => setPreviewAttachment(null)}
         />
       )}
 

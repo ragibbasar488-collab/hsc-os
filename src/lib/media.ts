@@ -1,6 +1,7 @@
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { sanitizeFilename } from './api';
 import { firebaseAuth, firestoreDb } from './firebase';
+import { timedFetch } from './perfDiagnostics';
 
 const MAX_IMAGE_WIDTH = 1280;
 const MAX_IMAGE_DATAURL_BYTES = 480_000;
@@ -127,7 +128,7 @@ export async function uploadCloudMedia(
 }
 
 export interface StudentFileUploadOptions {
-  scope: 'batch' | 'dm';
+  scope: 'batch' | 'male_group' | 'female_group' | 'dm';
   threadId?: string;
 }
 
@@ -227,7 +228,7 @@ export async function uploadStudentFile(
   const timeoutId = window.setTimeout(() => controller.abort(), 45_000);
 
   try {
-    const response = await fetch('/api/files/upload', {
+    const response = await timedFetch('/api/files/upload', {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${idToken}`,
@@ -287,7 +288,7 @@ export async function uploadPrivateVerificationSelfie(blob: Blob): Promise<Stude
   const controller = new AbortController();
   const timeoutId = window.setTimeout(() => controller.abort(), 35_000);
   try {
-    const response = await fetch('/api/files/upload', {
+    const response = await timedFetch('/api/files/upload', {
       method: 'POST',
       headers: { Authorization: `Bearer ${idToken}` },
       body: formData,
@@ -325,11 +326,15 @@ export async function fetchAuthenticatedFileUrl(url: string): Promise<string> {
   const user = firebaseAuth.currentUser;
   if (!user) return '';
   const idToken = await user.getIdToken();
-  const resp = await fetch(url, {
+  const resp = await timedFetch(url, {
     headers: { Authorization: `Bearer ${idToken}` },
   });
   if (!resp.ok) {
-    throw new Error(resp.status === 403 ? 'Unauthorized private media access.' : 'Failed to load private image.');
+    throw new Error(
+      resp.status === 401 || resp.status === 403
+        ? 'Unauthorized protected media access.'
+        : 'Failed to load protected file.'
+    );
   }
   const blob = await resp.blob();
   return URL.createObjectURL(blob);
@@ -426,8 +431,23 @@ export async function downloadCloudMedia(
       const blob = await res.blob();
       objectUrlToRevoke = URL.createObjectURL(blob);
       href = objectUrlToRevoke;
-    } else if (/^https?:\/\//i.test(resolved) || resolved.startsWith('/api/files/')) {
-      const res = await fetch(resolved, { mode: 'cors' });
+    } else if (resolved.startsWith('/api/files/')) {
+      const user = firebaseAuth.currentUser;
+      const headers: HeadersInit = user ? { Authorization: `Bearer ${await user.getIdToken()}` } : {};
+      const res = await timedFetch(resolved, { headers });
+      if (!res.ok) {
+        throw new Error(
+          res.status === 401 || res.status === 403
+            ? 'You do not have permission to download this protected file.'
+            : `Download failed (${res.status}).`
+        );
+      }
+      const blob = await res.blob();
+      ext = extensionFromMime(blob.type || 'application/octet-stream');
+      objectUrlToRevoke = URL.createObjectURL(blob);
+      href = objectUrlToRevoke;
+    } else if (/^https?:\/\//i.test(resolved)) {
+      const res = await timedFetch(resolved, { mode: 'cors' });
       if (res.ok) {
         const blob = await res.blob();
         ext = extensionFromMime(blob.type || 'application/octet-stream');
@@ -435,7 +455,10 @@ export async function downloadCloudMedia(
         href = objectUrlToRevoke;
       }
     }
-  } catch {
+  } catch (err) {
+    if (resolved.startsWith('/api/files/')) {
+      throw err instanceof Error ? err : new Error('Protected file download failed.');
+    }
     href = resolved;
   }
 

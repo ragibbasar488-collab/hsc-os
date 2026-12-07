@@ -216,7 +216,7 @@ export function FeedView({
       {loading ? (
         <div className="p-6 space-y-6">
           {[1, 2, 3].map((n) => (
-            <div key={n} className="flex gap-3.5 animate-pulse">
+            <div key={n} className="flex gap-3.5">
               <div className="h-10 w-10 rounded-full bg-zinc-200 dark:bg-zinc-800 shrink-0" />
               <div className="flex-1 space-y-2.5">
                 <div className="h-3.5 w-36 rounded bg-zinc-200 dark:bg-zinc-800" />

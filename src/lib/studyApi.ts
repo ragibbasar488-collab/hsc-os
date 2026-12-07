@@ -1,4 +1,5 @@
 import { firebaseAuth } from './firebase';
+import { timedFetch } from './perfDiagnostics';
 
 export interface SqlSavedFormula {
   id: number;
@@ -55,7 +56,7 @@ export async function getFreshIdToken(): Promise<string> {
 
 async function authedJsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const token = await getFreshIdToken();
-  const res = await fetch(url, {
+  const res = await timedFetch(url, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
@@ -265,7 +266,7 @@ export async function analyzeDocumentWithAi(params: {
     formData.append('question', params.question.trim());
   }
 
-  const res = await fetch('/api/ai/analyze-doc', {
+  const res = await timedFetch('/api/ai/analyze-doc', {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${token}`,
@@ -306,7 +307,7 @@ export async function generateFlashcardsFromPdf(params: {
     formData.append('focusTopic', params.focusTopic.trim());
   }
 
-  const res = await fetch('/api/ai/pdf-flashcards', {
+  const res = await timedFetch('/api/ai/pdf-flashcards', {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${token}`,
