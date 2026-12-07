@@ -321,5 +321,39 @@ export async function generateFlashcardsFromPdf(params: {
   return data;
 }
 
+export type SemanticSearchCategory = 'all' | 'formula' | 'practical' | 'syllabus' | 'lab3d' | 'feature';
+
+export interface SemanticSearchMatch {
+  id: string;
+  category: Exclude<SemanticSearchCategory, 'all'>;
+  subject: string;
+  title: string;
+  banglaTitle?: string;
+  subtitle: string;
+  targetTab: 'formulas' | 'resources' | 'lab3d' | 'hub' | 'results' | 'ai-studio' | 'games' | 'messages';
+  extra?: string;
+  score: number;
+}
+
+export interface SemanticSearchResponse {
+  matches: SemanticSearchMatch[];
+  modelUsed: string;
+  corpusSize: number;
+}
+
+export function searchStudySemantic(payload: {
+  query?: string;
+  mediaBase64?: string;
+  mediaMimeType?: string;
+  category?: SemanticSearchCategory;
+  topK?: number;
+}): Promise<SemanticSearchResponse> {
+  return authedJsonFetch<SemanticSearchResponse>('/api/ai/semantic-search', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+
 
 

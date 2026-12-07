@@ -3,13 +3,16 @@ import {
   BookOpen,
   Box,
   Calculator,
+  Camera,
   Crown,
   Dna,
+  FileAudio,
   FileCheck2,
   FlaskConical,
   Gamepad2,
   GraduationCap,
   Home,
+  Loader2,
   MessageCircle,
   Search,
   Sparkles,
@@ -19,6 +22,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { HSC_FORMULAS, PERIODIC_ELEMENTS } from '../data/hscFormulas';
 import { HSC_PRACTICAL_PDFS } from '../data/hscPracticalPdfs';
 import { tLabel, type AppLanguage } from '../lib/i18n';
+import { searchStudySemantic, type SemanticSearchMatch } from '../lib/studyApi';
 import type { BioModelKey, LabModule } from './ThreeLabView';
 
 export type SpotlightTargetTab =
@@ -41,6 +45,7 @@ interface SpotlightItem {
   subtitle: string;
   searchTokens: string;
   icon: typeof Search;
+  scoreLabel?: string;
   action: () => void;
 }
 
@@ -62,16 +67,74 @@ export function StudyCommandPalette({
   const isBn = appLang === 'bn';
   const t = (en: string, bn: string) => tLabel(appLang, en, bn);
   const [query, setQuery] = useState('');
+  const [semanticMatches, setSemanticMatches] = useState<SemanticSearchMatch[] | null>(null);
+  const [semanticLoading, setSemanticLoading] = useState(false);
+  const [semanticError, setSemanticError] = useState('');
+  const [attachedMediaLabel, setAttachedMediaLabel] = useState('');
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const mediaInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!open) {
       setQuery('');
+      setSemanticMatches(null);
+      setSemanticError('');
+      setAttachedMediaLabel('');
       return;
     }
     const id = window.setTimeout(() => inputRef.current?.focus(), 40);
     return () => window.clearTimeout(id);
   }, [open]);
+
+  const runSemanticQuery = async (mediaFile?: File) => {
+    const trimmed = query.trim();
+    if (!trimmed && !mediaFile) {
+      setSemanticError(
+        t('Type a concept question or attach a photo/audio clip.', 'যেকোনো প্রশ্ন লিখুন বা ছবি/অডিও দিন।')
+      );
+      return;
+    }
+    setSemanticLoading(true);
+    setSemanticError('');
+    try {
+      let mediaBase64: string | undefined;
+      let mediaMimeType: string | undefined;
+      if (mediaFile) {
+        if (mediaFile.size > 2.8 * 1024 * 1024) {
+          throw new Error(t('Media file must be under 2.8 MB.', 'ফাইল ২.৮ MB-এর কম হতে হবে।'));
+        }
+        setAttachedMediaLabel(mediaFile.name);
+        mediaMimeType = mediaFile.type || 'image/jpeg';
+        mediaBase64 = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const raw = String(reader.result || '');
+            const comma = raw.indexOf(',');
+            resolve(comma >= 0 ? raw.slice(comma + 1) : raw);
+          };
+          reader.onerror = () => reject(new Error('Failed to read media file.'));
+          reader.readAsDataURL(mediaFile);
+        });
+      }
+
+      const resp = await searchStudySemantic({
+        query: trimmed || undefined,
+        mediaBase64,
+        mediaMimeType,
+        category: 'all',
+        topK: 10,
+      });
+      setSemanticMatches(resp.matches);
+    } catch (err) {
+      setSemanticError(
+        err instanceof Error
+          ? err.message
+          : t('AI semantic search failed.', 'AI স্মার্ট অনুসন্ধান ব্যর্থ হয়েছে।')
+      );
+    } finally {
+      setSemanticLoading(false);
+    }
+  };
 
   const allItems = useMemo<SpotlightItem[]>(() => {
     const quickTabs: SpotlightItem[] = [
@@ -119,9 +182,9 @@ export function StudyCommandPalette({
         id: 'nav-hub',
         categoryEn: 'Workspace',
         categoryBn: 'ওয়ার্কস্পেস',
-        title: t('Academic Hub & Mock Test', 'একাডেমিক হাব ও মক টেস্ট'),
-        subtitle: t('HSC Pro timed tests, Pomodoro focus soundscape & badges', 'মক টেস্ট, বোর্ড কাউন্টডাউন, ফোকাস সাউন্ড ও ব্যাজ'),
-        searchTokens: 'academic hub mock test streak countdown pomodoro soundscape',
+        title: t('Academic Hub & Offline Quiz', 'একাডেমিক হাব ও অফলাইন কুইজ'),
+        subtitle: t('Offline MCQ drills, Pomodoro focus soundscape & badges', 'অফলাইন কুইজ, বোর্ড কাউন্টডাউন, ফোকাস সাউন্ড ও ব্যাজ'),
+        searchTokens: 'academic hub mock test offline quiz streak countdown pomodoro soundscape',
         icon: GraduationCap,
         action: () => onNavigateTab('hub'),
       },
@@ -266,7 +329,41 @@ export function StudyCommandPalette({
     return [...quickTabs, ...bioModels, ...practicals, ...formulas, ...elements];
   }, [isBn, onNavigateTab, onOpenLabModel]);
 
+  const semanticItems = useMemo<SpotlightItem[]>(() => {
+    if (!semanticMatches) return [];
+    return semanticMatches.map((m) => {
+      const icon =
+        m.category === 'formula'
+          ? Calculator
+          : m.category === 'practical'
+            ? FlaskConical
+            : m.category === 'lab3d'
+              ? Dna
+              : m.category === 'syllabus'
+                ? BookOpen
+                : Sparkles;
+      return {
+        id: `sem-${m.id}`,
+        categoryEn: `${m.subject}`,
+        categoryBn: `${m.subject}`,
+        title: isBn && m.banglaTitle ? m.banglaTitle : m.title,
+        subtitle: m.subtitle,
+        searchTokens: '',
+        icon,
+        scoreLabel: `${Math.max(1, Math.round(m.score * 100))}%`,
+        action: () => {
+          if (m.category === 'lab3d' && m.extra) {
+            onOpenLabModel('biology', m.extra as BioModelKey);
+          } else {
+            onNavigateTab(m.targetTab);
+          }
+        },
+      };
+    });
+  }, [semanticMatches, isBn, onNavigateTab, onOpenLabModel]);
+
   const results = useMemo(() => {
+    if (semanticMatches) return semanticItems;
     const q = query.trim().toLowerCase();
     if (!q) return allItems.slice(0, 12);
     return allItems
@@ -277,7 +374,7 @@ export function StudyCommandPalette({
           item.searchTokens.toLowerCase().includes(q)
       )
       .slice(0, 14);
-  }, [allItems, query]);
+  }, [allItems, query, semanticMatches, semanticItems]);
 
   if (!open) return null;
 
@@ -292,13 +389,16 @@ export function StudyCommandPalette({
         className="w-full max-w-xl rounded-3xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center gap-3 border-b border-zinc-200 dark:border-zinc-800 px-4 py-3.5">
+        <div className="flex items-center gap-2 border-b border-zinc-200 dark:border-zinc-800 px-4 py-3">
           <Search className="h-4 w-4 text-violet-500 shrink-0" />
           <input
             ref={inputRef}
             type="text"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              if (semanticMatches) setSemanticMatches(null);
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Escape') onClose();
               if (e.key === 'Enter' && results[0]) {
@@ -307,26 +407,102 @@ export function StudyCommandPalette({
               }
             }}
             placeholder={t(
-              'Search formulas, DNA/Cell 3D models, practical PDFs, games...',
-              'সূত্র, DNA/কোষ ৩ডি মডেল, ব্যবহারিক PDF বা গেম খুঁজুন...'
+              'Search or ask concept (e.g. "orbital velocity" or snap a photo)...',
+              'সূত্র, কনসেপ্ট বা প্রশ্ন খুঁজুন (অথবা অঙ্কের ছবি/অডিও দিন)...'
             )}
-            className="flex-1 bg-transparent text-sm text-zinc-950 dark:text-zinc-50 placeholder:text-zinc-400 focus:outline-none"
+            className="flex-1 min-w-0 bg-transparent text-sm text-zinc-950 dark:text-zinc-50 placeholder:text-zinc-400 focus:outline-none"
           />
+
+          <input
+            ref={mediaInputRef}
+            type="file"
+            accept="image/jpeg,image/png,image/webp,audio/*"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              if (file) void runSemanticQuery(file);
+            }}
+          />
+
+          <button
+            type="button"
+            disabled={semanticLoading}
+            onClick={() => mediaInputRef.current?.click()}
+            title={t('Search with Photo or Audio', 'ছবি বা অডিও দিয়ে খুঁজুন')}
+            className="btn-press flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:border-violet-500 hover:text-violet-600 dark:hover:text-violet-300"
+          >
+            <Camera className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            disabled={semanticLoading || (!query.trim() && !attachedMediaLabel)}
+            onClick={() => void runSemanticQuery()}
+            className="btn-press inline-flex items-center gap-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-45 px-2.5 py-1.5 text-[11px] font-semibold text-white whitespace-nowrap shrink-0"
+          >
+            {semanticLoading ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : (
+              <Sparkles className="h-3 w-3" />
+            )}
+            <span>{t('AI Match', 'AI ম্যাচ')}</span>
+          </button>
+
           <button
             type="button"
             onClick={onClose}
             aria-label={t('Close Spotlight', 'বন্ধ করুন')}
-            className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
+        {(semanticError || semanticMatches || attachedMediaLabel) && (
+          <div className="border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            {semanticError ? (
+              <span className="text-rose-600 dark:text-rose-400">{semanticError}</span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 text-violet-700 dark:text-violet-300 font-medium">
+                {attachedMediaLabel ? <FileAudio className="h-3.5 w-3.5" /> : <Sparkles className="h-3.5 w-3.5" />}
+                {t(
+                  `Semantic match active${attachedMediaLabel ? ` (${attachedMediaLabel})` : ''}`,
+                  `AI সেমান্টিক ম্যাচ সক্রিয়${attachedMediaLabel ? ` (${attachedMediaLabel})` : ''}`
+                )}
+              </span>
+            )}
+            {semanticMatches && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSemanticMatches(null);
+                  setAttachedMediaLabel('');
+                }}
+                className="font-semibold text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"
+              >
+                {t('Back to Instant Filter', 'সাধারণ ফিল্টারে ফিরুন')}
+              </button>
+            )}
+          </div>
+        )}
+
         <div className="max-h-96 overflow-y-auto divide-y divide-zinc-100 dark:divide-zinc-900">
           {results.length === 0 ? (
-            <div className="p-8 text-center text-xs text-zinc-500">
-              <BookOpen className="h-5 w-5 mx-auto mb-2 text-zinc-400" />
-              {t('No matching study items found.', 'কোনো মিল পাওয়া যায়নি।')}
+            <div className="p-8 text-center text-xs text-zinc-500 space-y-2">
+              <BookOpen className="h-5 w-5 mx-auto text-zinc-400" />
+              <p>{t('No instant keyword match.', 'সরাসরি কোনো মিল পাওয়া যায়নি।')}</p>
+              {query.trim().length > 1 && !semanticMatches && (
+                <button
+                  type="button"
+                  disabled={semanticLoading}
+                  onClick={() => void runSemanticQuery()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 px-3 py-1.5 text-xs font-semibold text-white"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>{t('Try AI Concept Search', 'AI দিয়ে অর্থ অনুযায়ী খুঁজুন')}</span>
+                </button>
+              )}
             </div>
           ) : (
             results.map((item) => {
@@ -352,9 +528,16 @@ export function StudyCommandPalette({
                       <p className="text-[11px] text-zinc-500 truncate">{item.subtitle}</p>
                     </div>
                   </div>
-                  <span className="shrink-0 rounded-lg border border-zinc-200 dark:border-zinc-800 px-2 py-0.5 text-[10px] font-medium text-zinc-500">
-                    {isBn ? item.categoryBn : item.categoryEn}
-                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {item.scoreLabel && (
+                      <span className="font-mono text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                        {item.scoreLabel}
+                      </span>
+                    )}
+                    <span className="rounded-lg border border-zinc-200 dark:border-zinc-800 px-2 py-0.5 text-[10px] font-medium text-zinc-500">
+                      {isBn ? item.categoryBn : item.categoryEn}
+                    </span>
+                  </div>
                 </button>
               );
             })
@@ -362,10 +545,11 @@ export function StudyCommandPalette({
         </div>
 
         <div className="border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 px-4 py-2 flex items-center justify-between text-[11px] text-zinc-500">
-          <span>{t('Study Spotlight · Quick Jump', 'স্টাডি স্পটলাইট · দ্রুত যান')}</span>
+          <span>{t('Study Spotlight · Text, Concept & Photo Search', 'স্টাডি স্পটলাইট · শব্দ, ধারণা ও ছবি অনুসন্ধান')}</span>
           <span className="font-mono">Ctrl / Cmd + K</span>
         </div>
       </div>
     </div>
   );
 }
+

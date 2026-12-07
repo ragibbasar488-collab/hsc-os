@@ -439,6 +439,12 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
   };
 
   const pendingUsers = users.filter((u) => u.status === 'pending');
+  const pendingSelfieUsers = users.filter(
+    (u) =>
+      !u.is_permanent_admin &&
+      (u.gender_verified_status === 'pending' || u.gender_verified_status === 'flagged') &&
+      Boolean(u.verification_selfie_url)
+  );
   const reviewQueueCount = users.filter(
     (u) => u.gender_verified_status === 'flagged' || u.gender_verified_status === 'pending'
   ).length;
@@ -635,6 +641,48 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
                         Reject
                       </button>
                     </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {pendingSelfieUsers.length > 0 && (
+            <div className="rounded-2xl border border-amber-500/40 bg-amber-50/50 dark:bg-amber-950/15 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-display text-sm font-bold text-amber-800 dark:text-amber-300 flex items-center gap-2">
+                  <Camera className="h-4 w-4" />
+                  <span>Live Photo Verification Queue ({pendingSelfieUsers.length})</span>
+                </h3>
+                <span className="text-[11px] text-zinc-600 dark:text-zinc-400">
+                  Private selfies visible only to Admin
+                </span>
+              </div>
+              <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
+                {pendingSelfieUsers.map((u) => (
+                  <div key={u.id} className="py-2.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-zinc-950 dark:text-zinc-50 truncate">
+                        {u.full_name}
+                        <span className="ml-2 text-xs font-normal capitalize text-zinc-500">
+                          ({u.gender || 'Unset'} · {u.hsc_batch || 'HSC'})
+                        </span>
+                      </p>
+                      <p className="text-xs text-zinc-500 truncate">
+                        {u.email}
+                        {u.verification_submitted_at
+                          ? ` · Selfie submitted ${formatRelativeTime(u.verification_submitted_at)}`
+                          : ''}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openAuditModal(u)}
+                      className="btn-press inline-flex items-center gap-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 px-3.5 py-1.5 text-xs font-semibold text-white whitespace-nowrap shrink-0"
+                    >
+                      <Fingerprint className="h-3.5 w-3.5" />
+                      Inspect Selfie &amp; Decide
+                    </button>
                   </div>
                 ))}
               </div>

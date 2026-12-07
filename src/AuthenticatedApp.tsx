@@ -112,50 +112,58 @@ import type {
   UserBlock,
 } from './types';
 
-const MessagingView = lazy(() =>
-  import('./components/MessagingView').then((m) => ({ default: m.MessagingView }))
-);
-const NoticesView = lazy(() =>
-  import('./components/NoticesView').then((m) => ({ default: m.NoticesView }))
-);
-const PollsView = lazy(() =>
-  import('./components/PollsView').then((m) => ({ default: m.PollsView }))
-);
-const ResourceLibraryView = lazy(() =>
-  import('./components/ResourceLibraryView').then((m) => ({ default: m.ResourceLibraryView }))
-);
-const AcademicHubView = lazy(() =>
-  import('./components/AcademicHubView').then((m) => ({ default: m.AcademicHubView }))
-);
-const GamingZoneView = lazy(() =>
-  import('./components/GamingZoneView').then((m) => ({ default: m.GamingZoneView }))
-);
-const DirectoryView = lazy(() =>
-  import('./components/DirectoryView').then((m) => ({ default: m.DirectoryView }))
-);
-const ProfileView = lazy(() =>
-  import('./components/ProfileView').then((m) => ({ default: m.ProfileView }))
-);
-const AdminDashboardView = lazy(() =>
-  import('./components/AdminDashboardView').then((m) => ({ default: m.AdminDashboardView }))
-);
-const FormulaVaultView = lazy(() =>
-  import('./components/FormulaVaultView').then((m) => ({ default: m.FormulaVaultView }))
-);
-const AiStudioView = lazy(() =>
-  import('./components/AiStudioView').then((m) => ({ default: m.AiStudioView }))
-);
-const ThreeLabView = lazy(() =>
-  import('./components/ThreeLabView').then((m) => ({ default: m.ThreeLabView }))
-);
-const CampusMapView = lazy(() =>
-  import('./components/CampusMapView').then((m) => ({ default: m.CampusMapView }))
-);
+const loadFeedView = () =>
+  import('./components/FeedView').then((m) => ({ default: m.FeedView }));
+const loadMessagingView = () =>
+  import('./components/MessagingView').then((m) => ({ default: m.MessagingView }));
+const loadNoticesView = () =>
+  import('./components/NoticesView').then((m) => ({ default: m.NoticesView }));
+const loadPollsView = () =>
+  import('./components/PollsView').then((m) => ({ default: m.PollsView }));
+const loadResourceLibraryView = () =>
+  import('./components/ResourceLibraryView').then((m) => ({ default: m.ResourceLibraryView }));
+const loadAcademicHubView = () =>
+  import('./components/AcademicHubView').then((m) => ({ default: m.AcademicHubView }));
+const loadGamingZoneView = () =>
+  import('./components/GamingZoneView').then((m) => ({ default: m.GamingZoneView }));
+const loadDirectoryView = () =>
+  import('./components/DirectoryView').then((m) => ({ default: m.DirectoryView }));
+const loadProfileView = () =>
+  import('./components/ProfileView').then((m) => ({ default: m.ProfileView }));
+const loadAdminDashboardView = () =>
+  import('./components/AdminDashboardView').then((m) => ({ default: m.AdminDashboardView }));
+const loadFormulaVaultView = () =>
+  import('./components/FormulaVaultView').then((m) => ({ default: m.FormulaVaultView }));
+const loadAiStudioView = () =>
+  import('./components/AiStudioView').then((m) => ({ default: m.AiStudioView }));
+const loadThreeLabView = () =>
+  import('./components/ThreeLabView').then((m) => ({ default: m.ThreeLabView }));
+const loadCampusMapView = () =>
+  import('./components/CampusMapView').then((m) => ({ default: m.CampusMapView }));
+const loadMonetizationView = () =>
+  import('./components/MonetizationView').then((m) => ({ default: m.MonetizationView }));
+const loadBoardResultPortal = () =>
+  import('./components/BoardResultPortal').then((m) => ({ default: m.BoardResultPortal }));
+
+const FeedView = lazy(loadFeedView);
+const MessagingView = lazy(loadMessagingView);
+const NoticesView = lazy(loadNoticesView);
+const PollsView = lazy(loadPollsView);
+const ResourceLibraryView = lazy(loadResourceLibraryView);
+const AcademicHubView = lazy(loadAcademicHubView);
+const GamingZoneView = lazy(loadGamingZoneView);
+const DirectoryView = lazy(loadDirectoryView);
+const ProfileView = lazy(loadProfileView);
+const AdminDashboardView = lazy(loadAdminDashboardView);
+const FormulaVaultView = lazy(loadFormulaVaultView);
+const AiStudioView = lazy(loadAiStudioView);
+const ThreeLabView = lazy(loadThreeLabView);
+const CampusMapView = lazy(loadCampusMapView);
+const MonetizationView = lazy(loadMonetizationView);
+const BoardResultPortal = lazy(loadBoardResultPortal);
+
 const AuthGate = lazy(() =>
   import('./components/AuthGate').then((m) => ({ default: m.AuthGate }))
-);
-const FeedView = lazy(() =>
-  import('./components/FeedView').then((m) => ({ default: m.FeedView }))
 );
 const BiometricLockGate = lazy(() =>
   import('./components/BiometricLockGate').then((m) => ({ default: m.BiometricLockGate }))
@@ -183,12 +191,6 @@ const StudyCommandPalette = lazy(() =>
     default: m.StudyCommandPalette,
   }))
 );
-const MonetizationView = lazy(() =>
-  import('./components/MonetizationView').then((m) => ({ default: m.MonetizationView }))
-);
-const BoardResultPortal = lazy(() =>
-  import('./components/BoardResultPortal').then((m) => ({ default: m.BoardResultPortal }))
-);
 
 type NavTab =
   | 'feed'
@@ -207,6 +209,35 @@ type NavTab =
   | 'directory'
   | 'profile'
   | 'admin';
+
+const TAB_PREFETCH_LOADERS: Record<NavTab, () => Promise<unknown>> = {
+  feed: loadFeedView,
+  messages: loadMessagingView,
+  notices: loadNoticesView,
+  polls: loadPollsView,
+  resources: loadResourceLibraryView,
+  hub: loadAcademicHubView,
+  formulas: loadFormulaVaultView,
+  results: loadBoardResultPortal,
+  'ai-studio': loadAiStudioView,
+  lab3d: loadThreeLabView,
+  'campus-map': loadCampusMapView,
+  games: loadGamingZoneView,
+  monetize: loadMonetizationView,
+  directory: loadDirectoryView,
+  profile: loadProfileView,
+  admin: loadAdminDashboardView,
+};
+
+const prefetchedTabs = new Set<NavTab>();
+
+function prefetchTab(tab: NavTab) {
+  if (prefetchedTabs.has(tab)) return;
+  prefetchedTabs.add(tab);
+  void TAB_PREFETCH_LOADERS[tab]().catch(() => {
+    prefetchedTabs.delete(tab);
+  });
+}
 
 const VALID_TABS: ReadonlySet<NavTab> = new Set([
   'feed',
@@ -336,6 +367,33 @@ export default function AuthenticatedApp({
       setAuthScreenMode(initialAuthScreenMode);
     }
   }, [initialAuthScreenMode]);
+
+  useEffect(() => {
+    if (!currentUser || backgroundProbeOnly || typeof window === 'undefined') return;
+    const idlePrefetchTabs: NavTab[] = [
+      'hub',
+      'formulas',
+      'resources',
+      'ai-studio',
+      'results',
+      'messages',
+    ];
+    const runPrefetch = () => {
+      idlePrefetchTabs.forEach((t, idx) => {
+        window.setTimeout(() => prefetchTab(t), idx * 140);
+      });
+    };
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const idleId = w.requestIdleCallback(runPrefetch, { timeout: 1500 });
+      return () => w.cancelIdleCallback?.(idleId);
+    }
+    const timer = window.setTimeout(runPrefetch, 900);
+    return () => window.clearTimeout(timer);
+  }, [currentUser, backgroundProbeOnly]);
 
   const [pinnedNotices, setPinnedNotices] = useState<Notice[]>([]);
   const [allNotices, setAllNotices] = useState<Notice[]>([]);
@@ -1741,30 +1799,62 @@ export default function AuthenticatedApp({
     );
   }
 
-  const navItems: Array<{ id: NavTab; label: string; icon: typeof Home; adminOnly?: boolean }> = [
-    { id: 'feed', label: bn ? 'স্টাডি ফিড' : 'Study Feed', icon: Home },
-    { id: 'messages', label: bn ? 'মেসেজ' : 'Messages', icon: MessageCircle },
-    { id: 'hub', label: bn ? 'একাডেমিক হাব' : 'Academic Hub', icon: GraduationCap },
-    { id: 'formulas', label: bn ? 'সূত্র ভাণ্ডার' : 'Formula Vault', icon: Atom },
-    { id: 'results', label: bn ? 'বোর্ড রেজাল্ট' : 'Board Results', icon: FileCheck2 },
-    { id: 'ai-studio', label: bn ? 'AI স্টাডি স্টুডিও' : 'AI Study Studio', icon: Sparkles },
-    { id: 'lab3d', label: bn ? '3D বিজ্ঞান ল্যাব' : '3D Science Lab', icon: Box },
-    { id: 'campus-map', label: bn ? 'ক্যাম্পাস ম্যাপ' : 'Campus Map', icon: MapPin },
-    { id: 'resources', label: bn ? 'রিসোর্স লাইব্রেরি' : 'Resources', icon: BookOpen },
-    { id: 'notices', label: bn ? 'নোটিশ বোর্ড' : 'Notices', icon: Megaphone },
-    { id: 'polls', label: bn ? 'পোলস' : 'Polls', icon: BarChart3 },
-    { id: 'games', label: bn ? 'ব্রেক এরিনা' : 'Break Arena', icon: Gamepad2 },
-    { id: 'monetize', label: bn ? 'প্রো, সাপোর্ট ও আয়' : 'Pro, Support & Earn', icon: Crown },
-    { id: 'directory', label: bn ? 'শিক্ষার্থী তালিকা' : 'Students', icon: Users },
-    { id: 'profile', label: bn ? 'প্রোফাইল' : 'Profile', icon: UserIcon },
+  type NavGroup = 'study' | 'labs' | 'community';
+
+  const navItems: Array<{
+    id: NavTab;
+    label: string;
+    icon: typeof Home;
+    group: NavGroup;
+    adminOnly?: boolean;
+  }> = [
+    { id: 'feed', label: bn ? 'স্টাডি ফিড' : 'Study Feed', icon: Home, group: 'study' },
+    { id: 'hub', label: bn ? 'একাডেমিক হাব' : 'Academic Hub', icon: GraduationCap, group: 'study' },
+    { id: 'formulas', label: bn ? 'সূত্র ভাণ্ডার' : 'Formula Vault', icon: Atom, group: 'study' },
+    { id: 'resources', label: bn ? 'রিসোর্স লাইব্রেরি' : 'Resources', icon: BookOpen, group: 'study' },
+    { id: 'ai-studio', label: bn ? 'AI স্টাডি স্টুডিও' : 'AI Study Studio', icon: Sparkles, group: 'labs' },
+    { id: 'results', label: bn ? 'বোর্ড রেজাল্ট' : 'Board Results', icon: FileCheck2, group: 'labs' },
+    { id: 'lab3d', label: bn ? '3D বিজ্ঞান ল্যাব' : '3D Science Lab', icon: Box, group: 'labs' },
+    { id: 'campus-map', label: bn ? 'ক্যাম্পাস ম্যাপ' : 'Campus Map', icon: MapPin, group: 'labs' },
+    { id: 'games', label: bn ? 'ব্রেক এরিনা' : 'Break Arena', icon: Gamepad2, group: 'labs' },
+    { id: 'messages', label: bn ? 'মেসেজ' : 'Messages', icon: MessageCircle, group: 'community' },
+    { id: 'notices', label: bn ? 'নোটিশ বোর্ড' : 'Notices', icon: Megaphone, group: 'community' },
+    { id: 'polls', label: bn ? 'পোলস' : 'Polls', icon: BarChart3, group: 'community' },
+    { id: 'directory', label: bn ? 'শিক্ষার্থী তালিকা' : 'Students', icon: Users, group: 'community' },
+    { id: 'monetize', label: bn ? 'প্রো, সাপোর্ট ও আয়' : 'Pro, Support & Earn', icon: Crown, group: 'community' },
+    { id: 'profile', label: bn ? 'প্রোফাইল' : 'Profile', icon: UserIcon, group: 'community' },
     ...(currentUser?.role === 'admin'
-      ? [{ id: 'admin' as NavTab, label: bn ? 'অ্যাডমিন' : 'Admin', icon: ShieldCheck, adminOnly: true }]
+      ? [
+          {
+            id: 'admin' as NavTab,
+            label: bn ? 'অ্যাডমিন' : 'Admin',
+            icon: ShieldCheck,
+            group: 'community' as NavGroup,
+            adminOnly: true,
+          },
+        ]
       : []),
   ];
+
+  const navGroupLabels: Record<NavGroup, string> = {
+    study: bn ? 'মূল পড়াশোনা' : 'Study Workspace',
+    labs: bn ? 'ল্যাব, রেজাল্ট ও AI' : 'AI, Labs & Results',
+    community: bn ? 'কমিউনিটি ও অ্যাকাউন্ট' : 'Community & Account',
+  };
 
   const visibleNavItems = focusMode
     ? navItems.filter((item) => item.id !== 'feed' && item.id !== 'games')
     : navItems;
+
+  const groupedNavSections: Array<{ group: NavGroup; label: string; items: typeof visibleNavItems }> = (
+    ['study', 'labs', 'community'] as const
+  )
+    .map((group) => ({
+      group,
+      label: navGroupLabels[group],
+      items: visibleNavItems.filter((item) => item.group === group),
+    }))
+    .filter((section) => section.items.length > 0);
 
   const mobileTabIds: readonly NavTab[] = focusMode
     ? ['hub', 'messages', 'formulas', 'ai-studio', 'resources']
@@ -1775,7 +1865,6 @@ export default function AuthenticatedApp({
 
   const mobileQuickLinks: Array<{ id: NavTab; label: string; icon: typeof Home }> = [
     { id: 'results', label: bn ? 'রেজাল্ট' : 'Results', icon: FileCheck2 },
-    { id: 'monetize', label: bn ? 'সাপোর্ট ও আয়' : 'Support & Earn', icon: Crown },
     { id: 'resources', label: bn ? 'রিসোর্স' : 'Resources', icon: BookOpen },
     { id: 'lab3d', label: bn ? '3D ল্যাব' : '3D Lab', icon: Box },
     { id: 'campus-map', label: bn ? 'ম্যাপ' : 'Campus Map', icon: MapPin },
@@ -1783,6 +1872,7 @@ export default function AuthenticatedApp({
     { id: 'polls', label: bn ? 'পোলস' : 'Polls', icon: BarChart3 },
     { id: 'games', label: bn ? 'গেমস' : 'Games', icon: Gamepad2 },
     { id: 'directory', label: bn ? 'শিক্ষার্থী' : 'Students', icon: Users },
+    { id: 'monetize', label: bn ? 'সাপোর্ট ও আয়' : 'Support & Earn', icon: Crown },
   ];
   const visibleMobileQuickLinks = focusMode
     ? mobileQuickLinks.filter((item) => item.id !== 'games')
@@ -1918,43 +2008,52 @@ export default function AuthenticatedApp({
             </button>
           </div>
 
-          <nav className="space-y-1">
-            {visibleNavItems.map((item) => {
-              const Icon = item.icon;
-              const isActive =
-                activeTab === item.id &&
-                (item.id !== 'profile' || profileUserId === null || profileUserId === currentUser?.id);
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    if (item.id === 'profile' && currentUser) setProfileUserId(currentUser.id);
-                    if (item.id === 'messages') setDmPeerId(null);
-                    setActiveTab(item.id);
-                  }}
-                  className={`btn-press w-full flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
-                    isActive
-                      ? 'bg-violet-600 text-white shadow-sm shadow-violet-600/20'
-                      : 'text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-900'
-                  }`}
-                >
-                  <span className="flex items-center gap-3">
-                    <Icon className="h-4 w-4 shrink-0" />
-                    <span>{item.label}</span>
-                  </span>
-                  {item.id === 'messages' && unreadDmCount > 0 && (
-                    <span
-                      className={`font-mono text-[11px] font-bold px-1.5 py-0.5 rounded-md tabular-nums ${
-                        isActive ? 'bg-white/20 text-white' : 'bg-violet-600 text-white'
+          <nav className="space-y-4">
+            {groupedNavSections.map((section) => (
+              <div key={section.group} className="space-y-1">
+                <p className="px-3.5 text-[10px] font-bold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                  {section.label}
+                </p>
+                {section.items.map((item) => {
+                  const Icon = item.icon;
+                  const isActive =
+                    activeTab === item.id &&
+                    (item.id !== 'profile' || profileUserId === null || profileUserId === currentUser?.id);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onMouseEnter={() => prefetchTab(item.id)}
+                      onFocus={() => prefetchTab(item.id)}
+                      onClick={() => {
+                        if (item.id === 'profile' && currentUser) setProfileUserId(currentUser.id);
+                        if (item.id === 'messages') setDmPeerId(null);
+                        setActiveTab(item.id);
+                      }}
+                      className={`btn-press w-full flex items-center justify-between gap-3 rounded-xl px-3.5 py-2 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        isActive
+                          ? 'bg-violet-600 text-white shadow-sm shadow-violet-600/20'
+                          : 'text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-900'
                       }`}
                     >
-                      {unreadDmCount}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+                      <span className="flex items-center gap-3 min-w-0">
+                        <Icon className="h-4 w-4 shrink-0" />
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                      {item.id === 'messages' && unreadDmCount > 0 && (
+                        <span
+                          className={`font-mono text-[11px] font-bold px-1.5 py-0.5 rounded-md tabular-nums ${
+                            isActive ? 'bg-white/20 text-white' : 'bg-violet-600 text-white'
+                          }`}
+                        >
+                          {unreadDmCount}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
           </nav>
         </div>
 
@@ -2143,8 +2242,10 @@ export default function AuthenticatedApp({
                 <button
                   key={item.id}
                   type="button"
+                  onMouseEnter={() => prefetchTab(item.id)}
+                  onFocus={() => prefetchTab(item.id)}
                   onClick={() => setActiveTab(item.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                  className={`btn-press inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
                     isActive
                       ? 'bg-violet-600 text-white'
                       : 'bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300'
@@ -2359,7 +2460,16 @@ export default function AuthenticatedApp({
           <ErrorBoundary>
             <Suspense
               fallback={
-                <div className="p-10 text-center text-xs text-zinc-500">Loading workspace...</div>
+                <div className="p-5 sm:p-6 space-y-4">
+                  <div className="h-24 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 p-4 flex flex-col justify-between">
+                    <div className="h-3 w-36 rounded bg-zinc-200 dark:bg-zinc-800" />
+                    <div className="h-5 w-2/3 rounded bg-zinc-200 dark:bg-zinc-800" />
+                  </div>
+                  <div className="grid sm:grid-cols-2 gap-3">
+                    <div className="h-28 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/40" />
+                    <div className="h-28 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/40" />
+                  </div>
+                </div>
               }
             >
               <div key={activeTab} className="tab-reveal">
@@ -2773,6 +2883,8 @@ export default function AuthenticatedApp({
               <button
                 key={item.id}
                 type="button"
+                onMouseEnter={() => prefetchTab(item.id)}
+                onFocus={() => prefetchTab(item.id)}
                 onClick={() => {
                   if (item.id === 'messages') setDmPeerId(null);
                   setActiveTab(item.id);

@@ -25,6 +25,7 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react
 import type { AppLanguage } from '../data/hscBanglaTranslations';
 import {
   CANONICAL_ORIGIN,
+  HOME_FAQS,
   PUBLIC_CHAPTERS,
   PUBLIC_GUIDES,
   PUBLIC_HSC_HUBS,
@@ -979,6 +980,33 @@ export function PublicSeoPortal({
                     </a>
                   ))}
                 </div>
+              </div>
+            </section>
+
+            {/* Bilingual Frequently Asked Questions (synced with FAQPage Schema) */}
+            <section className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-6 space-y-4">
+              <div className="flex items-center gap-2">
+                <HelpCircle className="h-5 w-5 text-violet-500" />
+                <h2 className="font-display text-lg font-bold">
+                  {isBn
+                    ? 'HSC শিক্ষার্থী ও অভিভাবকদের সাধারণ প্রশ্নোত্তর'
+                    : 'HSC Bangladesh Platform — Frequently Asked Questions'}
+                </h2>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {HOME_FAQS.map((faq) => (
+                  <article
+                    key={faq.q}
+                    className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/40 p-4 space-y-1.5"
+                  >
+                    <h3 className="font-display text-sm font-bold text-zinc-950 dark:text-zinc-50">
+                      {isBn ? faq.qBn : faq.q}
+                    </h3>
+                    <p className="text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                      {isBn ? faq.aBn : faq.a}
+                    </p>
+                  </article>
+                ))}
               </div>
             </section>
           </>

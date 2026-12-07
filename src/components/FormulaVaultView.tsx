@@ -3,23 +3,29 @@ import {
   Bookmark,
   BookmarkCheck,
   Calculator,
+  Camera,
+  Check,
   CheckCircle2,
   ClipboardCheck,
   Compass,
+  Copy,
   Cpu,
   FlaskConical,
   GraduationCap,
+  Loader2,
   Play,
   Plus,
   RotateCcw,
   Search,
+  Sparkles,
   Timer,
   Trash2,
   Trophy,
+  X,
   XCircle,
   Zap,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   translateConstantEntry,
   translateFormulaEntry,
@@ -42,7 +48,9 @@ import {
   addStudyLogSql,
   fetchStudySummary,
   recordExamAttemptSql,
+  searchStudySemantic,
   toggleSavedFormulaSql,
+  type SemanticSearchMatch,
   type SqlExamAttempt,
 } from '../lib/studyApi';
 import { cacheFormulaVaultOffline } from '../lib/pushClient';
@@ -223,10 +231,17 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
   );
   const [offlineSwReady, setOfflineSwReady] = useState(false);
 
-  // Formula Vault Filters
+  // Formula Vault Filters & Semantic Finder
   const [streamFilter, setStreamFilter] = useState<HscStreamFilter>('All');
+  const [subjectFilter, setSubjectFilter] = useState<string>('All');
   const [queryText, setQueryText] = useState('');
   const [savedOnly, setSavedOnly] = useState(false);
+  const [copiedFormulaId, setCopiedFormulaId] = useState<string | null>(null);
+  const [semanticMatches, setSemanticMatches] = useState<SemanticSearchMatch[] | null>(null);
+  const [semanticLoading, setSemanticLoading] = useState(false);
+  const [semanticError, setSemanticError] = useState('');
+  const [semanticPhotoLabel, setSemanticPhotoLabel] = useState('');
+  const semanticFileRef = useRef<HTMLInputElement | null>(null);
 
   // Periodic Table state
   const [elementQuery, setElementQuery] = useState('');
@@ -450,10 +465,107 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
     }
   };
 
+  const handleCopyFormula = async (id: string, formulaText: string) => {
+    try {
+      await navigator.clipboard.writeText(formulaText);
+      setCopiedFormulaId(id);
+      window.setTimeout(() => {
+        setCopiedFormulaId((prev) => (prev === id ? null : prev));
+      }, 1800);
+    } catch {
+      // ignore clipboard restrictions
+    }
+  };
+
+  const runSemanticFormulaFinder = async (file?: File) => {
+    const trimmed = queryText.trim();
+    if (!trimmed && !file) {
+      setSemanticError(
+        bn
+          ? 'ধারণা লিখুন বা সমস্যার ছবি আপলোড করুন।'
+          : 'Type a concept or upload an equation photo to match.'
+      );
+      return;
+    }
+    setSemanticLoading(true);
+    setSemanticError('');
+    try {
+      let mediaBase64: string | undefined;
+      let mediaMimeType: string | undefined;
+      if (file) {
+        if (file.size > 2.5 * 1024 * 1024) {
+          throw new Error(bn ? 'ছবির আকার ২.৫ MB-এর কম হতে হবে।' : 'Photo must be under 2.5 MB.');
+        }
+        setSemanticPhotoLabel(file.name);
+        mediaMimeType = file.type || 'image/jpeg';
+        mediaBase64 = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const raw = String(reader.result || '');
+            const comma = raw.indexOf(',');
+            resolve(comma >= 0 ? raw.slice(comma + 1) : raw);
+          };
+          reader.onerror = () => reject(new Error('Failed to read image file.'));
+          reader.readAsDataURL(file);
+        });
+      }
+      const res = await searchStudySemantic({
+        query: trimmed || undefined,
+        mediaBase64,
+        mediaMimeType,
+        category: 'formula',
+        topK: 8,
+      });
+      setSemanticMatches(res.matches);
+    } catch (err) {
+      setSemanticError(
+        err instanceof Error
+          ? err.message
+          : bn
+            ? 'AI সূত্র খোঁজা ব্যর্থ হয়েছে।'
+            : 'Semantic formula search failed.'
+      );
+    } finally {
+      setSemanticLoading(false);
+    }
+  };
+
+  const semanticScoreById = useMemo(() => {
+    const map = new Map<string, number>();
+    if (semanticMatches) {
+      for (const m of semanticMatches) {
+        map.set(m.id, m.score);
+      }
+    }
+    return map;
+  }, [semanticMatches]);
+
+  const matchesSubjectChip = (subject: string, chip: string): boolean => {
+    if (chip === 'All') return true;
+    const s = subject.toLowerCase();
+    if (chip === 'Physics') return s.includes('physics');
+    if (chip === 'Chemistry') return s.includes('chemistry');
+    if (chip === 'Higher Math') return s.includes('math');
+    if (chip === 'Biology') return s.includes('biology');
+    if (chip === 'ICT') return s.includes('ict');
+    if (chip === 'Commerce') return s.includes('accounting') || s.includes('finance');
+    if (chip === 'Humanities') return s.includes('economics');
+    if (chip === 'Bangla & English') return s.includes('bangla') || s.includes('english');
+    return true;
+  };
+
   const filteredFormulas = useMemo(() => {
+    if (semanticMatches && semanticMatches.length > 0) {
+      const rankMap = new Map<string, number>();
+      semanticMatches.forEach((m, idx) => rankMap.set(m.id, idx));
+      return HSC_FORMULAS.filter((item) => rankMap.has(item.id)).sort(
+        (a, b) => (rankMap.get(a.id) ?? 999) - (rankMap.get(b.id) ?? 999)
+      );
+    }
     const q = queryText.trim().toLowerCase();
     return HSC_FORMULAS.filter((item) => {
       if (streamFilter !== 'All' && item.stream !== streamFilter) return false;
+      if (!matchesSubjectChip(item.subject, subjectFilter)) return false;
       if (savedOnly && !savedFormulaIds.has(item.id)) return false;
       if (!q) return true;
       const bnMeta = translateFormulaEntry(item, 'bn');
@@ -462,13 +574,14 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
         item.subject.toLowerCase().includes(q) ||
         item.chapter.toLowerCase().includes(q) ||
         item.formula.toLowerCase().includes(q) ||
+        item.variables.toLowerCase().includes(q) ||
         (item.banglaTitle || '').toLowerCase().includes(q) ||
         bnMeta.subject.toLowerCase().includes(q) ||
         bnMeta.chapter.toLowerCase().includes(q) ||
         bnMeta.variables.toLowerCase().includes(q)
       );
     });
-  }, [streamFilter, queryText, savedOnly, savedFormulaIds]);
+  }, [streamFilter, subjectFilter, queryText, savedOnly, savedFormulaIds, semanticMatches]);
 
   const filteredElements = useMemo(() => {
     const q = elementQuery.trim().toLowerCase();
@@ -1204,52 +1317,188 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
 
       {/* TAB 1: FORMULAS & CONSTANTS */}
       {activeTab === 'formulas' && (
-        <div className="space-y-6">
-          <div className="flex flex-wrap items-center gap-2.5">
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-center gap-2">
             <div className="relative flex-1 min-w-[220px]">
               <Search className="h-4 w-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={queryText}
-                onChange={(e) => setQueryText(e.target.value)}
+                onChange={(e) => {
+                  setQueryText(e.target.value);
+                  if (semanticMatches) setSemanticMatches(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && queryText.trim().length > 3 && !isOffline) {
+                    void runSemanticFormulaFinder();
+                  }
+                }}
                 placeholder={
                   bn
-                    ? 'পদার্থ, রসায়ন, গণিত, হিসাববিজ্ঞান, ICT, বাংলা বা ইংরেজি সূত্র খুঁজুন...'
-                    : 'Search Physics, Chemistry, Math, Accounting, ICT, Bangla, English...'
+                    ? 'সূত্র খুঁজুন বা প্রশ্ন লিখুন (যেমন: "কৈশিক নলে পানি ওঠে কেন")...'
+                    : 'Search formula or concept (e.g. "projectile height or Carnot efficiency")...'
                 }
-                className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60 pl-9 pr-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-violet-500"
+                className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60 pl-9 pr-8 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-violet-500"
               />
+              {queryText && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQueryText('');
+                    setSemanticMatches(null);
+                    setSemanticPhotoLabel('');
+                    setSemanticError('');
+                  }}
+                  aria-label="Clear search"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
 
             <button
               type="button"
-              onClick={() => setSavedOnly((v) => !v)}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold border transition-colors whitespace-nowrap ${
+              disabled={semanticLoading || isOffline}
+              onClick={() => void runSemanticFormulaFinder()}
+              className="btn-press inline-flex items-center gap-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 px-3 py-2 text-xs font-semibold text-white whitespace-nowrap shrink-0"
+            >
+              {semanticLoading ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5" />
+              )}
+              <span>{bn ? 'AI স্মার্ট ম্যাচ' : 'AI Concept Match'}</span>
+            </button>
+
+            <input
+              ref={semanticFileRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (file) void runSemanticFormulaFinder(file);
+              }}
+            />
+            <button
+              type="button"
+              disabled={semanticLoading || isOffline}
+              onClick={() => semanticFileRef.current?.click()}
+              title={bn ? 'অঙ্কের ছবি দিয়ে সূত্র খুঁজুন' : 'Match formula from equation photo'}
+              className="btn-press inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 hover:border-violet-500 disabled:opacity-50 px-3 py-2 text-xs font-semibold text-zinc-700 dark:text-zinc-200 whitespace-nowrap shrink-0"
+            >
+              <Camera className="h-3.5 w-3.5 text-violet-500" />
+              <span className="hidden sm:inline">{bn ? 'ছবি দিয়ে খুঁজুন' : 'Photo Match'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSemanticMatches(null);
+                setSavedOnly((v) => !v);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 ${
                 savedOnly
                   ? 'border-violet-600 bg-violet-600/10 text-violet-600 dark:text-violet-400'
                   : 'border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300'
               }`}
             >
               <BookmarkCheck className="h-3.5 w-3.5" />
-              {bn ? `সংরক্ষিত (${savedFormulaIds.size})` : `Saved Only (${savedFormulaIds.size})`}
+              {bn ? `সংরক্ষিত (${savedFormulaIds.size})` : `Saved (${savedFormulaIds.size})`}
             </button>
           </div>
 
-          <div className="flex flex-wrap gap-1.5">
-            {STREAM_FILTERS.map((s) => (
+          {semanticError && (
+            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-700 dark:text-rose-300">
+              {semanticError}
+            </div>
+          )}
+
+          {semanticMatches && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-violet-500/30 bg-violet-500/10 px-3.5 py-2 text-xs">
+              <div className="flex items-center gap-2 text-violet-800 dark:text-violet-200">
+                <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  {bn
+                    ? `AI সেমান্টিক ম্যাচ সক্রিয় (${filteredFormulas.length}টি সূত্র প্রাসঙ্গিকতার ক্রমানুসারে)${semanticPhotoLabel ? ` · ${semanticPhotoLabel}` : ''}`
+                    : `AI Semantic Ranking Active (${filteredFormulas.length} formulas matched by meaning)${semanticPhotoLabel ? ` · ${semanticPhotoLabel}` : ''}`}
+                </span>
+              </div>
               <button
-                key={s}
                 type="button"
-                onClick={() => setStreamFilter(s)}
-                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-                  streamFilter === s
-                    ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
-                    : 'bg-zinc-100 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
-                }`}
+                onClick={() => {
+                  setSemanticMatches(null);
+                  setSemanticPhotoLabel('');
+                }}
+                className="font-semibold text-violet-700 dark:text-violet-300 hover:underline whitespace-nowrap"
               >
-                {translateStreamLabel(s, lang)}
+                {bn ? 'সব সূত্র দেখুন' : 'Reset to All'}
               </button>
-            ))}
+            </div>
+          )}
+
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-1.5">
+                {STREAM_FILTERS.map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    onClick={() => {
+                      setSemanticMatches(null);
+                      setStreamFilter(s);
+                    }}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      streamFilter === s && !semanticMatches
+                        ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
+                        : 'bg-zinc-100 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+                    }`}
+                  >
+                    {translateStreamLabel(s, lang)}
+                  </button>
+                ))}
+              </div>
+              <span className="font-mono text-[11px] text-zinc-500 tabular-nums">
+                {bn
+                  ? `দেখানো হচ্ছে ${filteredFormulas.length} / ${HSC_FORMULAS.length} সূত্র`
+                  : `Showing ${filteredFormulas.length} of ${HSC_FORMULAS.length} formulas`}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+              {[
+                { id: 'All', en: 'All Subjects', bn: 'সব বিষয়' },
+                { id: 'Physics', en: 'Physics', bn: 'পদার্থবিজ্ঞান' },
+                { id: 'Chemistry', en: 'Chemistry', bn: 'রসায়ন' },
+                { id: 'Higher Math', en: 'Higher Math', bn: 'উচ্চতর গণিত' },
+                { id: 'Biology', en: 'Biology', bn: 'জীববিজ্ঞান' },
+                { id: 'ICT', en: 'HSC ICT', bn: 'ICT' },
+                { id: 'Commerce', en: 'Accounting & Finance', bn: 'হিসাব ও ফিন্যান্স' },
+                { id: 'Humanities', en: 'Economics', bn: 'অর্থনীতি' },
+                { id: 'Bangla & English', en: 'Bangla & English', bn: 'বাংলা ও ইংরেজি' },
+              ].map((chip) => {
+                const selected = subjectFilter === chip.id && !semanticMatches;
+                return (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    onClick={() => {
+                      setSemanticMatches(null);
+                      setSubjectFilter(chip.id);
+                    }}
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      selected
+                        ? 'border-violet-600 bg-violet-600/15 text-violet-700 dark:text-violet-300'
+                        : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-zinc-600 dark:text-zinc-400 hover:border-violet-400'
+                    }`}
+                  >
+                    {bn ? chip.bn : chip.en}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {filteredFormulas.length === 0 ? (
@@ -1262,18 +1511,27 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {filteredFormulas.map((entry) => {
                 const isSaved = savedFormulaIds.has(entry.id);
+                const isCopied = copiedFormulaId === entry.id;
+                const matchScore = semanticScoreById.get(entry.id);
                 const t = translateFormulaEntry(entry, lang);
                 return (
                   <article
                     key={entry.id}
                     className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/40 p-4 flex flex-col justify-between gap-3"
                   >
-                    <div className="space-y-2">
+                    <div className="space-y-2.5">
                       <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <span className="text-[11px] font-semibold text-violet-600 dark:text-violet-400">
-                            {t.subject} · {t.chapter}
-                          </span>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold text-violet-600 dark:text-violet-400">
+                            <span>
+                              {t.subject} · {t.chapter}
+                            </span>
+                            {typeof matchScore === 'number' && (
+                              <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400 tabular-nums">
+                                {Math.max(1, Math.round(matchScore * 100))}% match
+                              </span>
+                            )}
+                          </div>
                           <h3 className="font-display text-sm font-bold text-zinc-950 dark:text-zinc-50 mt-0.5">
                             {t.title}
                           </h3>
@@ -1283,29 +1541,43 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
                             </p>
                           )}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => void handleToggleFormula(entry)}
-                          title={
-                            isSaved
-                              ? bn
-                                ? 'সংরক্ষণ তালিকা থেকে সরান'
-                                : 'Remove from Saved Formulas'
-                              : bn
-                                ? 'ক্লাউড SQL-এ সূত্র সংরক্ষণ করুন'
-                                : 'Save formula to Cloud SQL'
-                          }
-                          className={`shrink-0 h-8 w-8 rounded-xl border flex items-center justify-center transition-colors ${
-                            isSaved
-                              ? 'border-violet-600 bg-violet-600 text-white'
-                              : 'border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-violet-600'
-                          }`}
-                        >
-                          {isSaved ? <BookmarkCheck className="h-4 w-4" /> : <Bookmark className="h-4 w-4" />}
-                        </button>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyFormula(entry.id, entry.formula)}
+                            title={bn ? 'সূত্র কপি করুন' : 'Copy formula'}
+                            className={`h-8 w-8 rounded-xl border flex items-center justify-center transition-colors ${
+                              isCopied
+                                ? 'border-emerald-500 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                                : 'border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-violet-600'
+                            }`}
+                          >
+                            {isCopied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleFormula(entry)}
+                            title={
+                              isSaved
+                                ? bn
+                                  ? 'সংরক্ষণ তালিকা থেকে সরান'
+                                  : 'Remove from Saved Formulas'
+                                : bn
+                                  ? 'ক্লাউড SQL-এ সূত্র সংরক্ষণ করুন'
+                                  : 'Save formula to Cloud SQL'
+                            }
+                            className={`h-8 w-8 rounded-xl border flex items-center justify-center transition-colors ${
+                              isSaved
+                                ? 'border-violet-600 bg-violet-600 text-white'
+                                : 'border-zinc-200 dark:border-zinc-800 text-zinc-500 hover:text-violet-600'
+                            }`}
+                          >
+                            {isSaved ? <BookmarkCheck className="h-4 w-4" /> : <Bookmark className="h-4 w-4" />}
+                          </button>
+                        </div>
                       </div>
 
-                      <div className="rounded-xl bg-zinc-950 text-emerald-300 font-mono text-xs p-3 overflow-x-auto leading-relaxed border border-zinc-800">
+                      <div className="rounded-xl bg-zinc-950 text-emerald-300 font-mono text-xs p-3 overflow-x-auto leading-relaxed border border-zinc-800 select-all">
                         {entry.formula}
                       </div>
 
@@ -1318,13 +1590,13 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
                     </div>
 
                     <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 space-y-1 text-[11px]">
-                      <p className="text-zinc-500">
+                      <p className="text-zinc-500 dark:text-zinc-400">
                         <strong className="text-zinc-700 dark:text-zinc-300">
                           {bn ? 'একক / স্কেল:' : 'Unit / Scale:'}
                         </strong>{' '}
                         {t.siUnit}
                       </p>
-                      <p className="text-amber-700 dark:text-amber-300">
+                      <p className="text-amber-700 dark:text-amber-300 leading-relaxed">
                         <strong>{bn ? 'বোর্ড পরীক্ষার টিপস:' : 'Board Exam Tip:'}</strong>{' '}
                         {t.boardTip}
                       </p>

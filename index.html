@@ -14,8 +14,12 @@
       name="keywords"
       content="HSC, HSC Ultimate OS, Bangladesh HSC, HSC 2027, HSC result check Bangladesh, HSC marksheet download, HSC Science, HSC Humanities, HSC Business Studies, NCTB HSC syllabus, এইচএসসি প্রস্তুতি, এইচএসসি রেজাল্ট"
     />
-    <meta name="robots" content="index, follow" />
+    <meta name="author" content="HSC Ultimate OS Editorial Team" />
+    <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1" />
     <link rel="canonical" href="https://hsc-os.ai.studio/" />
+    <link rel="alternate" hreflang="en" href="https://hsc-os.ai.studio/" />
+    <link rel="alternate" hreflang="bn" href="https://hsc-os.ai.studio/" />
+    <link rel="alternate" hreflang="x-default" href="https://hsc-os.ai.studio/" />
     <meta name="theme-color" content="#7c3aed" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -40,6 +44,7 @@
       content="Top Bangladesh HSC platform for Science, Humanities &amp; Business Studies (HSC 2026 &amp; 2027). Study NCTB notes, formulas, MCQ tests &amp; check board results."
     />
     <meta property="og:image" content="https://hsc-os.ai.studio/hsc-logo.svg" />
+    <meta property="og:image:type" content="image/svg+xml" />
     <meta property="og:image:alt" content="HSC Ultimate OS — Bangladesh HSC Notes, Syllabus &amp; Results" />
 
     <meta name="twitter:card" content="summary_large_image" />
@@ -66,7 +71,22 @@
             }
           },
           {
+            "@type": "WebSite",
+            "@id": "https://hsc-os.ai.studio/#website",
+            "url": "https://hsc-os.ai.studio/",
+            "name": "HSC Ultimate OS",
+            "alternateName": ["HSC Ultimate", "HSC UOS", "HSC OS Bangladesh"],
+            "inLanguage": ["en", "bn"],
+            "publisher": { "@id": "https://hsc-os.ai.studio/#organization" },
+            "potentialAction": {
+              "@type": "SearchAction",
+              "target": "https://hsc-os.ai.studio/?q={search_term_string}",
+              "query-input": "required name=search_term_string"
+            }
+          },
+          {
             "@type": "WebApplication",
+            "@id": "https://hsc-os.ai.studio/#webapp",
             "name": "HSC Ultimate OS",
             "alternateName": ["HSC Ultimate", "HSC UOS", "HSC OS Bangladesh"],
             "url": "https://hsc-os.ai.studio/",
@@ -79,6 +99,27 @@
               "price": "0",
               "priceCurrency": "USD"
             }
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Which HSC groups and subjects are covered on HSC Ultimate OS?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "All Bangladesh NCTB Education Board groups are supported: Science (Physics, Chemistry, Higher Math, Biology), Business Studies, Humanities, and compulsory Bangla, English, and HSC ICT."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How can I check my official HSC or SSC board result and download the marksheet?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Open /hsc/board-result, select your exam (HSC or SSC), year, education board, roll number, registration number, and enter the live official security CAPTCHA to view and download your PDF marksheet."
+                }
+              }
+            ]
           }
         ]
       }

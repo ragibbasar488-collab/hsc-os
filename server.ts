@@ -28,6 +28,8 @@ import {
   matchPublicSeoRoute,
 } from './src/data/publicSeoCatalog.ts';
 import { generateRobotsTxt, generateSitemapXml } from './src/lib/seo.ts';
+import { HSC_FORMULAS, HSC_SYLLABUS_CHAPTERS } from './src/data/hscFormulas.ts';
+import { HSC_PRACTICAL_PDFS } from './src/data/hscPracticalPdfs.ts';
 import { isSqlConfigured } from './src/db/index.ts';
 import {
   addStudyLogForUid,
@@ -2331,6 +2333,362 @@ Return valid JSON matching the requested schema.`,
     }
   });
 
+  // ---------------------------------------------------------------------------
+  // Multimodal Semantic Study Search via Gemini Embedding 2
+  // ---------------------------------------------------------------------------
+  type SemanticCategory = 'formula' | 'practical' | 'syllabus' | 'lab3d' | 'feature';
+  interface SemanticCorpusDoc {
+    id: string;
+    category: SemanticCategory;
+    subject: string;
+    title: string;
+    banglaTitle?: string;
+    subtitle: string;
+    targetTab: 'formulas' | 'resources' | 'lab3d' | 'hub' | 'results' | 'ai-studio' | 'games' | 'messages';
+    extra?: string;
+    embedText: string;
+  }
+
+  const normalizeEmbeddingVec = (values: number[]): number[] => {
+    let normSq = 0;
+    for (let i = 0; i < values.length; i += 1) {
+      normSq += values[i] * values[i];
+    }
+    const inv = normSq > 0 ? 1 / Math.sqrt(normSq) : 0;
+    if (inv === 0) return values;
+    return values.map((v) => v * inv);
+  };
+
+  const dotProductVec = (a: number[], b: number[]): number => {
+    const len = Math.min(a.length, b.length);
+    let sum = 0;
+    for (let i = 0; i < len; i += 1) {
+      sum += a[i] * b[i];
+    }
+    return sum;
+  };
+
+  const buildSemanticCorpusDocs = (): SemanticCorpusDoc[] => {
+    const docs: SemanticCorpusDoc[] = [];
+
+    for (const f of HSC_FORMULAS) {
+      docs.push({
+        id: f.id,
+        category: 'formula',
+        subject: f.subject,
+        title: f.title,
+        banglaTitle: f.banglaTitle,
+        subtitle: `${f.subject} · ${f.chapter} — ${f.formula}`,
+        targetTab: 'formulas',
+        extra: f.formula,
+        embedText: [
+          `HSC Formula (${f.stream}, ${f.subject}, ${f.chapter})`,
+          `Title: ${f.title}${f.banglaTitle ? ` / ${f.banglaTitle}` : ''}`,
+          `Equation: ${f.formula}`,
+          `Variables & Details: ${f.variables}`,
+          `Board Tip: ${f.boardTip}`,
+        ].join('\n'),
+      });
+    }
+
+    for (const s of HSC_SYLLABUS_CHAPTERS) {
+      docs.push({
+        id: s.id,
+        category: 'syllabus',
+        subject: s.subject,
+        title: s.chapter,
+        subtitle: `${s.subject} · ${s.weightage}`,
+        targetTab: 'formulas',
+        embedText: `HSC Syllabus (${s.stream}, ${s.subject}): ${s.chapter}. Weightage: ${s.weightage}. ${s.explanation || ''}`,
+      });
+    }
+
+    for (const p of HSC_PRACTICAL_PDFS) {
+      docs.push({
+        id: p.id,
+        category: 'practical',
+        subject: p.subject,
+        title: p.title,
+        banglaTitle: p.titleBn,
+        subtitle: `${p.code} · ${p.paper} — ${p.formula}`,
+        targetTab: 'resources',
+        extra: p.code,
+        embedText: [
+          `HSC Practical Experiment (${p.subject} / ${p.subjectBn}, ${p.code})`,
+          `Title: ${p.title} / ${p.titleBn}`,
+          `Theory: ${p.theory} ${p.theoryBn}`,
+          `Formula: ${p.formula}`,
+          `Apparatus: ${p.apparatus.join(', ')}`,
+        ].join('\n'),
+      });
+    }
+
+    const staticEntries: SemanticCorpusDoc[] = [
+      {
+        id: 'lab3d-dna',
+        category: 'lab3d',
+        subject: 'Biology 3D Lab',
+        title: 'DNA Double Helix (3D Model)',
+        banglaTitle: 'DNA দ্বিসূত্রক হেলিক্স (3D মডেল)',
+        subtitle: 'Watson-Crick B-DNA structure, hydrogen base pairs A=T and G=C, major/minor groove',
+        targetTab: 'lab3d',
+        extra: 'DNA',
+        embedText: '3D Biology DNA double helix model, nucleotide base pairing Adenine Thymine Guanine Cytosine helix structure.',
+      },
+      {
+        id: 'lab3d-cell',
+        category: 'lab3d',
+        subject: 'Biology 3D Lab',
+        title: 'Eukaryotic Animal Cell (3D Model)',
+        banglaTitle: 'প্রকৃতকোষী প্রাণিকোষ (3D মডেল)',
+        subtitle: 'Interactive organelles: Nucleus, Rough ER, Golgi apparatus, Centrioles, Mitochondria',
+        targetTab: 'lab3d',
+        extra: 'CELL',
+        embedText: '3D Eukaryotic animal cell anatomy nucleus nucleolus golgi body endoplasmic reticulum lysosomes ribosomes.',
+      },
+      {
+        id: 'lab3d-mito',
+        category: 'lab3d',
+        subject: 'Biology 3D Lab',
+        title: 'Mitochondrion Cutaway (3D Model)',
+        banglaTitle: 'মাইটোকন্ড্রিয়া প্রস্থচ্ছেদ (3D মডেল)',
+        subtitle: 'Inner membrane cristae folds, matrix, ATP synthase oxysomes, circular mtDNA',
+        targetTab: 'lab3d',
+        extra: 'MITO',
+        embedText: '3D Mitochondria organelle cellular respiration ATP synthesis cristae inner membrane powerhouse of cell.',
+      },
+      {
+        id: 'lab3d-phage',
+        category: 'lab3d',
+        subject: 'Biology 3D Lab',
+        title: 'Bacteriophage T4 Virus (3D Model)',
+        banglaTitle: 'ব্যাকটেরিওফাজ T4 ভাইরাস (3D মডেল)',
+        subtitle: 'Icosahedral protein capsid head, collar, contractile sheath, baseplate, 6 tail fibers',
+        targetTab: 'lab3d',
+        extra: 'PHAGE',
+        embedText: '3D Bacteriophage T4 virus microbiology lytic cycle capsid head tail fibers DNA injection E. coli.',
+      },
+      {
+        id: 'lab3d-neuron',
+        category: 'lab3d',
+        subject: 'Biology 3D Lab',
+        title: 'Multipolar Motor Neuron (3D Model)',
+        banglaTitle: 'মাল্টিপোলার মোটর নিউরন (3D মডেল)',
+        subtitle: 'Soma, dendrites, Schwann myelin sheath, Nodes of Ranvier, axon terminals',
+        targetTab: 'lab3d',
+        extra: 'NEURON',
+        embedText: '3D Motor neuron nerve cell signal transmission synapse myelin sheath axon dendrite nervous system.',
+      },
+      {
+        id: 'feat-board-result',
+        category: 'feature',
+        subject: 'Official Board Results',
+        title: 'Official HSC & SSC Board Result + Marksheet PDF',
+        banglaTitle: 'অফিসিয়াল HSC ও SSC বোর্ড রেজাল্ট ও মার্কশিট PDF',
+        subtitle: 'Lookup Bangladesh Education Board GPA & subject grades by Roll, Reg, Year & download PDF marksheet',
+        targetTab: 'results',
+        embedText: 'Check official Bangladesh HSC Alim SSC Dakhil exam result marksheet download roll number registration board Dhaka Rajshahi GPA.',
+      },
+      {
+        id: 'feat-offline-quiz',
+        category: 'feature',
+        subject: 'Academic Hub',
+        title: 'Offline Quiz & Pre-Cached MCQ Practice',
+        banglaTitle: 'অফলাইন কুইজ ও প্রি-ক্যাশড MCQ অনুশীলন',
+        subtitle: 'Timed HSC MCQs cached locally for offline exam practice without internet',
+        targetTab: 'hub',
+        embedText: 'Offline quiz practice test without internet cached HSC MCQ drill Pomodoro timer countdown.',
+      },
+      {
+        id: 'feat-ai-studio',
+        category: 'feature',
+        subject: 'AI Study Studio',
+        title: 'AI CQ/MCQ Solver, Photo Problem & PDF Flashcards',
+        banglaTitle: 'AI সৃজনশীল/MCQ সমাধান ও PDF ফ্ল্যাশকার্ড',
+        subtitle: 'Snap math/physics photo, generate vector diagrams, turn chapter PDFs into flip flashcards',
+        targetTab: 'ai-studio',
+        embedText: 'Gemini AI study tutor solve creative question CQ MCQ snap math physics photo diagram PDF flashcards Bangla English.',
+      },
+    ];
+
+    docs.push(...staticEntries);
+    return docs;
+  };
+
+  interface IndexedSemanticDoc {
+    doc: SemanticCorpusDoc;
+    vector: number[];
+  }
+
+  let semanticCorpusCache: IndexedSemanticDoc[] | null = null;
+  let semanticIndexPromise: Promise<IndexedSemanticDoc[]> | null = null;
+
+  const ensureSemanticIndex = async (ai: GoogleGenAI): Promise<IndexedSemanticDoc[]> => {
+    if (semanticCorpusCache && semanticCorpusCache.length > 0) {
+      return semanticCorpusCache;
+    }
+    if (semanticIndexPromise) {
+      return semanticIndexPromise;
+    }
+
+    semanticIndexPromise = (async () => {
+      const docs = buildSemanticCorpusDocs();
+      const indexed: IndexedSemanticDoc[] = [];
+      const batchSize = 6;
+
+      for (let i = 0; i < docs.length; i += batchSize) {
+        const chunk = docs.slice(i, i + batchSize);
+        const results = await Promise.allSettled(
+          chunk.map(async (doc) => {
+            const resp = await ai.models.embedContent({
+              model: 'gemini-embedding-2',
+              contents: doc.embedText,
+            });
+            const raw = resp.embeddings?.[0]?.values;
+            if (!Array.isArray(raw) || raw.length === 0) {
+              throw new Error(`Empty embedding for ${doc.id}`);
+            }
+            return {
+              doc,
+              vector: normalizeEmbeddingVec(raw),
+            };
+          })
+        );
+        for (const r of results) {
+          if (r.status === 'fulfilled') {
+            indexed.push(r.value);
+          }
+        }
+      }
+
+      if (indexed.length > 0) {
+        semanticCorpusCache = indexed;
+      }
+      return indexed;
+    })().finally(() => {
+      semanticIndexPromise = null;
+    });
+
+    return semanticIndexPromise;
+  };
+
+  app.post('/api/ai/semantic-search', async (req, res) => {
+    const ipLimit = aiLimiter(`ai_semantic:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ error: 'Search rate limit reached. Please wait a moment.' });
+      return;
+    }
+
+    const authCtx = await verifyBearerAuth(req);
+    if (!authCtx) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const ai = getGeminiClient('v1beta');
+    if (!ai) {
+      res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+
+    const queryText = String(req.body?.query || '').trim().slice(0, 1000);
+    const mediaBase64 = typeof req.body?.mediaBase64 === 'string' ? req.body.mediaBase64.trim() : '';
+    const mediaMimeType =
+      typeof req.body?.mediaMimeType === 'string' ? req.body.mediaMimeType.trim() : '';
+    const rawCategory = String(req.body?.category || 'all');
+    const topK = Math.max(1, Math.min(15, Number(req.body?.topK || 8) || 8));
+
+    if (!queryText && !mediaBase64) {
+      res.status(400).json({ error: 'Enter a search concept, question, image, or audio clip.' });
+      return;
+    }
+
+    const allowedMediaMimes = new Set([
+      'image/jpeg',
+      'image/png',
+      'image/webp',
+      'audio/mp3',
+      'audio/mpeg',
+      'audio/wav',
+      'audio/webm',
+      'audio/ogg',
+    ]);
+
+    const queryContents: Array<string | { inlineData: { data: string; mimeType: string } }> = [];
+    if (queryText) {
+      queryContents.push(queryText);
+    }
+    if (mediaBase64) {
+      if (!allowedMediaMimes.has(mediaMimeType) || mediaBase64.length > 4_000_000) {
+        res.status(400).json({
+          error: 'Attached photo or audio must be JPEG/PNG/WebP/MP3/WAV/WebM under 3 MB.',
+        });
+        return;
+      }
+      queryContents.push({
+        inlineData: {
+          data: mediaBase64,
+          mimeType: mediaMimeType,
+        },
+      });
+    }
+
+    try {
+      const [corpus, queryEmbedResp] = await Promise.all([
+        ensureSemanticIndex(ai),
+        ai.models.embedContent({
+          model: 'gemini-embedding-2',
+          contents: queryContents.length === 1 && typeof queryContents[0] === 'string'
+            ? queryContents[0]
+            : queryContents,
+        }),
+      ]);
+
+      const rawQueryVec = queryEmbedResp.embeddings?.[0]?.values;
+      if (!Array.isArray(rawQueryVec) || rawQueryVec.length === 0) {
+        res.status(502).json({ error: 'Semantic embedding returned empty vector.' });
+        return;
+      }
+      if (corpus.length === 0) {
+        res.status(502).json({ error: 'Study search index is warming up. Please try again.' });
+        return;
+      }
+
+      const queryVec = normalizeEmbeddingVec(rawQueryVec);
+      const filteredCorpus =
+        rawCategory === 'all'
+          ? corpus
+          : corpus.filter((item) => item.doc.category === rawCategory);
+
+      const scored = filteredCorpus
+        .map((item) => ({
+          id: item.doc.id,
+          category: item.doc.category,
+          subject: item.doc.subject,
+          title: item.doc.title,
+          banglaTitle: item.doc.banglaTitle,
+          subtitle: item.doc.subtitle,
+          targetTab: item.doc.targetTab,
+          extra: item.doc.extra,
+          score: Number(dotProductVec(queryVec, item.vector).toFixed(4)),
+        }))
+        .sort((a, b) => b.score - a.score)
+        .slice(0, topK);
+
+      res.json({
+        matches: scored,
+        modelUsed: 'gemini-embedding-2',
+        corpusSize: filteredCorpus.length,
+      });
+    } catch (err) {
+      console.error('Gemini semantic search failed:', err);
+      res.status(502).json({
+        error: formatFriendlyAiError(err, 'Smart semantic search failed. Please retry.'),
+      });
+    }
+  });
+
   app.post('/api/files/upload', async (req, res) => {
     const rate = fileUploadLimiter(`upload:${clientIp(req)}`);
     if (!rate.allowed) {
@@ -3113,6 +3471,7 @@ Return valid JSON matching the requested schema.`,
       const noindexHtml = rawHtml
         .replace(/<title>[\s\S]*?<\/title>/i, '<title>HSC Ultimate OS — Private Workspace</title>')
         .replace(/<link\s+rel="canonical"[\s\S]*?\/>/gi, '')
+        .replace(/<link\s+rel="alternate"\s+hreflang="[^"]*"[\s\S]*?\/>/gi, '')
         .replace(
           /<meta\s+name="robots"\s+content="[^"]*"\s*\/?>/i,
           '<meta name="robots" content="noindex, nofollow" />'
@@ -3140,7 +3499,9 @@ Return valid JSON matching the requested schema.`,
       )
       .replace(
         /<meta\s+name="robots"[\s\S]*?\/>/i,
-        `<meta name="robots" content="${matched ? 'index, follow' : 'noindex, follow'}" />`
+        `<meta name="robots" content="${
+          matched ? 'index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1' : 'noindex, follow'
+        }" />`
       )
       .replace(
         /<meta\s+property="og:title"[\s\S]*?\/>/i,
@@ -3169,7 +3530,8 @@ Return valid JSON matching the requested schema.`,
       .replace(
         /<script\s+type="application\/ld\+json">[\s\S]*?<\/script>/i,
         `<script type="application/ld+json">${jsonLdText}</script>`
-      );
+      )
+      .replace(/<link\s+rel="alternate"\s+hreflang="[^"]*"[\s\S]*?\/>/gi, '');
 
     if (matched) {
       if (/<link\s+rel="canonical"/i.test(html)) {
@@ -3183,12 +3545,10 @@ Return valid JSON matching the requested schema.`,
           `  <link rel="canonical" href="${safeCanonical}" />\n  </head>`
         );
       }
-      if (!/hreflang="en"/i.test(html)) {
-        html = html.replace(
-          /<\/head>/i,
-          `  <link rel="alternate" hreflang="en" href="${safeCanonical}" />\n  <link rel="alternate" hreflang="bn" href="${safeCanonical}" />\n  <link rel="alternate" hreflang="x-default" href="${safeCanonical}" />\n  </head>`
-        );
-      }
+      html = html.replace(
+        /<\/head>/i,
+        `  <link rel="alternate" hreflang="en" href="${safeCanonical}" />\n  <link rel="alternate" hreflang="bn" href="${safeCanonical}" />\n  <link rel="alternate" hreflang="x-default" href="${safeCanonical}" />\n  </head>`
+      );
       if (/<meta\s+property="og:url"/i.test(html)) {
         html = html.replace(
           /<meta\s+property="og:url"[\s\S]*?\/>/i,
