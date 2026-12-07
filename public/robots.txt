@@ -1,5 +1,10 @@
 User-agent: *
 Allow: /
+Allow: /hsc
+Allow: /hsc/
+Allow: /hsc/board-result
+Allow: /hsc-2027
+Allow: /hsc-syllabus
 Allow: /subjects/
 Allow: /chapters/
 Allow: /resources/
@@ -7,11 +12,11 @@ Allow: /guides/
 Allow: /mcq/
 Disallow: /api/
 Disallow: /admin
+Disallow: /dashboard
 Disallow: /messages
 Disallow: /profile
 Disallow: /directory
 Disallow: /monetize
-Disallow: /dashboard
 Disallow: /login
 Disallow: /signup
 

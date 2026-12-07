@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  Camera,
   Check,
   CheckCheck,
   Download,
@@ -14,6 +15,7 @@ import {
   RotateCcw,
   Search,
   Send,
+  ShieldAlert,
   ShieldCheck,
   ShieldOff,
   Trash2,
@@ -56,6 +58,8 @@ import {
   deleteGenderGroupMessage,
   ensureDmThread,
   getDmThreadId,
+  logAdminGenderRoomAccess,
+  logCrossGenderAccessAttempt,
   markDmThreadRead,
   removeFriendship,
   respondToFriendRequest,
@@ -69,6 +73,7 @@ import {
   subscribeToDmThreads,
   subscribeToGenderGroupMessages,
   unblockUser,
+  verifyGenderGroupAccess,
 } from '../lib/store';
 import type {
   CallType,
@@ -84,6 +89,7 @@ import { AudioPlayer } from './AudioPlayer';
 import { Avatar } from './Avatar';
 import { CloudImg } from './CloudMedia';
 import { LinkifiedText } from './LinkifiedText';
+import { LiveSelfieVerifyModal } from './LiveSelfieVerifyModal';
 import { PhotoPreviewModal } from './PhotoPreviewModal';
 import { ReportModal } from './ReportModal';
 import { VirtualStudyRoomView } from './VirtualStudyRoomView';
@@ -98,6 +104,7 @@ interface MessagingViewProps {
   userBlocks?: UserBlock[];
   onViewProfile: (userId: string) => void;
   onStartCall?: (peer: User, callType: CallType) => void;
+  onProfileUpdated?: (user: User) => void;
 }
 
 export function MessagingView({
@@ -109,11 +116,13 @@ export function MessagingView({
   userBlocks = [],
   onViewProfile,
   onStartCall,
+  onProfileUpdated,
 }: MessagingViewProps) {
   const isBn = appLang === 'bn';
   const isAdmin = isAdminAccount(currentUser);
   const canSeeMaleGroup = isAdmin || currentUser.gender === 'male';
   const canSeeFemaleGroup = isAdmin || currentUser.gender === 'female';
+  const isGenderFlagged = !isAdmin && currentUser.gender_verified_status === 'flagged';
 
   const [activeRoom, setActiveRoom] = useState<ChatRoomKind | 'study_room'>(
     initialPeerId ? 'dm' : 'batch'
@@ -153,11 +162,18 @@ export function MessagingView({
     caption: string;
     id: string;
   } | null>(null);
-  const [reportTarget, setReportTarget] = useState<{ id: string; preview: string } | null>(null);
+  const [reportTarget, setReportTarget] = useState<{
+    id: string;
+    preview: string;
+    targetType?: 'message' | 'profile';
+    initialReason?: string;
+  } | null>(null);
   const [reportNote, setReportNote] = useState('');
+  const [verifyModalOpen, setVerifyModalOpen] = useState(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const threadsByPeerRef = useRef(threadsByPeer);
   threadsByPeerRef.current = threadsByPeer;
+  const loggedAdminRoomAccessRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (initialPeerId) {
@@ -167,13 +183,48 @@ export function MessagingView({
     }
   }, [initialPeerId]);
 
-  useEffect(() => {
-    if (activeRoom === 'male_group' && !canSeeMaleGroup) {
+  const loggedCrossGenderAttemptRef = useRef<Set<string>>(new Set());
+
+  const openProtectedGenderRoom = (room: 'male_group' | 'female_group') => {
+    const check = verifyGenderGroupAccess(currentUser, room);
+    if (!check.allowed) {
+      setError(check.reason);
       setActiveRoom('batch');
-    } else if (activeRoom === 'female_group' && !canSeeFemaleGroup) {
-      setActiveRoom('batch');
+      if (!loggedCrossGenderAttemptRef.current.has(room)) {
+        loggedCrossGenderAttemptRef.current.add(room);
+        void logCrossGenderAccessAttempt(currentUser, room, 'MessagingView.roomSwitch');
+      }
+      return;
     }
-  }, [activeRoom, canSeeMaleGroup, canSeeFemaleGroup]);
+    setError('');
+    setActiveRoom(room);
+    setActivePeerId(null);
+    setMobileShowThread(true);
+    setLoadingMsgs(false);
+    if (
+      isAdmin &&
+      ((room === 'male_group' && currentUser.gender !== 'male') ||
+        (room === 'female_group' && currentUser.gender !== 'female')) &&
+      !loggedAdminRoomAccessRef.current.has(room)
+    ) {
+      loggedAdminRoomAccessRef.current.add(room);
+      void logAdminGenderRoomAccess(currentUser, room);
+    }
+  };
+
+  useEffect(() => {
+    if (activeRoom === 'male_group' || activeRoom === 'female_group') {
+      const check = verifyGenderGroupAccess(currentUser, activeRoom);
+      if (!check.allowed) {
+        setError(check.reason);
+        setActiveRoom('batch');
+        if (!loggedCrossGenderAttemptRef.current.has(activeRoom)) {
+          loggedCrossGenderAttemptRef.current.add(activeRoom);
+          void logCrossGenderAccessAttempt(currentUser, activeRoom, 'MessagingView.stateGuard');
+        }
+      }
+    }
+  }, [activeRoom, currentUser]);
 
   useEffect(() => {
     const unsubStudents = subscribeToApprovedStudents((list) => {
@@ -204,7 +255,7 @@ export function MessagingView({
   }, [activeRoom]);
 
   useEffect(() => {
-    if (!canSeeMaleGroup) {
+    if (!canSeeMaleGroup || isGenderFlagged) {
       setMaleMessages([]);
       return;
     }
@@ -220,10 +271,10 @@ export function MessagingView({
       }
     );
     return () => unsub();
-  }, [canSeeMaleGroup, activeRoom]);
+  }, [canSeeMaleGroup, isGenderFlagged, activeRoom]);
 
   useEffect(() => {
-    if (!canSeeFemaleGroup) {
+    if (!canSeeFemaleGroup || isGenderFlagged) {
       setFemaleMessages([]);
       return;
     }
@@ -239,7 +290,7 @@ export function MessagingView({
       }
     );
     return () => unsub();
-  }, [canSeeFemaleGroup, activeRoom]);
+  }, [canSeeFemaleGroup, isGenderFlagged, activeRoom]);
 
   const studentById = useMemo(() => {
     const map = new Map<string, User>();
@@ -681,12 +732,7 @@ export function MessagingView({
           {canSeeMaleGroup && (
             <button
               type="button"
-              onClick={() => {
-                setActiveRoom('male_group');
-                setActivePeerId(null);
-                setMobileShowThread(true);
-                setLoadingMsgs(false);
-              }}
+              onClick={() => openProtectedGenderRoom('male_group')}
               className={`w-full text-left px-4 py-3.5 flex items-center gap-3 transition-colors ${
                 activeRoom === 'male_group'
                   ? 'bg-sky-50/80 dark:bg-sky-950/35'
@@ -717,12 +763,7 @@ export function MessagingView({
           {canSeeFemaleGroup && (
             <button
               type="button"
-              onClick={() => {
-                setActiveRoom('female_group');
-                setActivePeerId(null);
-                setMobileShowThread(true);
-                setLoadingMsgs(false);
-              }}
+              onClick={() => openProtectedGenderRoom('female_group')}
               className={`w-full text-left px-4 py-3.5 flex items-center gap-3 transition-colors ${
                 activeRoom === 'female_group'
                   ? 'bg-rose-50/80 dark:bg-rose-950/35'
@@ -890,7 +931,7 @@ export function MessagingView({
                     {isBn ? 'বয়েজ স্টাডি গ্রুপ (Male Only)' : 'Male-Only Study Group'}
                   </h3>
                   <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
-                    Exclusive to Male members &amp; Platform Admins · PDFs up to 15 MB supported
+                    {isBn ? 'শুধুমাত্র পুরুষ শিক্ষার্থীদের জন্য' : 'Exclusive to Male members'}
                   </p>
                 </div>
               </>
@@ -904,7 +945,7 @@ export function MessagingView({
                     {isBn ? 'গার্লস স্টাডি গ্রুপ (Female Only)' : 'Female-Only Study Group'}
                   </h3>
                   <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
-                    Exclusive to Female members &amp; Platform Admins · PDFs up to 15 MB supported
+                    {isBn ? 'শুধুমাত্র নারী শিক্ষার্থীদের জন্য' : 'Exclusive to Female members'}
                   </p>
                 </div>
               </>
@@ -1057,7 +1098,28 @@ export function MessagingView({
             </div>
           )}
 
-          {loadingMsgs ? (
+          {isGenderFlagged && (activeRoom === 'male_group' || activeRoom === 'female_group') ? (
+            <div className="my-8 mx-auto max-w-md rounded-2xl border border-rose-300 dark:border-rose-800 bg-rose-50/80 dark:bg-rose-950/30 p-6 text-center space-y-3">
+              <ShieldAlert className="h-8 w-8 text-rose-500 mx-auto" />
+              <h4 className="font-display text-base font-bold text-zinc-950 dark:text-zinc-50">
+                {isBn ? 'নিরাপত্তা যাচাই প্রয়োজন' : 'Identity Verification Required'}
+              </h4>
+              <p className="text-xs text-zinc-600 dark:text-zinc-300 leading-relaxed">
+                {currentUser.verification_note ||
+                  (isBn
+                    ? 'এই গ্রুপের নিরাপত্তা রক্ষায় আপনার অ্যাকাউন্টে লাইভ ক্যামেরা যাচাই চাওয়া হয়েছে। পুনরায় প্রবেশ করতে নিচের বাটনে ক্লিক করে লাইভ সেলফি দিন।'
+                    : 'Your gender-only group access is temporarily locked for identity review. Capture a live camera selfie to restore access after Admin confirmation.')}
+              </p>
+              <button
+                type="button"
+                onClick={() => setVerifyModalOpen(true)}
+                className="inline-flex items-center gap-2 rounded-xl bg-violet-600 hover:bg-violet-500 px-4 py-2 text-xs font-semibold text-white"
+              >
+                <Camera className="h-3.5 w-3.5" />
+                <span>{isBn ? 'লাইভ ক্যামেরা দিয়ে যাচাই করুন' : 'Verify Live via Camera'}</span>
+              </button>
+            </div>
+          ) : loadingMsgs ? (
             <p className="text-xs text-zinc-500 text-center py-8">Loading messages...</p>
           ) : messages.length === 0 ? (
             <div className="text-center py-12">
@@ -1224,20 +1286,40 @@ export function MessagingView({
                         </button>
                       )}
                       {!mine && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setReportTarget({
-                              id: msg.id,
-                              preview: msg.content || displayFileName || '[Media message]',
-                            })
-                          }
-                          aria-label="Report message"
-                          className="text-[11px] text-zinc-400 hover:text-violet-500 inline-flex items-center gap-1"
-                        >
-                          <Flag className="h-3 w-3" />
-                          Report
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setReportTarget({
+                                id: msg.id,
+                                preview: msg.content || displayFileName || '[Media message]',
+                                targetType: 'message',
+                              })
+                            }
+                            aria-label="Report message"
+                            className="text-[11px] text-zinc-400 hover:text-violet-500 inline-flex items-center gap-1"
+                          >
+                            <Flag className="h-3 w-3" />
+                            Report
+                          </button>
+                          {activeRoom === 'female_group' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setReportTarget({
+                                  id: msg.sender_id,
+                                  preview: `${msg.sender_name} in Female-Only Group`,
+                                  targetType: 'profile',
+                                  initialReason: 'Suspected fake gender or impersonation in Girls/Boys group',
+                                })
+                              }
+                              className="text-[11px] text-rose-500 hover:text-rose-600 inline-flex items-center gap-1 font-medium"
+                            >
+                              <ShieldAlert className="h-3 w-3" />
+                              {isBn ? 'ফেক আইডি?' : 'Report Fake ID'}
+                            </button>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>
@@ -1248,7 +1330,22 @@ export function MessagingView({
           <div ref={bottomRef} />
         </div>
 
-        {activeRoom === 'dm' && activeBlockRel?.anyBlocked ? (
+        {isGenderFlagged && (activeRoom === 'male_group' || activeRoom === 'female_group') ? (
+          <div className="p-4 border-t border-zinc-200 dark:border-zinc-800 bg-rose-50/70 dark:bg-rose-950/20 flex items-center justify-between gap-3">
+            <span className="text-xs text-rose-700 dark:text-rose-300 font-medium">
+              {isBn
+                ? 'মেসেজ পাঠাতে লাইভ ক্যামেরা যাচাই সম্পন্ন করুন।'
+                : 'Complete live camera verification before messaging inside this room.'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setVerifyModalOpen(true)}
+              className="rounded-xl bg-violet-600 hover:bg-violet-500 px-3 py-1.5 text-xs font-semibold text-white shrink-0"
+            >
+              {isBn ? 'যাচাই করুন' : 'Verify Now'}
+            </button>
+          </div>
+        ) : activeRoom === 'dm' && activeBlockRel?.anyBlocked ? (
           <div className="p-4 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/50 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-300">
               <ShieldOff className="h-4 w-4 text-red-500 shrink-0" />
@@ -1462,13 +1559,35 @@ export function MessagingView({
       {reportTarget !== null && (
         <ReportModal
           currentUser={currentUser}
-          targetType="message"
+          targetType={reportTarget.targetType || 'message'}
           targetId={reportTarget.id}
           targetPreview={reportTarget.preview}
+          initialReason={reportTarget.initialReason}
           onClose={() => setReportTarget(null)}
           onSubmitted={() => {
-            setReportNote('Message reported to platform admins.');
+            setReportNote(
+              reportTarget.targetType === 'profile'
+                ? 'Suspected fake profile reported privately to platform admins.'
+                : 'Message reported to platform admins.'
+            );
             setTimeout(() => setReportNote(''), 4000);
+          }}
+        />
+      )}
+
+      {verifyModalOpen && (
+        <LiveSelfieVerifyModal
+          currentUser={currentUser}
+          appLang={appLang}
+          onClose={() => setVerifyModalOpen(false)}
+          onVerified={(updated) => {
+            onProfileUpdated?.(updated);
+            setReportNote(
+              isBn
+                ? 'লাইভ সেলফি জমা হয়েছে! অ্যাডমিন রিভিউয়ের পর গ্রুপ আনলক হবে।'
+                : 'Live verification selfie submitted for private Admin review!'
+            );
+            setTimeout(() => setReportNote(''), 5000);
           }}
         />
       )}

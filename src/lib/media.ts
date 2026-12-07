@@ -264,6 +264,77 @@ export async function uploadStudentFile(
   }
 }
 
+export async function uploadPrivateVerificationSelfie(blob: Blob): Promise<StudentFileUploadResult> {
+  const user = firebaseAuth.currentUser;
+  const uid = user?.uid;
+  if (!uid || !user) {
+    throw new Error('Sign in required before submitting verification selfie.');
+  }
+  if (!blob || blob.size <= 0) {
+    throw new Error('Captured selfie image is empty.');
+  }
+  if (blob.size > 5 * 1024 * 1024) {
+    throw new Error('Captured selfie exceeds 5 MB limit.');
+  }
+
+  const safeName = `selfie_${Date.now()}.jpg`;
+  const idToken = await user.getIdToken();
+  const formData = new FormData();
+  formData.append('file', blob, safeName);
+  formData.append('visibility', 'private');
+  formData.append('purpose', 'gender_verification');
+
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 35_000);
+  try {
+    const response = await fetch('/api/files/upload', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${idToken}` },
+      body: formData,
+      signal: controller.signal,
+    });
+    const data = (await response.json().catch(() => ({}))) as {
+      error?: string;
+      url?: string;
+      name?: string;
+      mimeType?: string;
+      size?: number;
+    };
+    if (!response.ok || !data.url) {
+      throw new Error(data.error || `Verification upload failed (${response.status}).`);
+    }
+    return {
+      url: data.url,
+      name: data.name || safeName,
+      mimeType: data.mimeType || 'image/jpeg',
+      size: typeof data.size === 'number' ? data.size : blob.size,
+    };
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('Selfie upload timed out. Please retry.');
+    }
+    throw err instanceof Error ? err : new Error('Could not upload verification selfie.');
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+}
+
+export async function fetchAuthenticatedFileUrl(url: string): Promise<string> {
+  if (!url) return '';
+  if (!url.startsWith('/api/files/')) return url;
+  const user = firebaseAuth.currentUser;
+  if (!user) return '';
+  const idToken = await user.getIdToken();
+  const resp = await fetch(url, {
+    headers: { Authorization: `Bearer ${idToken}` },
+  });
+  if (!resp.ok) {
+    throw new Error(resp.status === 403 ? 'Unauthorized private media access.' : 'Failed to load private image.');
+  }
+  const blob = await resp.blob();
+  return URL.createObjectURL(blob);
+}
+
 export function getFileTypeBadge(mimeType?: string | null, fileName?: string | null): string {
   const lowerMime = (mimeType || '').toLowerCase();
   const ext = ((fileName || '').split('.').pop() || '').toLowerCase();

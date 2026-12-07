@@ -33,6 +33,7 @@ import {
   redeemInviteCodeForPendingUser,
   saveProfileData,
   syncAuthenticatedUser,
+  validatePrimaryIdentityProvider,
 } from '../lib/store';
 import type { User, UserGender } from '../types';
 import { Avatar } from './Avatar';
@@ -485,39 +486,34 @@ export function AuthGate({
               </select>
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">
-                Gender (Permanent · Locked once selected) <span className="text-red-500">*</span>
-              </label>
-              <div className="grid grid-cols-2 gap-2.5">
-                {(['male', 'female'] as const).map((g) => {
-                  const locked = isValidGender(currentUser.gender);
-                  const active = setupGender === g;
-                  return (
-                    <button
-                      key={g}
-                      type="button"
-                      disabled={locked}
-                      onClick={() => setSetupGender(g)}
-                      className={`rounded-xl border px-3.5 py-2.5 text-sm font-semibold transition-all ${
-                        active
-                          ? g === 'male'
-                            ? 'border-sky-500 bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300'
-                            : 'border-rose-500 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
-                          : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-zinc-700 dark:text-zinc-300 hover:border-violet-400'
-                      } disabled:opacity-60`}
-                    >
-                      {g === 'male' ? 'Male' : 'Female'}
-                    </button>
-                  );
-                })}
+            {!isValidGender(currentUser.gender) && (
+              <div>
+                <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1.5">
+                  Gender (Permanent · Locked once selected) <span className="text-red-500">*</span>
+                </label>
+                <div className="grid grid-cols-2 gap-2.5">
+                  {(['male', 'female'] as const).map((g) => {
+                    const active = setupGender === g;
+                    return (
+                      <button
+                        key={g}
+                        type="button"
+                        onClick={() => setSetupGender(g)}
+                        className={`rounded-xl border px-3.5 py-2.5 text-sm font-semibold transition-all ${
+                          active
+                            ? g === 'male'
+                              ? 'border-sky-500 bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300'
+                              : 'border-rose-500 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300'
+                            : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-zinc-700 dark:text-zinc-300 hover:border-violet-400'
+                        }`}
+                      >
+                        {g === 'male' ? 'Male' : 'Female'}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-              {isValidGender(currentUser.gender) && (
-                <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1">
-                  Gender selection is permanently locked and cannot be switched.
-                </p>
-              )}
-            </div>
+            )}
 
             <div>
               <label className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1">
@@ -560,6 +556,10 @@ export function AuthGate({
     try {
       await setAuthPersistence(rememberMe);
       const cred = await signInWithPopup(firebaseAuth, googleProvider);
+      const verifiedProvider = validatePrimaryIdentityProvider(cred.user);
+      setInfoNotice(
+        `Verified primary identity (${verifiedProvider.providerId}: ${verifiedProvider.email}). Completing workspace check...`
+      );
       const codeToUse = mode === 'register' && joinMethod === 'invite' ? inviteCode.trim() : '';
       const user = await syncAuthenticatedUser(
         cred.user,
@@ -586,11 +586,22 @@ export function AuthGate({
   return (
     <div className="min-h-screen bg-white dark:bg-zinc-950 text-zinc-950 dark:text-zinc-50 grid grid-cols-1 lg:grid-cols-12">
       <div className="relative lg:col-span-6 flex flex-col justify-between p-6 sm:p-10 lg:p-14 border-b lg:border-b-0 lg:border-r border-zinc-200 dark:border-zinc-800 bg-zinc-950 text-white overflow-hidden">
-        <img
-          src="/hsc-students-study.png"
-          alt="Students studying together in a library"
-          className="absolute inset-0 h-full w-full object-cover opacity-65"
-        />
+        <picture>
+          <source
+            type="image/webp"
+            srcSet="/hsc-students-study-480.webp 480w, /hsc-students-study-768.webp 768w, /hsc-students-study-1080.webp 1080w"
+            sizes="(max-width: 1024px) 100vw, 50vw"
+          />
+          <img
+            src="/hsc-students-study.png"
+            alt="Students studying together in a library"
+            width={1080}
+            height={608}
+            loading="lazy"
+            decoding="async"
+            className="absolute inset-0 h-full w-full object-cover opacity-65"
+          />
+        </picture>
         <div className="absolute inset-0 bg-gradient-to-r from-slate-950/95 via-slate-950/75 to-indigo-950/55" />
 
         <div className="relative z-10 flex items-center justify-between">

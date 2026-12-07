@@ -1,12 +1,16 @@
 import {
+  BadgeCheck,
   Bookmark,
+  Camera,
   Download,
   Edit3,
   ExternalLink,
   Fingerprint,
+  Flag,
   Lock,
   MessageSquare,
   Phone,
+  ShieldAlert,
   ShieldCheck,
   ShieldOff,
   Trash2,
@@ -68,7 +72,9 @@ import {
 } from '../lib/webauthn';
 import type { BookmarkItem, CallType, Friendship, Post, User, UserBlock } from '../types';
 import { Avatar } from './Avatar';
+import { LiveSelfieVerifyModal } from './LiveSelfieVerifyModal';
 import { PostCard } from './PostCard';
+import { ReportModal } from './ReportModal';
 
 interface ProfileViewProps {
   profileUserId: string;
@@ -203,21 +209,25 @@ export function ProfileView({
   const [socialBusy, setSocialBusy] = useState(false);
   const [socialNotice, setSocialNotice] = useState('');
   const [socialError, setSocialError] = useState('');
+  const [verifyModalOpen, setVerifyModalOpen] = useState(false);
+  const [reportProfileOpen, setReportProfileOpen] = useState(false);
 
   const isOwn = profileUserId === currentUser.id;
+
+  const viewerIsAdmin = isAdminAccount(currentUser);
 
   const loadProfile = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
-      const res = await fetchStudentProfile(profileUserId);
+      const res = await fetchStudentProfile(profileUserId, viewerIsAdmin);
       setStudent(res.student);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load profile.');
     } finally {
       setLoading(false);
     }
-  }, [profileUserId]);
+  }, [profileUserId, viewerIsAdmin]);
 
   useEffect(() => {
     if (!isOwn) {
@@ -506,23 +516,33 @@ export function ProfileView({
                     <span className="text-zinc-600 dark:text-zinc-300">{student.college_name}</span>
                   </>
                 )}
-                {isOwn && student.date_of_birth && (
+                {viewerIsAdmin && student.date_of_birth && (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span className="font-mono text-[11px] text-zinc-500">DOB: {student.date_of_birth}</span>
+                    <span className="font-mono text-[11px] text-amber-600 dark:text-amber-400">
+                      DOB (Admin Only): {student.date_of_birth}
+                    </span>
                   </>
                 )}
                 {isValidGender(student.gender) && (
                   <>
                     <span aria-hidden="true">·</span>
                     <span
-                      className={`font-semibold ${
+                      className={`inline-flex items-center gap-1 font-semibold ${
                         student.gender === 'male'
                           ? 'text-sky-600 dark:text-sky-400'
                           : 'text-rose-600 dark:text-rose-400'
                       }`}
                     >
-                      {formatGenderLabel(student.gender, bn)}
+                      <span>{formatGenderLabel(student.gender, bn)}</span>
+                      {student.gender_verified_status === 'verified' && (
+                        <span
+                          title={bn ? 'অ্যাডমিন দ্বারা যাচাইকৃত' : 'Gender Verified by Admin'}
+                          className="inline-flex items-center"
+                        >
+                          <BadgeCheck className="h-3.5 w-3.5 text-emerald-500" />
+                        </span>
+                      )}
                     </span>
                   </>
                 )}
@@ -657,6 +677,17 @@ export function ProfileView({
                   >
                     <ShieldOff className="h-3.5 w-3.5" />
                     <span>{blockRel.blockedByMe ? (bn ? 'আনব্লক' : 'Unblock') : bn ? 'ব্লক করুন' : 'Block'}</span>
+                  </button>
+                )}
+
+                {!targetIsAdmin && student.gender === 'female' && (
+                  <button
+                    type="button"
+                    onClick={() => setReportProfileOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300/70 dark:border-rose-800/70 bg-rose-50/70 dark:bg-rose-950/25 px-3 py-2 text-xs font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-100/70"
+                  >
+                    <Flag className="h-3.5 w-3.5" />
+                    <span>{bn ? 'ফেক আইডি রিপোর্ট' : 'Report Fake Gender'}</span>
                   </button>
                 )}
               </>
@@ -794,6 +825,99 @@ export function ProfileView({
                 {bioMessage.text}
               </p>
             )}
+          </div>
+        )}
+
+        {isOwn && currentUser.role !== 'admin' && (
+          <div
+            className={`mt-4 rounded-2xl border p-4 space-y-2.5 ${
+              currentUser.gender_verified_status === 'flagged'
+                ? 'border-rose-300 dark:border-rose-800 bg-rose-50/70 dark:bg-rose-950/25'
+                : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/45'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                    currentUser.gender_verified_status === 'verified'
+                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                      : currentUser.gender_verified_status === 'flagged'
+                        ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                        : 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                  }`}
+                >
+                  {currentUser.gender_verified_status === 'flagged' ? (
+                    <ShieldAlert className="h-4.5 w-4.5" />
+                  ) : (
+                    <Camera className="h-4.5 w-4.5" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-xs font-bold text-zinc-950 dark:text-zinc-50">
+                      {bn ? 'জেন্ডার ও পরিচয় নিরাপত্তা যাচাই' : 'Gender & Identity Protection'}
+                    </p>
+                    <span
+                      className={`rounded-md px-2 py-0.5 text-[10px] font-bold uppercase ${
+                        currentUser.gender_verified_status === 'verified'
+                          ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300'
+                          : currentUser.gender_verified_status === 'flagged'
+                            ? 'bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300'
+                            : currentUser.gender_verified_status === 'pending'
+                              ? 'bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300'
+                              : 'bg-zinc-200 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300'
+                      }`}
+                    >
+                      {currentUser.gender_verified_status === 'verified'
+                        ? bn
+                          ? 'যাচাইকৃত'
+                          : 'Verified'
+                        : currentUser.gender_verified_status === 'flagged'
+                          ? bn
+                            ? 'যাচাই প্রয়োজন'
+                            : 'Verification Required'
+                          : currentUser.gender_verified_status === 'pending'
+                            ? bn
+                              ? 'রিভিউ হচ্ছে'
+                              : 'Under Review'
+                            : bn
+                              ? 'ঐচ্ছিক যাচাই'
+                              : 'Unverified'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+                    {currentUser.gender_verified_status === 'flagged'
+                      ? currentUser.verification_note ||
+                        (bn
+                          ? 'নিরাপত্তা যাচাইয়ের জন্য আপনার জেন্ডার-ভিত্তিক গ্রুপ সাময়িকভাবে লক করা হয়েছে। খুলতে লাইভ ক্যামেরা সেলফি দিন।'
+                          : 'Your gender-only group access was paused for safety review. Capture a live camera selfie for private Admin approval.')
+                      : currentUser.gender_verified_status === 'pending'
+                        ? bn
+                          ? 'আপনার লাইভ সেলফি অ্যাডমিনের কাছে প্রাইভেট রিভিউতে রয়েছে।'
+                          : 'Your live selfie was submitted and is waiting for private Admin review.'
+                        : currentUser.gender_verified_status === 'verified'
+                          ? bn
+                            ? 'আপনার প্রোফাইল অ্যাডমিন দ্বারা নিরাপদ হিসেবে যাচাইকৃত।'
+                            : 'Your profile has been privately verified by Platform Admins.'
+                          : bn
+                            ? 'ভুয়া আইডি প্রতিরোধে আপনি চাইলে লাইভ ক্যামেরা দিয়ে নিরাপদ ভেরিফিকেশন করতে পারেন।'
+                            : 'Submit a private live-camera selfie anytime to earn a Verified badge and protect group spaces.'}
+                  </p>
+                </div>
+              </div>
+
+              {currentUser.gender_verified_status !== 'verified' && (
+                <button
+                  type="button"
+                  onClick={() => setVerifyModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 px-3.5 py-1.5 text-xs font-semibold text-white shrink-0"
+                >
+                  <Camera className="h-3.5 w-3.5" />
+                  <span>{bn ? 'লাইভ ক্যামেরা যাচাই' : 'Verify via Live Camera'}</span>
+                </button>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -1117,7 +1241,7 @@ export function ProfileView({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-zinc-500 mb-1">
-                    Date of Birth <span className="text-red-500">*</span>
+                    Date of Birth (Private · Admin-only) <span className="text-red-500">*</span>
                   </label>
                   <input
                     type="date"
@@ -1188,16 +1312,6 @@ export function ProfileView({
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-zinc-500 mb-1">
-                  Gender (Locked after onboarding)
-                </label>
-                <div className="flex items-center justify-between rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-100/70 dark:bg-zinc-900/70 px-3.5 py-2 text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-                  <span>{formatGenderLabel(currentUser.gender, bn)}</span>
-                  <Lock className="h-3.5 w-3.5 text-zinc-400" />
-                </div>
-              </div>
-
-              <div>
                 <label className="block text-xs font-medium text-zinc-500 mb-1">Short Biography</label>
                 <textarea
                   rows={3}
@@ -1229,6 +1343,36 @@ export function ProfileView({
             </form>
           </div>
         </div>
+      )}
+
+      {verifyModalOpen && (
+        <LiveSelfieVerifyModal
+          currentUser={currentUser}
+          appLang={appLang}
+          onClose={() => setVerifyModalOpen(false)}
+          onVerified={(updated) => {
+            onProfileUpdated(updated);
+            setStudent(updated);
+          }}
+        />
+      )}
+
+      {reportProfileOpen && (
+        <ReportModal
+          currentUser={currentUser}
+          targetType="profile"
+          targetId={student.id}
+          targetPreview={`${student.full_name} (${formatGenderLabel(student.gender, false)})`}
+          initialReason="Suspected fake gender or impersonation in Girls/Boys group"
+          onClose={() => setReportProfileOpen(false)}
+          onSubmitted={() => {
+            setSocialNotice(
+              bn
+                ? 'সন্দেহজনক প্রোফাইল অ্যাডমিনের কাছে রিপোর্ট করা হয়েছে।'
+                : 'Profile reported privately to Platform Admins for identity verification.'
+            );
+          }}
+        />
       )}
     </div>
   );

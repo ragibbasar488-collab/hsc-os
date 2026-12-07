@@ -7,8 +7,9 @@ import {
   type Decisions,
   type LiveServerMessage,
 } from '@google/genai';
+import compression from 'compression';
 import crypto from 'crypto';
-import express, { type Request } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
 import http from 'http';
 import multer from 'multer';
@@ -22,10 +23,11 @@ import {
   buildJsonLdGraph,
   buildSsrNoscriptSummary,
   escapeHtmlText,
-  getAllPublicSeoRoutes,
+  getNotFoundSeoRoute,
   isPrivateNoIndexRoute,
   matchPublicSeoRoute,
 } from './src/data/publicSeoCatalog.ts';
+import { generateRobotsTxt, generateSitemapXml } from './src/lib/seo.ts';
 import { isSqlConfigured } from './src/db/index.ts';
 import {
   addStudyLogForUid,
@@ -92,24 +94,22 @@ function loadFirebaseAppletConfig(): FirebaseAppletConfig {
   };
 }
 
-function resolveBaseUrl(req: Request): string {
-  const configured = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
-  if (configured && configured !== 'MY_APP_URL') {
-    return configured;
-  }
-  const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'https';
-  const host = req.get('host') || 'hsc-ultimate-os.run.app';
-  return `${proto}://${host}`;
-}
+const cachedGeminiClients = new Map<string, { apiKey: string; client: GoogleGenAI }>();
 
 function getGeminiClient(apiVersion: 'v1beta' | 'v1alpha' = 'v1beta'): GoogleGenAI | null {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
   if (!apiKey) return null;
-  return new GoogleGenAI({
+  const cached = cachedGeminiClients.get(apiVersion);
+  if (cached && cached.apiKey === apiKey) {
+    return cached.client;
+  }
+  const client = new GoogleGenAI({
     apiKey,
     apiVersion,
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
   });
+  cachedGeminiClients.set(apiVersion, { apiKey, client });
+  return client;
 }
 
 function sleepMs(ms: number): Promise<void> {
@@ -529,14 +529,32 @@ async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
+  app.use(
+    compression({
+      threshold: 512,
+      filter: (req, res) => {
+        if (req.headers['x-no-compression'] || req.headers.upgrade) return false;
+        const ct = String(res.getHeader('Content-Type') || '').toLowerCase();
+        if (ct.includes('text/event-stream')) return false;
+        return compression.filter(req, res);
+      },
+    })
+  );
   app.use('/api/ai', express.json({ limit: '4mb' }));
   app.use(express.json({ limit: '64kb' }));
 
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=(self)');
+    if (req.path.startsWith('/api/')) {
+      res.setHeader('Cache-Control', 'private, no-store');
+    } else if (/^\/assets\/.*\.(js|css|woff2?|ttf)$/i.test(req.path)) {
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    } else if (/\.(webp|png|jpe?g|svg|ico|gif|avif)$/i.test(req.path)) {
+      res.setHeader('Cache-Control', 'public, max-age=604800');
+    }
     next();
   });
 
@@ -554,6 +572,7 @@ async function startServer(): Promise<void> {
   const sqlLimiter = createRateLimiter(60_000, 60);
   const aiLimiter = createRateLimiter(60_000, 20);
   const fileUploadLimiter = createRateLimiter(60_000, 25);
+  const boardResultLimiter = createRateLimiter(60_000, 30);
 
   const clientIp = (req: Request): string =>
     (req.ip || req.socket.remoteAddress || 'unknown').slice(0, 80);
@@ -2384,6 +2403,8 @@ Return valid JSON matching the requested schema.`,
     const fileId = `f_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
     const dataPath = path.join(studentFilesDir, `${fileId}.bin`);
     const metaPath = path.join(studentFilesDir, `${fileId}.json`);
+    const visibility = req.body?.visibility === 'private' ? 'private' : 'public';
+    const purpose = cleanPushText(req.body?.purpose, 'chat', 40);
 
     try {
       fs.writeFileSync(dataPath, file.buffer);
@@ -2392,6 +2413,8 @@ Return valid JSON matching the requested schema.`,
         JSON.stringify({
           fileId,
           ownerUid: authCtx.uid,
+          visibility,
+          purpose,
           name: cleanedDisplayName,
           safeUrlName,
           mimeType: resolvedMime,
@@ -2414,7 +2437,7 @@ Return valid JSON matching the requested schema.`,
     });
   });
 
-  app.get('/api/files/:fileId/:safeName', (req, res) => {
+  app.get('/api/files/:fileId/:safeName', async (req, res) => {
     const fileId = String(req.params.fileId || '');
     const safeName = String(req.params.safeName || '');
     if (!/^f_[0-9]+_[a-fA-F0-9]+$/.test(fileId) || !/^[a-zA-Z0-9._-]+$/.test(safeName)) {
@@ -2431,10 +2454,27 @@ Return valid JSON matching the requested schema.`,
 
     try {
       const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as {
+        ownerUid?: string;
+        visibility?: 'public' | 'private';
         mimeType?: string;
         name?: string;
         safeUrlName?: string;
       };
+
+      const isPrivateFile = meta.visibility === 'private';
+      if (isPrivateFile) {
+        const authCtx = await verifyBearerAuth(req);
+        if (!authCtx) {
+          res.status(401).json({ error: 'Authentication required to access private verification file.' });
+          return;
+        }
+        const allowed = authCtx.uid === meta.ownerUid || (await isCallerAdmin(authCtx));
+        if (!allowed) {
+          res.status(403).json({ error: 'Forbidden: Only the owner or an Admin can view this file.' });
+          return;
+        }
+      }
+
       const ext = (safeName.split('.').pop() || '').toLowerCase();
       const mimeType = meta.mimeType || ALLOWED_STUDENT_EXT_TO_MIME[ext] || 'application/octet-stream';
       const downloadName = (meta.safeUrlName || safeName).replace(/["\r\n]/g, '_');
@@ -2442,11 +2482,563 @@ Return valid JSON matching the requested schema.`,
 
       res.setHeader('Content-Type', mimeType);
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.setHeader(
+        'Cache-Control',
+        isPrivateFile ? 'private, no-store' : 'public, max-age=31536000, immutable'
+      );
       res.setHeader('Content-Disposition', `${disposition}; filename="${downloadName}"`);
       res.sendFile(dataPath);
     } catch {
       res.status(500).json({ error: 'Could not read stored attachment.' });
+    }
+  });
+
+  // Official Bangladesh Education Board Result Proxy (live educationboardresults.gov.bd / eboardresults.com)
+  const OFFICIAL_BOARD_ORIGINS = [
+    'https://www.educationboardresults.gov.bd',
+    'https://eboardresults.com',
+  ] as const;
+  const ALLOWED_BOARD_CODES = new Set([
+    'barisal',
+    'chittagong',
+    'comilla',
+    'dhaka',
+    'dinajpur',
+    'jessore',
+    'madrasah',
+    'mymensingh',
+    'rajshahi',
+    'sylhet',
+    'tec',
+  ]);
+  const ALLOWED_EXAM_CODES = new Set(['hsc', 'ssc', 'jsc', 'dibs']);
+  const BOARD_SESSION_TTL_MS = 10 * 60_000;
+  const boardSessions = new Map<
+    string,
+    { origin: string; cookieHeader: string; createdAt: number }
+  >();
+
+  const pruneBoardSessions = () => {
+    const now = Date.now();
+    for (const [key, entry] of boardSessions.entries()) {
+      if (now - entry.createdAt > BOARD_SESSION_TTL_MS) {
+        boardSessions.delete(key);
+      }
+    }
+    if (boardSessions.size > 2000) {
+      const oldestKeys = Array.from(boardSessions.keys()).slice(0, boardSessions.size - 1500);
+      for (const key of oldestKeys) boardSessions.delete(key);
+    }
+  };
+
+  const extractSessionCookies = (headers: Headers, existingCookie = ''): string => {
+    const map = new Map<string, string>();
+    for (const part of existingCookie.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx > 0) {
+        map.set(part.slice(0, idx).trim(), part.slice(idx + 1).trim());
+      }
+    }
+    const rawSetCookies =
+      typeof (headers as unknown as { getSetCookie?: () => string[] }).getSetCookie === 'function'
+        ? (headers as unknown as { getSetCookie: () => string[] }).getSetCookie()
+        : headers.get('set-cookie')
+          ? [headers.get('set-cookie') as string]
+          : [];
+    for (const line of rawSetCookies) {
+      const firstPair = String(line).split(';')[0] || '';
+      const eq = firstPair.indexOf('=');
+      if (eq > 0) {
+        map.set(firstPair.slice(0, eq).trim(), firstPair.slice(eq + 1).trim());
+      }
+    }
+    return Array.from(map.entries())
+      .map(([k, v]) => `${k}=${v}`)
+      .join('; ');
+  };
+
+  const fetchBoardCaptchaDataUrl = async (
+    origin: string,
+    cookieHeader: string
+  ): Promise<{ captchaDataUrl: string; cookieHeader: string }> => {
+    const res = await fetch(`${origin}/v2/captcha?t=${Date.now()}`, {
+      method: 'GET',
+      headers: {
+        Cookie: cookieHeader,
+        Referer: `${origin}/v2/home`,
+        'User-Agent': 'Mozilla/5.0 (compatible; HSC-Ultimate-OS/1.0)',
+      },
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (!res.ok) {
+      throw new Error(`CAPTCHA HTTP ${res.status}`);
+    }
+    const updatedCookie = extractSessionCookies(res.headers, cookieHeader);
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length < 100) {
+      throw new Error('Empty CAPTCHA image from board server');
+    }
+    return {
+      captchaDataUrl: `data:image/jpeg;base64,${buf.toString('base64')}`,
+      cookieHeader: updatedCookie,
+    };
+  };
+
+  const parseSameOriginBoardUrl = (origin: string, relativePath: unknown): URL | null => {
+    if (typeof relativePath !== 'string' || !relativePath.trim()) return null;
+    try {
+      const resolved = new URL(relativePath.trim(), `${origin}/v2/home`);
+      if (resolved.origin !== origin || !resolved.pathname.startsWith('/v2/')) {
+        return null;
+      }
+      return resolved;
+    } catch {
+      return null;
+    }
+  };
+
+  interface BoardSubjectRow {
+    code: string;
+    name: string;
+    theory: string;
+    practical: string;
+    mcq: string;
+    total: string;
+    grade: string;
+  }
+
+  const parseDisplayDetailsBlock = (
+    displayDetails: string,
+    showMarks: boolean,
+    totalOnly: boolean,
+    hideFailed: boolean
+  ): { rows: BoardSubjectRow[]; codes: string[][]; subs: string[] } => {
+    const entries = displayDetails
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const rows: BoardSubjectRow[] = [];
+    const codes: string[][] = [];
+    const subs: string[] = [];
+
+    for (const item of entries) {
+      const colonIdx = item.indexOf(':');
+      if (colonIdx <= 0) continue;
+      const rawCode = item.slice(0, colonIdx).trim();
+      const rawResult = item.slice(colonIdx + 1).trim();
+      if (!rawCode) continue;
+
+      const resultParts = rawResult.split('=');
+      const count = resultParts.length;
+      const grade = (resultParts[count - 1] || '').trim();
+      let mrksDtls = '';
+      let total = '';
+      if (count > 2) {
+        mrksDtls = (resultParts[0] || '').trim();
+        total = (resultParts[1] || '').trim();
+      } else if (count > 1) {
+        total = (resultParts[0] || '').trim();
+      }
+
+      if (hideFailed && grade === 'F') {
+        mrksDtls = '';
+        total = '';
+      }
+
+      let theory = '';
+      let practical = '';
+      let mcq = '';
+      if (showMarks && !totalOnly && mrksDtls) {
+        const papers = mrksDtls.split('-');
+        const tParts: string[] = [];
+        const pParts: string[] = [];
+        const mParts: string[] = [];
+        for (const p of papers) {
+          const cols = p.split('+');
+          if (cols[0]) tParts.push(cols[0].trim());
+          if (cols[1]) pParts.push(cols[1].trim());
+          if (cols[2]) mParts.push(cols[2].trim());
+        }
+        theory = tParts.join(' / ');
+        practical = pParts.join(' / ');
+        mcq = mParts.join(' / ');
+      }
+
+      const splitCodes = rawCode.split(/[+-]/).map((c) => c.trim()).filter(Boolean);
+      const subDisplayCode = splitCodes.join(' / ');
+      codes.push(splitCodes);
+      subs.push(splitCodes.join('<br>'));
+
+      rows.push({
+        code: subDisplayCode || rawCode,
+        name: '',
+        theory,
+        practical,
+        mcq,
+        total: showMarks ? total : '',
+        grade,
+      });
+    }
+
+    return { rows, codes, subs };
+  };
+
+  app.get('/api/board-result/session', async (req, res) => {
+    const ipLimit = boardResultLimiter(`board_sess:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ ok: false, error: 'Too many requests. Please wait a minute.' });
+      return;
+    }
+    pruneBoardSessions();
+
+    const refreshId = String(req.query.refreshSession || '').trim();
+    if (/^[a-f0-9]{16,64}$/.test(refreshId)) {
+      const existing = boardSessions.get(refreshId);
+      if (existing) {
+        try {
+          const cap = await fetchBoardCaptchaDataUrl(existing.origin, existing.cookieHeader);
+          existing.cookieHeader = cap.cookieHeader;
+          existing.createdAt = Date.now();
+          res.json({
+            ok: true,
+            sessionId: refreshId,
+            captchaDataUrl: cap.captchaDataUrl,
+            officialOrigin: existing.origin,
+          });
+          return;
+        } catch {
+          boardSessions.delete(refreshId);
+        }
+      }
+    }
+
+    for (const origin of OFFICIAL_BOARD_ORIGINS) {
+      try {
+        const homeRes = await fetch(`${origin}/v2/home`, {
+          method: 'GET',
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (compatible; HSC-Ultimate-OS/1.0)',
+          },
+          signal: AbortSignal.timeout(12_000),
+        });
+        if (!homeRes.ok) continue;
+        const cookieHeader = extractSessionCookies(homeRes.headers);
+        if (!cookieHeader) continue;
+
+        const cap = await fetchBoardCaptchaDataUrl(origin, cookieHeader);
+        const sessionId = crypto.randomBytes(16).toString('hex');
+        boardSessions.set(sessionId, {
+          origin,
+          cookieHeader: cap.cookieHeader,
+          createdAt: Date.now(),
+        });
+
+        res.json({
+          ok: true,
+          sessionId,
+          captchaDataUrl: cap.captchaDataUrl,
+          officialOrigin: origin,
+        });
+        return;
+      } catch {
+        // try mirror origin
+      }
+    }
+
+    res.status(503).json({
+      ok: false,
+      error:
+        'Official Bangladesh Education Board servers are currently busy or unreachable. Please try again in a moment.',
+    });
+  });
+
+  app.post('/api/board-result/lookup', async (req, res) => {
+    const ipLimit = boardResultLimiter(`board_lookup:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ ok: false, error: 'Too many result lookups. Please wait a minute.' });
+      return;
+    }
+    pruneBoardSessions();
+
+    const sessionId = String(req.body?.sessionId || '').trim();
+    const board = String(req.body?.board || '').trim().toLowerCase();
+    const exam = String(req.body?.exam || '').trim().toLowerCase();
+    const yearRaw = String(req.body?.year || '').trim();
+    const roll = String(req.body?.roll || '').trim();
+    const reg = String(req.body?.reg || '').trim();
+    const captcha = String(req.body?.captcha || '').trim();
+
+    if (!/^[a-f0-9]{16,64}$/.test(sessionId)) {
+      res.status(400).json({ ok: false, error: 'Verification session expired. Refresh CAPTCHA and try again.' });
+      return;
+    }
+    const sess = boardSessions.get(sessionId);
+    if (!sess) {
+      res.status(400).json({ ok: false, error: 'CAPTCHA session expired. Please reload CAPTCHA.' });
+      return;
+    }
+
+    if (!ALLOWED_BOARD_CODES.has(board)) {
+      res.status(400).json({ ok: false, error: 'Please select a valid Bangladesh Education Board.' });
+      return;
+    }
+    if (!ALLOWED_EXAM_CODES.has(exam)) {
+      res.status(400).json({ ok: false, error: 'Please select a valid examination (HSC/SSC/JSC/DIBS).' });
+      return;
+    }
+    const yearNum = Number(yearRaw);
+    const maxYear = new Date().getFullYear();
+    if (!/^\d{4}$/.test(yearRaw) || !Number.isInteger(yearNum) || yearNum < 1996 || yearNum > maxYear) {
+      res.status(400).json({ ok: false, error: `Passing year must be between 1996 and ${maxYear}.` });
+      return;
+    }
+    if (!/^\d{4,12}$/.test(roll)) {
+      res.status(400).json({ ok: false, error: 'Enter a valid numeric Roll Number (4–12 digits).' });
+      return;
+    }
+    if (reg && !/^\d{4,16}$/.test(reg)) {
+      res.status(400).json({ ok: false, error: 'Registration Number must contain 4–16 digits.' });
+      return;
+    }
+    if (!/^[a-zA-Z0-9]{3,10}$/.test(captcha)) {
+      res.status(400).json({ ok: false, error: 'Enter the CAPTCHA characters shown in the image.' });
+      return;
+    }
+
+    try {
+      const formBody = new URLSearchParams({
+        board,
+        exam,
+        year: yearRaw,
+        result_type: '1',
+        roll,
+        reg,
+        eiin: '',
+        dcode: '',
+        ccode: '',
+        captcha,
+      });
+
+      const boardRes = await fetch(`${sess.origin}/v2/getres`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+          Cookie: sess.cookieHeader,
+          Origin: sess.origin,
+          Referer: `${sess.origin}/v2/home`,
+          'X-Requested-With': 'XMLHttpRequest',
+          'User-Agent': 'Mozilla/5.0 (compatible; HSC-Ultimate-OS/1.0)',
+        },
+        body: formBody.toString(),
+        signal: AbortSignal.timeout(15_000),
+      });
+
+      sess.cookieHeader = extractSessionCookies(boardRes.headers, sess.cookieHeader);
+      const rawText = await boardRes.text();
+      let payload: Record<string, unknown> = {};
+      try {
+        payload = JSON.parse(rawText) as Record<string, unknown>;
+      } catch {
+        let nextCaptcha: string | undefined;
+        try {
+          const cap = await fetchBoardCaptchaDataUrl(sess.origin, sess.cookieHeader);
+          sess.cookieHeader = cap.cookieHeader;
+          nextCaptcha = cap.captchaDataUrl;
+        } catch {
+          // ignore
+        }
+        res.status(502).json({
+          ok: false,
+          error: 'Official board server returned an unexpected response. Please try again.',
+          captchaDataUrl: nextCaptcha,
+        });
+        return;
+      }
+
+      let nextCaptchaDataUrl: string | undefined;
+      try {
+        const cap = await fetchBoardCaptchaDataUrl(sess.origin, sess.cookieHeader);
+        sess.cookieHeader = cap.cookieHeader;
+        sess.createdAt = Date.now();
+        nextCaptchaDataUrl = cap.captchaDataUrl;
+      } catch {
+        // ignore refresh failure if result succeeded
+      }
+
+      if (Number(payload.status) !== 0 || !payload.res || typeof payload.res !== 'object') {
+        const rawMsg =
+          typeof payload.msg === 'string' && payload.msg.trim()
+            ? payload.msg.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 220)
+            : 'No matching official result found or CAPTCHA mismatch.';
+        res.status(404).json({
+          ok: false,
+          error: rawMsg,
+          captchaDataUrl: nextCaptchaDataUrl,
+        });
+        return;
+      }
+
+      const rawCandidate = payload.res as Record<string, unknown>;
+      const strField = (val: unknown, fallback = ''): string =>
+        typeof val === 'string' || typeof val === 'number' ? String(val).trim() || fallback : fallback;
+
+      let genderLabel = strField(rawCandidate.stud_sex);
+      if (!genderLabel) {
+        const rawSex = strField(rawCandidate.sex).toUpperCase().charAt(0);
+        if (rawSex === '0' || rawSex === 'M') genderLabel = 'Male';
+        else if (rawSex === '1' || rawSex === 'F') genderLabel = 'Female';
+        else genderLabel = 'N/A';
+      }
+
+      const rawResultDetail = strField(rawCandidate.res_detail);
+      const formattedResult = rawResultDetail === 'P' ? 'Passed' : rawResultDetail || 'N/A';
+      const showMarks = Number(payload.showmarks) === 1;
+      const totalOnly = Number(payload.totalonly) === 1;
+      const hideFailed = Number(payload.hidefailed) === 1;
+
+      const parsedPrimary = parseDisplayDetailsBlock(
+        strField(rawCandidate.display_details),
+        showMarks,
+        totalOnly,
+        hideFailed
+      );
+      const parsedCa = parseDisplayDetailsBlock(
+        strField(rawCandidate.display_details_ca),
+        showMarks,
+        totalOnly,
+        hideFailed
+      );
+
+      // Resolve official subject names via embedded sub_details or validated same-origin endpoint
+      const subjectNameMap = new Map<string, string>();
+      const ingestSubArray = (arr: unknown) => {
+        if (!Array.isArray(arr)) return;
+        for (const entry of arr) {
+          if (entry && typeof entry === 'object') {
+            const code = strField((entry as Record<string, unknown>).SUB_CODE);
+            const name = strField((entry as Record<string, unknown>).SUB_NAME);
+            if (code && name) subjectNameMap.set(code, name);
+          }
+        }
+      };
+
+      if (Array.isArray(payload.sub_details)) {
+        ingestSubArray(payload.sub_details);
+      } else if (typeof payload.sub === 'string' && parsedPrimary.codes.length > 0) {
+        const subUrl = parseSameOriginBoardUrl(sess.origin, payload.sub);
+        if (subUrl) {
+          try {
+            const allCodes = [...parsedPrimary.codes, ...parsedCa.codes];
+            const allSubs = [...parsedPrimary.subs, ...parsedCa.subs];
+            allCodes.forEach((group, idx) => {
+              group.forEach((c) => subUrl.searchParams.append(`codes[${idx}][]`, c));
+            });
+            allSubs.forEach((s) => subUrl.searchParams.append('subs[]', s));
+            const subRes = await fetch(subUrl.toString(), {
+              method: 'GET',
+              headers: {
+                Cookie: sess.cookieHeader,
+                Referer: `${sess.origin}/v2/home`,
+                'X-Requested-With': 'XMLHttpRequest',
+              },
+              signal: AbortSignal.timeout(8_000),
+            });
+            if (subRes.ok) {
+              const subJson = (await subRes.json()) as unknown;
+              if (Array.isArray(subJson)) {
+                ingestSubArray(subJson);
+              } else if (subJson && typeof subJson === 'object') {
+                const obj = subJson as Record<string, unknown>;
+                ingestSubArray(obj.sub ?? obj.sub_details ?? obj.data);
+              }
+            }
+          } catch {
+            // Keep subject codes visible even if secondary subject lookup times out
+          }
+        }
+      }
+
+      const applySubjectNames = (rows: BoardSubjectRow[]) =>
+        rows.map((row) => {
+          const codesForRow = row.code.split('/').map((s) => s.trim()).filter(Boolean);
+          const resolvedNames = codesForRow
+            .map((c) => subjectNameMap.get(c))
+            .filter((n): n is string => Boolean(n));
+          return {
+            ...row,
+            name: resolvedNames.join(' / ') || `Subject ${row.code}`,
+          };
+        });
+
+      let instituteName = strField(rawCandidate.inst_name);
+      const eiin = strField(rawCandidate.eiin);
+      if (!instituteName && eiin && typeof payload.eiin_url === 'string') {
+        const eiinUrl = parseSameOriginBoardUrl(sess.origin, payload.eiin_url);
+        if (eiinUrl) {
+          try {
+            eiinUrl.searchParams.set('eiin', eiin);
+            const eiinRes = await fetch(eiinUrl.toString(), {
+              method: 'GET',
+              headers: {
+                Cookie: sess.cookieHeader,
+                Referer: `${sess.origin}/v2/home`,
+                'X-Requested-With': 'XMLHttpRequest',
+              },
+              signal: AbortSignal.timeout(6_000),
+            });
+            if (eiinRes.ok) {
+              const eiinJson = (await eiinRes.json()) as Record<string, unknown>;
+              instituteName = strField(eiinJson.i_name || eiinJson.inst_name);
+            }
+          } catch {
+            // fallback to EIIN code below
+          }
+        }
+      }
+
+      const cleanNotice =
+        typeof payload.notice === 'string'
+          ? payload.notice.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim()
+          : '';
+
+      res.json({
+        ok: true,
+        officialOrigin: sess.origin,
+        captchaDataUrl: nextCaptchaDataUrl,
+        notice: cleanNotice,
+        record: {
+          exam,
+          year: yearRaw,
+          boardCode: board,
+          boardName: strField(rawCandidate.board_name, board.toUpperCase()),
+          rollNo: strField(rawCandidate.roll_no, roll),
+          regNo: strField(rawCandidate.regno, reg || 'N/A'),
+          name: strField(rawCandidate.name, 'N/A'),
+          fatherName: strField(rawCandidate.fname),
+          motherName: strField(rawCandidate.mname),
+          group: strField(rawCandidate.stud_group, 'N/A'),
+          studentType: strField(rawCandidate.stud_type, 'Regular'),
+          gender: genderLabel,
+          result: formattedResult,
+          gpa: strField(rawCandidate.gpa),
+          dob: strField(rawCandidate.dob, 'N/A'),
+          session: strField(rawCandidate.session, 'N/A'),
+          instituteName: instituteName || (eiin ? `EIIN: ${eiin}` : 'N/A'),
+          eiin,
+          showMarks,
+          totalOnly,
+          subjects: applySubjectNames(parsedPrimary.rows),
+          continuousAssessment: applySubjectNames(parsedCa.rows),
+          fetchedAt: new Date().toISOString(),
+        },
+      });
+    } catch {
+      res.status(504).json({
+        ok: false,
+        error: 'Official Education Board server timed out. Please refresh CAPTCHA and retry.',
+      });
     }
   });
 
@@ -2469,50 +3061,16 @@ Return valid JSON matching the requested schema.`,
   });
 
   app.get('/robots.txt', (_req, res) => {
-    const lines = [
-      'User-agent: *',
-      'Allow: /',
-      'Allow: /subjects/',
-      'Allow: /chapters/',
-      'Allow: /resources/',
-      'Allow: /guides/',
-      'Allow: /mcq/',
-      'Disallow: /api/',
-      'Disallow: /admin',
-      'Disallow: /messages',
-      'Disallow: /profile',
-      'Disallow: /directory',
-      'Disallow: /monetize',
-      'Disallow: /dashboard',
-      'Disallow: /login',
-      'Disallow: /signup',
-      '',
-      `Sitemap: ${CANONICAL_ORIGIN}/sitemap.xml`,
-      '',
-    ];
-    res.type('text/plain').send(lines.join('\n'));
+    res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+    res.setHeader('X-Robots-Tag', 'all');
+    res.status(200).type('text/plain').send(generateRobotsTxt(CANONICAL_ORIGIN));
   });
 
   app.get('/sitemap.xml', (_req, res) => {
-    const lastMod = new Date().toISOString().split('T')[0];
-    const entries = getAllPublicSeoRoutes();
-    const urlsXml = entries
-      .map(
-        (entry) => `  <url>
-    <loc>${escapeHtmlText(entry.loc)}</loc>
-    <lastmod>${lastMod}</lastmod>
-    <changefreq>${entry.changefreq}</changefreq>
-    <priority>${entry.priority}</priority>
-  </url>`
-      )
-      .join('\n');
-
-    const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${urlsXml}
-</urlset>
-`;
-    res.type('application/xml').send(xml);
+    const xml = generateSitemapXml(CANONICAL_ORIGIN);
+    res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+    res.setHeader('X-Robots-Tag', 'all');
+    res.status(200).type('application/xml').send(xml);
   });
 
   app.get('/googled014308013e62c59.html', (_req, res) => {
@@ -2521,26 +3079,52 @@ ${urlsXml}
       .send('google-site-verification: googled014308013e62c59.html');
   });
 
-  const injectSeoIntoHtml = (rawHtml: string, pathname: string): { html: string; noindex: boolean } => {
+  app.get('/llms.txt', (_req, res) => {
+    const filePath = resolveAppPath('public', 'llms.txt');
+    if (!fs.existsSync(filePath)) {
+      res.status(404).type('text/plain').send('Not found');
+      return;
+    }
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.setHeader('X-Robots-Tag', 'all');
+    res.status(200).type('text/markdown; charset=utf-8').send(fs.readFileSync(filePath, 'utf8'));
+  });
+
+  app.get('/.well-known/ard.json', (_req, res) => {
+    const filePath = resolveAppPath('public', '.well-known', 'ard.json');
+    if (!fs.existsSync(filePath)) {
+      res.status(404).json({ error: 'Not found' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.setHeader('X-Robots-Tag', 'all');
+    res.status(200).type('application/json; charset=utf-8').send(fs.readFileSync(filePath, 'utf8'));
+  });
+
+  const injectSeoIntoHtml = (
+    rawHtml: string,
+    pathname: string
+  ): { html: string; noindex: boolean; statusCode: number } => {
     const isPrivate = isPrivateNoIndexRoute(pathname);
     const matched = isPrivate ? null : matchPublicSeoRoute(pathname);
-    const fallbackHome = matchPublicSeoRoute('/')!;
-    const route = matched || fallbackHome;
+    const route = matched || getNotFoundSeoRoute(pathname);
 
     if (isPrivate) {
       const noindexHtml = rawHtml
         .replace(/<title>[\s\S]*?<\/title>/i, '<title>HSC Ultimate OS — Private Workspace</title>')
+        .replace(/<link\s+rel="canonical"[\s\S]*?\/>/gi, '')
         .replace(
           /<meta\s+name="robots"\s+content="[^"]*"\s*\/?>/i,
           '<meta name="robots" content="noindex, nofollow" />'
         );
-      return { html: noindexHtml, noindex: true };
+      return { html: noindexHtml, noindex: true, statusCode: 200 };
     }
 
     const safeTitle = escapeHtmlText(route.title);
     const safeDesc = escapeHtmlText(route.description);
     const safeKeywords = escapeHtmlText(route.keywords.join(', '));
     const safeCanonical = escapeHtmlText(route.canonicalUrl);
+    const safeOgImage = escapeHtmlText(`${CANONICAL_ORIGIN}/hsc-logo.svg`);
     const jsonLdText = JSON.stringify(buildJsonLdGraph(route)).replace(/<\/script/gi, '<\\/script');
     const noscriptSummary = buildSsrNoscriptSummary(route);
 
@@ -2567,12 +3151,20 @@ ${urlsXml}
         `<meta property="og:description" content="${safeDesc}" />`
       )
       .replace(
+        /<meta\s+property="og:image"[\s\S]*?\/>/i,
+        `<meta property="og:image" content="${safeOgImage}" />`
+      )
+      .replace(
         /<meta\s+name="twitter:title"[\s\S]*?\/>/i,
         `<meta name="twitter:title" content="${safeTitle}" />`
       )
       .replace(
         /<meta\s+name="twitter:description"[\s\S]*?\/>/i,
         `<meta name="twitter:description" content="${safeDesc}" />`
+      )
+      .replace(
+        /<meta\s+name="twitter:image"[\s\S]*?\/>/i,
+        `<meta name="twitter:image" content="${safeOgImage}" />`
       )
       .replace(
         /<script\s+type="application\/ld\+json">[\s\S]*?<\/script>/i,
@@ -2588,13 +3180,33 @@ ${urlsXml}
       } else {
         html = html.replace(
           /<\/head>/i,
-          `  <link rel="canonical" href="${safeCanonical}" />\n    <meta property="og:url" content="${safeCanonical}" />\n  </head>`
+          `  <link rel="canonical" href="${safeCanonical}" />\n  </head>`
         );
       }
-      html = html.replace('<div id="root"></div>', `<div id="root">${noscriptSummary}</div>`);
+      if (!/hreflang="en"/i.test(html)) {
+        html = html.replace(
+          /<\/head>/i,
+          `  <link rel="alternate" hreflang="en" href="${safeCanonical}" />\n  <link rel="alternate" hreflang="bn" href="${safeCanonical}" />\n  <link rel="alternate" hreflang="x-default" href="${safeCanonical}" />\n  </head>`
+        );
+      }
+      if (/<meta\s+property="og:url"/i.test(html)) {
+        html = html.replace(
+          /<meta\s+property="og:url"[\s\S]*?\/>/i,
+          `<meta property="og:url" content="${safeCanonical}" />`
+        );
+      } else {
+        html = html.replace(
+          /<\/head>/i,
+          `  <meta property="og:url" content="${safeCanonical}" />\n  </head>`
+        );
+      }
+    } else {
+      html = html.replace(/<link\s+rel="canonical"[\s\S]*?\/>/gi, '');
     }
 
-    return { html, noindex: !matched };
+    html = html.replace('<div id="root"></div>', `<div id="root">${noscriptSummary}</div>`);
+
+    return { html, noindex: !matched, statusCode: matched ? 200 : 404 };
   };
 
   const distDir = resolveAppPath('dist');
@@ -2611,7 +3223,21 @@ ${urlsXml}
     (process.env.NODE_ENV !== 'development' && isCloudRunProdService && hasDistBuild);
 
   const mountStaticDist = () => {
-    app.use(express.static(distDir, { index: false }));
+    app.use(
+      express.static(distDir, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          const normalized = filePath.replace(/\\/g, '/');
+          if (normalized.includes('/assets/') && /\.(js|css|woff2?|ttf)$/i.test(normalized)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (/\.(webp|png|jpe?g|svg|ico|gif|avif)$/i.test(normalized)) {
+            res.setHeader('Cache-Control', 'public, max-age=604800');
+          } else if (/\.html$/i.test(normalized)) {
+            res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+          }
+        },
+      })
+    );
     app.get('*', (req, res) => {
       if (req.path.startsWith('/api/')) {
         res.status(404).json({ error: 'API route not found.' });
@@ -2619,11 +3245,12 @@ ${urlsXml}
       }
       if (fs.existsSync(distIndexFile)) {
         const rawHtml = fs.readFileSync(distIndexFile, 'utf8');
-        const { html, noindex } = injectSeoIntoHtml(rawHtml, req.path);
+        const { html, noindex, statusCode } = injectSeoIntoHtml(rawHtml, req.path);
         if (noindex) {
           res.setHeader('X-Robots-Tag', 'noindex, nofollow');
         }
-        res.status(200).type('text/html').send(html);
+        res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+        res.status(statusCode).type('text/html').send(html);
       } else {
         res.status(404).send('Build output not found.');
       }
@@ -2642,10 +3269,11 @@ ${urlsXml}
         if (
           req.path.startsWith('/api/') ||
           req.path.startsWith('/@') ||
+          req.path.startsWith('/__') ||
           req.path.startsWith('/src/') ||
           req.path.startsWith('/node_modules/') ||
           path.extname(req.path) ||
-          !accept.includes('text/html')
+          (!accept.includes('text/html') && !accept.includes('*/*') && accept !== '')
         ) {
           next();
           return;
@@ -2653,11 +3281,12 @@ ${urlsXml}
         try {
           const template = fs.readFileSync(rootIndexFile, 'utf8');
           const transformed = await vite.transformIndexHtml(req.originalUrl, template);
-          const { html, noindex } = injectSeoIntoHtml(transformed, req.path);
+          const { html, noindex, statusCode } = injectSeoIntoHtml(transformed, req.path);
           if (noindex) {
             res.setHeader('X-Robots-Tag', 'noindex, nofollow');
           }
-          res.status(200).setHeader('Content-Type', 'text/html').end(html);
+          res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+          res.status(statusCode).setHeader('Content-Type', 'text/html').end(html);
         } catch (err) {
           next(err);
         }
@@ -2762,7 +3391,7 @@ ${urlsXml}
 
       try {
         session = await ai.live.connect({
-          model: 'gemini-3.5-live-translate-preview',
+          model: 'gemini-4-live-translate',
           config: {
             responseModalities: [Modality.AUDIO],
             inputAudioTranscription: {},
@@ -2963,7 +3592,7 @@ ${urlsXml}
       try {
         try {
           session = await ai.live.connect({
-            model: 'gemini-3.8-live',
+            model: 'gemini-4-live',
             config: {
               responseModalities: [Modality.AUDIO],
               inputAudioTranscription: {},
@@ -2978,7 +3607,7 @@ ${urlsXml}
         } catch (primaryErr) {
           console.warn('Live connect with transcription failed, retrying core audio config:', primaryErr);
           session = await ai.live.connect({
-            model: 'gemini-3.8-live',
+            model: 'gemini-4-live',
             config: {
               responseModalities: [Modality.AUDIO],
               speechConfig: {

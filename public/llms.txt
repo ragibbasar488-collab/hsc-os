@@ -1,0 +1,29 @@
+# HSC Ultimate OS
+
+> Bangladesh HSC (Higher Secondary Certificate) education platform covering Science, Humanities, and Business Studies aligned with NCTB curricula for HSC 2026 & HSC 2027.
+
+## Core Entry Points & /hsc/ Hubs
+- [Homepage](https://hsc-os.ai.studio/): Open Bangladesh HSC study notes, chapter formulas, preparation guides, and MCQ drills.
+- [HSC Central Hub](https://hsc-os.ai.studio/hsc): Main directory of HSC streams, papers, and exam formats.
+- [HSC 2027 Preparation](https://hsc-os.ai.studio/hsc-2027): Structured Bangladesh HSC 2027 study plan across all 9 Education Boards.
+- [HSC Syllabus](https://hsc-os.ai.studio/hsc-syllabus): NCTB subject and paper marks breakdown across all streams.
+- [Sitemap](https://hsc-os.ai.studio/sitemap.xml): Full canonical XML sitemap of public indexable study pages.
+- [Robots](https://hsc-os.ai.studio/robots.txt): Crawler directives and canonical sitemap declaration.
+
+## /hsc/ Subject & Paper Hubs
+- [HSC Bangla](https://hsc-os.ai.studio/hsc/bangla): Bangla 1st & 2nd Paper literature, grammar (উচ্চারণ, বানান, সমাস, বাক্যতত্ত্ব), and composition.
+- [HSC English](https://hsc-os.ai.studio/hsc/english): English 1st Paper (Flowchart, Summary) & 2nd Paper Grammar (Modifiers, Connectors, Right Form of Verbs).
+- [HSC Physics](https://hsc-os.ai.studio/hsc/physics) | [1st Paper](https://hsc-os.ai.studio/hsc/physics/1st-paper) | [2nd Paper](https://hsc-os.ai.studio/hsc/physics/2nd-paper)
+- [HSC Chemistry](https://hsc-os.ai.studio/hsc/chemistry) | [1st Paper](https://hsc-os.ai.studio/hsc/chemistry/1st-paper) | [2nd Paper](https://hsc-os.ai.studio/hsc/chemistry/2nd-paper)
+- [HSC Higher Math](https://hsc-os.ai.studio/hsc/higher-mathematics) | [1st Paper](https://hsc-os.ai.studio/hsc/higher-mathematics/1st-paper) | [2nd Paper](https://hsc-os.ai.studio/hsc/higher-mathematics/2nd-paper)
+- [HSC Biology](https://hsc-os.ai.studio/hsc/biology) | [1st Paper (Botany)](https://hsc-os.ai.studio/hsc/biology/1st-paper) | [2nd Paper (Zoology)](https://hsc-os.ai.studio/hsc/biology/2nd-paper)
+- [HSC ICT](https://hsc-os.ai.studio/hsc/ict): Number systems, digital logic gates, HTML5, C programming, and SQL.
+- [HSC Humanities](https://hsc-os.ai.studio/hsc/humanities): Economics, Civics & Good Governance, History, and Logic.
+- [HSC Business Studies](https://hsc-os.ai.studio/hsc/business-studies): Accounting, Finance & Banking, and Business Organization.
+
+## Exam Format & Study Resources
+- [HSC MCQ Hub](https://hsc-os.ai.studio/hsc/mcq) | [HSC CQ Guide](https://hsc-os.ai.studio/hsc/cq) | [HSC Board Questions Structure](https://hsc-os.ai.studio/hsc/board-questions)
+- [HSC Notes Hub](https://hsc-os.ai.studio/hsc/notes) | [HSC Practical Guides](https://hsc-os.ai.studio/hsc/practical) | [HSC Model Tests](https://hsc-os.ai.studio/hsc/model-tests) | [HSC Resources](https://hsc-os.ai.studio/hsc/resources)
+
+## Excluded Authenticated Routes
+Private student dashboards, messaging rooms, profiles, admin moderation consoles, login/signup pages, and `/api/*` endpoints require authentication and are marked `noindex`.

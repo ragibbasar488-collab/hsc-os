@@ -149,6 +149,7 @@ export function MonetizationView({
   const [adPriceBadge, setAdPriceBadge] = useState('');
   const [adCpmBdt, setAdCpmBdt] = useState('120');
   const [creatingAd, setCreatingAd] = useState(false);
+  const [seedingStarterAds, setSeedingStarterAds] = useState(false);
   const [reviewingOrderId, setReviewingOrderId] = useState<string | null>(null);
   const [copiedAdsTxt, setCopiedAdsTxt] = useState(false);
 
@@ -464,6 +465,94 @@ export function MonetizationView({
       });
     } finally {
       setCreatingAd(false);
+    }
+  };
+
+  const handleSeedStarterAds = async () => {
+    setSeedingStarterAds(true);
+    setBannerMsg(null);
+    try {
+      const existingTitles = new Set(ads.map((a) => a.title.trim().toLowerCase()));
+      const starterPacks: Array<{
+        sponsor_name: string;
+        title: string;
+        description: string;
+        cta_label: string;
+        cta_url: string;
+        video_url: string;
+        placement: AdPlacement;
+        category: AdCategory;
+        price_badge: string;
+        estimated_cpm_bdt: number;
+      }> = [
+        {
+          sponsor_name: 'Rokomari HSC Store',
+          title: 'HSC 2027 Test Paper & Guide Collection',
+          description:
+            'Official Board Question Banks, Royal & Panjeree Guides, and Formula Pocket Books delivered across Bangladesh.',
+          cta_label: 'Browse Books',
+          cta_url: 'https://www.rokomari.com/book/category/2111/hsc-books',
+          video_url: '',
+          placement: 'feed',
+          category: 'Affiliate',
+          price_badge: 'UP TO 28% OFF',
+          estimated_cpm_bdt: 140,
+        },
+        {
+          sponsor_name: 'HSC Science Lab Partner',
+          title: 'HSC Physics & Chemistry Practical Formula Pack',
+          description:
+            'High-yield MCQ cheat sheets, vector/calculus notes, and board practical exam walkthroughs for 2027 candidates.',
+          cta_label: 'Explore Pack',
+          cta_url: 'https://hsc-os.ai.studio/subjects/hsc-physics-1st-2nd-paper',
+          video_url: '',
+          placement: 'rail',
+          category: 'Course',
+          price_badge: 'HSC 2027',
+          estimated_cpm_bdt: 110,
+        },
+        {
+          sponsor_name: 'HSC Study Essentials',
+          title: 'Casio Scientific Calculator & Exam Kit',
+          description:
+            'Board-approved fx-991EX/CW scientific calculators & geometry box bundles curated for HSC Science exams.',
+          cta_label: 'View Exam Kit',
+          cta_url: 'https://www.rokomari.com/electronics/category/2144/scientific-calculator',
+          video_url: '',
+          placement: 'formulas',
+          category: 'Sponsor',
+          price_badge: 'POPULAR',
+          estimated_cpm_bdt: 95,
+        },
+      ];
+
+      let createdCount = 0;
+      for (const pack of starterPacks) {
+        if (existingTitles.has(pack.title.toLowerCase())) continue;
+        await createSponsorAd(currentUser, pack);
+        createdCount += 1;
+      }
+
+      setBannerMsg({
+        type: 'ok',
+        text:
+          createdCount > 0
+            ? t(
+                `Published ${createdCount} HSC Sponsor/Affiliate ad card(s) across Feed, Right Rail & Formula Vault!`,
+                `ফিড, ডান সাইডবার এবং সূত্র ভাণ্ডারে ${createdCount}টি স্পন্সর/অ্যাফিলিয়েট কার্ড চালু করা হয়েছে!`
+              )
+            : t(
+                'Starter HSC Sponsor/Affiliate pack is already active.',
+                'স্টার্টার HSC স্পন্সর/অ্যাফিলিয়েট কার্ডগুলো ইতোমধ্যেই চালু আছে।'
+              ),
+      });
+    } catch (err) {
+      setBannerMsg({
+        type: 'err',
+        text: err instanceof Error ? err.message : t('Could not load starter ads.', 'স্টার্টার বিজ্ঞাপন চালু করা যায়নি।'),
+      });
+    } finally {
+      setSeedingStarterAds(false);
     }
   };
 
@@ -1190,22 +1279,32 @@ export function MonetizationView({
               </div>
             </div>
 
-            {adsenseDiagnostics.isPreviewOrLocal && (
+            {(!adsenseDiagnostics.hasFeedSlot || !adsenseDiagnostics.hasRailSlot || adsenseDiagnostics.isPreviewOrLocal) && (
               <div className="rounded-xl border border-amber-300/80 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-3 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
                 <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   <p className="font-semibold">
                     {t(
-                      `Running on preview host (${adsenseDiagnostics.host || 'localhost'}): Google AdSense / AdMob Notice`,
-                      `প্রিভিউ হোস্ট (${adsenseDiagnostics.host || 'localhost'}) চালু আছে: Google AdSense / AdMob তথ্য`
+                      `Why AdSense Ads May Not Show Yet (${adsenseDiagnostics.host || 'localhost'})`,
+                      `AdSense বিজ্ঞাপন কেন এখনো দেখাচ্ছে না (${adsenseDiagnostics.host || 'localhost'})`
                     )}
                   </p>
-                  <p className="text-[11px] leading-relaxed">
-                    {t(
-                      'Google AdMob only runs inside native Android/iOS builds, and Google AdSense only serves paid ads on an approved custom domain (not .run.app preview iframes). While waiting for AdSense domain approval, active Sponsor Video Spotlights, Rokomari Affiliate cards, Support Us (bKash/Nagad), and HSC Pro orders earn money immediately.',
-                      'Google AdMob শুধু নেটিভ Android/iOS অ্যাপে কাজ করে, আর Google AdSense প্রিভিউ লিংকে নয়—শুধু অনুমোদিত নিজস্ব ডোমেইনে পেইড অ্যাড দেখায়। AdSense অনুমোদন না পাওয়া পর্যন্ত স্পন্সর ভিডিও, অ্যাফিলিয়েট লিংক, সাপোর্ট ডোনেশন ও প্রো প্যাক দিয়ে সরাসরি আয় করতে পারবেন।'
+                  <ul className="list-disc pl-4 text-[11px] leading-relaxed space-y-0.5">
+                    {(!adsenseDiagnostics.hasFeedSlot || !adsenseDiagnostics.hasRailSlot) && (
+                      <li>
+                        {t(
+                          'Missing Display Ad Unit Slot IDs: In Google AdSense -> Ads -> By ad unit -> Display ads, create units for Feed & Right Rail, then paste their 10-digit Slot IDs below and click Save Monetization Settings.',
+                          'স্লট আইডি দেওয়া হয়নি: Google AdSense -> Ads -> By ad unit -> Display ads থেকে ফিড ও রাইট রেইলের জন্য অ্যাড ইউনিট তৈরি করে নিচের ঘরগুলোতে ১০-সংখ্যার Slot ID বসিয়ে সংরক্ষণ করুন।'
+                        )}
+                      </li>
                     )}
-                  </p>
+                    <li>
+                      {t(
+                        'AdSense Site Approval: Ensure hsc-os.ai.studio is added & verified as "Ready" inside AdSense -> Sites (preview/localhost iframes do not serve live paid Google ads and automatically fall back to Sponsor/Affiliate cards).',
+                        'ডোমেইন অনুমোদন: AdSense -> Sites সেকশনে আপনার ডোমেইন "Ready" থাকতে হবে। প্রিভিউ/লোকালহোস্ট লিংকে Google পেইড অ্যাড দেয় না—তাই ব্যাকআপ হিসেবে স্পন্সর/অ্যাফিলিয়েট কার্ড ও প্রো প্যাক চালু রাখা হয়েছে।'
+                      )}
+                    </li>
+                  </ul>
                 </div>
               </div>
             )}
@@ -1652,10 +1751,23 @@ export function MonetizationView({
 
           {/* Sponsor, Affiliate & Video Spotlight Campaign Builder */}
           <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-5 space-y-4">
-            <h3 className="font-display text-sm font-bold text-zinc-950 dark:text-zinc-50 flex items-center gap-2">
-              <Plus className="h-4 w-4 text-violet-500" />
-              {t('Create Sponsor, Affiliate or Video Spotlight Ad', 'নতুন স্পন্সর / ভিডিও স্পটলাইট যোগ করুন')}
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-display text-sm font-bold text-zinc-950 dark:text-zinc-50 flex items-center gap-2">
+                <Plus className="h-4 w-4 text-violet-500" />
+                {t('Create Sponsor, Affiliate or Video Spotlight Ad', 'নতুন স্পন্সর / ভিডিও স্পটলাইট যোগ করুন')}
+              </h3>
+              <button
+                type="button"
+                disabled={seedingStarterAds}
+                onClick={() => void handleSeedStarterAds()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/70 disabled:opacity-60"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {seedingStarterAds
+                  ? t('Loading Starter Pack...', 'চালু হচ্ছে...')
+                  : t('Load Ready HSC Sponsor & Affiliate Pack', 'রেডি HSC স্পন্সর প্যাক লোড করুন')}
+              </button>
+            </div>
 
             <form onSubmit={handleCreateAd} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               <input

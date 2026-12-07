@@ -1,5 +1,4 @@
 import { Flame, Medal, Trophy } from 'lucide-react';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useEffect, useMemo, useState } from 'react';
 import { tLabel, type AppLanguage } from '../lib/i18n';
 import { buildMilestoneMap } from '../lib/milestoneBadges';
@@ -26,7 +25,6 @@ export function StreakLeaderboard({
   loading: externalLoading,
 }: StreakLeaderboardProps) {
   const t = (en: string, bn: string) => tLabel(appLang, en, bn);
-  const shouldReduceMotion = useReducedMotion();
   const [internalStreaks, setInternalStreaks] = useState<StudyStreak[]>([]);
   const [internalMockScores, setInternalMockScores] = useState<MockTestScore[]>([]);
   const [internalLoading, setInternalLoading] = useState(externalStreaks === undefined);
@@ -127,11 +125,9 @@ export function StreakLeaderboard({
                     : 'text-zinc-500';
 
             return (
-              <motion.div
+              <div
                 key={row.uid}
-                layout={!shouldReduceMotion}
-                transition={{ type: 'spring', stiffness: 360, damping: 30 }}
-                className={`px-4 py-2.5 flex items-center justify-between gap-3 ${
+                className={`px-4 py-2.5 flex items-center justify-between gap-3 transition-colors ${
                   isMe ? 'bg-violet-50/70 dark:bg-violet-950/25' : ''
                 }`}
               >
@@ -165,22 +161,9 @@ export function StreakLeaderboard({
                   <span className="inline-flex items-center gap-1 rounded-lg bg-amber-500/10 px-2 py-1 font-bold text-amber-600 dark:text-amber-400">
                     <Flame className="h-3.5 w-3.5" />
                     <span className="inline-flex items-center gap-1 overflow-hidden">
-                      <AnimatePresence mode="popLayout" initial={false}>
-                        <motion.span
-                          key={row.current_streak}
-                          initial={
-                            shouldReduceMotion ? { opacity: 0 } : { y: 8, opacity: 0, scale: 0.88 }
-                          }
-                          animate={{ y: 0, opacity: 1, scale: 1 }}
-                          exit={
-                            shouldReduceMotion ? { opacity: 0 } : { y: -8, opacity: 0, scale: 0.88 }
-                          }
-                          transition={{ type: 'spring', stiffness: 420, damping: 24 }}
-                          className="inline-block tabular-nums"
-                        >
-                          {row.current_streak}
-                        </motion.span>
-                      </AnimatePresence>
+                      <span key={row.current_streak} className="tab-reveal inline-block tabular-nums">
+                        {row.current_streak}
+                      </span>
                       <span>{row.current_streak === 1 ? t('day', 'দিন') : t('days', 'দিন')}</span>
                     </span>
                   </span>
@@ -188,7 +171,7 @@ export function StreakLeaderboard({
                     {row.total_points} pts
                   </span>
                 </div>
-              </motion.div>
+              </div>
             );
           })}
 

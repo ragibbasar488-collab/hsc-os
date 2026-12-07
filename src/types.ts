@@ -1,6 +1,7 @@
 export type UserRole = 'student' | 'admin';
 export type UserStatus = 'pending' | 'approved' | 'suspended' | 'banned' | 'rejected';
 export type UserGender = 'male' | 'female';
+export type GenderVerifiedStatus = 'unverified' | 'pending' | 'verified' | 'flagged';
 
 export interface User {
   id: string;
@@ -9,6 +10,13 @@ export interface User {
   nickname: string;
   section: string;
   gender?: UserGender | '';
+  gender_verified_status?: GenderVerifiedStatus;
+  google_display_name?: string;
+  google_photo_url?: string;
+  google_email_verified?: boolean;
+  verification_selfie_url?: string;
+  verification_submitted_at?: string;
+  verification_note?: string;
   date_of_birth?: string;
   hsc_batch?: string;
   college_name?: string;
@@ -206,7 +214,7 @@ export interface ReportItem {
   id: string;
   reporter_id: string;
   reporter_name: string;
-  target_type: 'post' | 'comment' | 'message';
+  target_type: 'post' | 'comment' | 'message' | 'profile';
   target_id: string;
   target_parent_id?: string;
   target_preview: string;
@@ -231,6 +239,10 @@ export interface InviteCode {
 
 export interface AuditLogItem {
   id: string;
+  user_id: string | null;
+  previous_value: string;
+  new_value: string;
+  timestamp: string;
   actor_id: string | null;
   actor_name: string | null;
   actor_email: string | null;

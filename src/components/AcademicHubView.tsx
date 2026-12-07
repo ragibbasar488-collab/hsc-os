@@ -12,11 +12,13 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { normalizeAcademicGroup } from '../lib/api';
 import { tLabel, type AppLanguage } from '../lib/i18n';
+import { cacheAcademicHubOffline } from '../lib/pushClient';
 import { subscribeToMockTestScores, subscribeToStudyStreaks } from '../lib/store';
 import type { MockTestScore, StudyStreak, User } from '../types';
 import { BoardCountdownStreakWidget } from './BoardCountdownStreakWidget';
 import { HscProMockTest } from './HscProMockTest';
 import { MilestoneBadgesPanel } from './MilestoneBadgesPanel';
+import { OfflineQuizPanel } from './OfflineQuizPanel';
 
 type Chapter = { id: string; subject: string; title: string; done: boolean };
 type StudyTask = { id: string; title: string; done: boolean; createdAt: number };
@@ -139,6 +141,10 @@ export function AcademicHubView({
       if (soundCtxRef.current === ctx) soundCtxRef.current = null;
     };
   }, [soundMode]);
+
+  useEffect(() => {
+    void cacheAcademicHubOffline();
+  }, []);
 
   useEffect(() => {
     const unsubStreaks = subscribeToStudyStreaks(setStreaks, () => {});
@@ -301,6 +307,8 @@ export function AcademicHubView({
         mockScores={mockScores}
         appLang={appLang}
       />
+
+      <OfflineQuizPanel currentUser={currentUser} appLang={appLang} />
 
       <HscProMockTest
         currentUser={currentUser}

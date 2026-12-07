@@ -1,5 +1,4 @@
 import { Calendar, CheckCircle2, Flame, Settings2 } from 'lucide-react';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { tLabel, type AppLanguage } from '../lib/i18n';
 import {
@@ -47,7 +46,6 @@ export function BoardCountdownStreakWidget({
   mockScores,
 }: BoardCountdownStreakWidgetProps) {
   const t = (en: string, bn: string) => tLabel(appLang, en, bn);
-  const shouldReduceMotion = useReducedMotion();
   const [internalStreaks, setInternalStreaks] = useState<StudyStreak[]>([]);
   const streaks = externalStreaks ?? internalStreaks;
   const [hasLoadedStreaks, setHasLoadedStreaks] = useState(
@@ -196,96 +194,51 @@ export function BoardCountdownStreakWidget({
   const streakCounterNode = (
     <span className="relative inline-flex items-center gap-1.5 font-mono font-bold tabular-nums text-amber-600 dark:text-amber-400">
       <span className="relative inline-flex items-center justify-center">
-        <AnimatePresence>
-          {isCelebrating && !shouldReduceMotion && (
-            <motion.span
-              key={`ring-${streakBurstKey}`}
-              initial={{ scale: 0.65, opacity: 0.8 }}
-              animate={{ scale: 2.05, opacity: 0 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.7, ease: [0.16, 1, 0.3, 1] }}
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 rounded-full bg-amber-400/45 dark:bg-amber-500/40"
-            />
-          )}
-        </AnimatePresence>
-        <motion.span
+        {isCelebrating && (
+          <span
+            key={`ring-${streakBurstKey}`}
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 rounded-full bg-amber-400/45 dark:bg-amber-500/40 animate-ping"
+          />
+        )}
+        <span
           key={`flame-${streakBurstKey}`}
-          initial={false}
-          animate={
-            streakBurstKey > 0 && !shouldReduceMotion
-              ? {
-                  scale: [1, 1.38, 0.92, 1.12, 1],
-                  rotate: [0, -12, 10, -4, 0],
-                }
-              : { scale: 1, rotate: 0 }
-          }
-          transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
-          className="relative inline-flex"
+          className={`relative inline-flex transition-transform duration-300 ${
+            isCelebrating ? 'scale-125' : 'scale-100'
+          }`}
         >
           <Flame className="h-4 w-4 text-amber-500" />
-        </motion.span>
+        </span>
       </span>
 
       <span className="relative inline-flex items-center overflow-hidden leading-none">
-        <AnimatePresence mode="popLayout" initial={false}>
-          <motion.span
-            key={currentStreakCount}
-            initial={
-              shouldReduceMotion ? { opacity: 0 } : { y: 10, opacity: 0, scale: 0.86 }
-            }
-            animate={
-              shouldReduceMotion ? { opacity: 1 } : { y: 0, opacity: 1, scale: 1 }
-            }
-            exit={
-              shouldReduceMotion ? { opacity: 0 } : { y: -10, opacity: 0, scale: 0.86 }
-            }
-            transition={{ type: 'spring', stiffness: 420, damping: 24 }}
-            className="inline-block tabular-nums"
-          >
-            {compact ? `${currentStreakCount}d` : currentStreakCount}
-          </motion.span>
-        </AnimatePresence>
+        <span key={currentStreakCount} className="tab-reveal inline-block tabular-nums">
+          {compact ? `${currentStreakCount}d` : currentStreakCount}
+        </span>
       </span>
 
-      <AnimatePresence>
-        {isCelebrating && streakDelta > 0 && (
-          <motion.span
-            key={`delta-${streakBurstKey}`}
-            initial={
-              shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 4, scale: 0.85 }
-            }
-            animate={
-              shouldReduceMotion ? { opacity: 1 } : { opacity: [0, 1, 1, 0], y: -16, scale: 1 }
-            }
-            exit={{ opacity: 0 }}
-            transition={{ duration: 1.25, ease: [0.16, 1, 0.3, 1] }}
-            aria-live="polite"
-            className="pointer-events-none absolute -top-4 left-3 whitespace-nowrap font-mono text-[11px] font-extrabold text-emerald-600 dark:text-emerald-400"
-          >
-            +{streakDelta}d
-          </motion.span>
-        )}
-      </AnimatePresence>
+      {isCelebrating && streakDelta > 0 && (
+        <span
+          key={`delta-${streakBurstKey}`}
+          aria-live="polite"
+          className="tab-reveal pointer-events-none absolute -top-4 left-3 whitespace-nowrap font-mono text-[11px] font-extrabold text-emerald-600 dark:text-emerald-400"
+        >
+          +{streakDelta}d
+        </span>
+      )}
     </span>
   );
 
   if (compact) {
     return (
       <div className="relative rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4 space-y-3 bg-white dark:bg-zinc-950 overflow-hidden">
-        <AnimatePresence>
-          {isCelebrating && !shouldReduceMotion && (
-            <motion.div
-              key={`compact-glow-${streakBurstKey}`}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: [0, 1, 0] }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 1.1, ease: 'easeOut' }}
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 rounded-2xl ring-2 ring-inset ring-amber-400/70 dark:ring-amber-500/60"
-            />
-          )}
-        </AnimatePresence>
+        {isCelebrating && (
+          <div
+            key={`compact-glow-${streakBurstKey}`}
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 rounded-2xl ring-2 ring-inset ring-amber-400/70 dark:ring-amber-500/60 transition-opacity duration-500"
+          />
+        )}
 
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] font-bold uppercase tracking-wider text-violet-600 dark:text-violet-400 flex items-center gap-1.5 truncate">
@@ -327,21 +280,18 @@ export function BoardCountdownStreakWidget({
             {streakCounterNode}
             <span className="text-zinc-500 text-[11px]">{t('streak', 'স্ট্রিক')}</span>
           </div>
-          <motion.button
+          <button
             type="button"
             disabled={checkingIn || checkedToday}
             onClick={() => void handleCheckin()}
-            whileTap={checkingIn || checkedToday || shouldReduceMotion ? undefined : { scale: 0.95 }}
-            whileHover={checkingIn || checkedToday || shouldReduceMotion ? undefined : { scale: 1.02 }}
-            transition={{ duration: 0.14 }}
-            className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition-colors ${
+            className={`btn-press rounded-lg px-2.5 py-1 text-[11px] font-bold transition-colors ${
               checkedToday
                 ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
                 : 'bg-violet-600 hover:bg-violet-700 text-white'
             }`}
           >
             {checkedToday ? t('Checked In', 'চেক-ইন সম্পন্ন') : t('Check In +25', 'চেক-ইন +২৫')}
-          </motion.button>
+          </button>
         </div>
       </div>
     );
@@ -349,21 +299,14 @@ export function BoardCountdownStreakWidget({
 
   return (
     <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-      {/* Board Exam Countdown Card */}
       <div className="relative lg:col-span-5 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-5 space-y-4">
-        <AnimatePresence>
-          {isCelebrating && !shouldReduceMotion && (
-            <motion.div
-              key={`card-glow-${streakBurstKey}`}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: [0, 1, 0] }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 1.2, ease: 'easeOut' }}
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 rounded-2xl ring-2 ring-inset ring-amber-400/75 dark:ring-amber-500/60"
-            />
-          )}
-        </AnimatePresence>
+        {isCelebrating && (
+          <div
+            key={`card-glow-${streakBurstKey}`}
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 rounded-2xl ring-2 ring-inset ring-amber-400/75 dark:ring-amber-500/60 transition-opacity duration-500"
+          />
+        )}
 
         <div className="flex items-start justify-between gap-2">
           <div>
@@ -457,65 +400,35 @@ export function BoardCountdownStreakWidget({
             </span>
             <span className="text-zinc-500">
               {t('Best:', 'সর্বোচ্চ:')}{' '}
-              <AnimatePresence mode="popLayout" initial={false}>
-                <motion.span
-                  key={myStreak?.longest_streak || 0}
-                  initial={shouldReduceMotion ? { opacity: 0 } : { y: 6, opacity: 0 }}
-                  animate={{ y: 0, opacity: 1 }}
-                  exit={shouldReduceMotion ? { opacity: 0 } : { y: -6, opacity: 0 }}
-                  transition={{ duration: 0.18 }}
-                  className="inline-block tabular-nums"
-                >
-                  {myStreak?.longest_streak || 0}d
-                </motion.span>
-              </AnimatePresence>
+              <span key={myStreak?.longest_streak || 0} className="inline-block tabular-nums">
+                {myStreak?.longest_streak || 0}d
+              </span>
             </span>
           </div>
-          <motion.button
+          <button
             type="button"
             disabled={checkingIn || checkedToday}
             onClick={() => void handleCheckin()}
-            whileTap={checkingIn || checkedToday || shouldReduceMotion ? undefined : { scale: 0.96 }}
-            whileHover={checkingIn || checkedToday || shouldReduceMotion ? undefined : { scale: 1.02 }}
-            transition={{ duration: 0.14 }}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-colors ${
+            className={`btn-press inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-colors ${
               checkedToday
                 ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
                 : 'bg-violet-600 hover:bg-violet-700 text-white'
             }`}
           >
-            <motion.span
-              key={checkedToday ? 'checked' : 'ready'}
-              initial={shouldReduceMotion ? false : { scale: 0.75, opacity: 0.6 }}
-              animate={{ scale: 1, opacity: 1 }}
-              transition={{ type: 'spring', stiffness: 450, damping: 22 }}
-              className="inline-flex"
-            >
-              <CheckCircle2 className="h-3.5 w-3.5" />
-            </motion.span>
+            <CheckCircle2 className="h-3.5 w-3.5" />
             {checkedToday
               ? t('Checked In Today', 'আজকের চেক-ইন সম্পন্ন')
               : t('Daily Check-In (+25 pts)', 'দৈনিক চেক-ইন (+২৫ পয়েন্ট)')}
-          </motion.button>
+          </button>
         </div>
 
-        <AnimatePresence>
-          {feedback && (
-            <motion.p
-              key={feedback}
-              initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 4 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-              className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400"
-            >
-              {feedback}
-            </motion.p>
-          )}
-        </AnimatePresence>
+        {feedback && (
+          <p key={feedback} className="tab-reveal text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+            {feedback}
+          </p>
+        )}
       </div>
 
-      {/* Top 10 Daily Streak Leaderboard */}
       <div className="lg:col-span-7">
         <StreakLeaderboard
           currentUser={currentUser}

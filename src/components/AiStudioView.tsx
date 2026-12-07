@@ -276,6 +276,8 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
   const [liveTextInput, setLiveTextInput] = useState('');
   const [micMuted, setMicMuted] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
+  const [liveDuplexMode, setLiveDuplexMode] = useState<'speaker' | 'headphones'>('speaker');
+  const [aiCurrentlySpeaking, setAiCurrentlySpeaking] = useState(false);
   const [transcripts, setTranscripts] = useState<
     Array<{ id: string; role: 'you' | 'tutor'; text: string; closed?: boolean }>
   >([]);
@@ -291,9 +293,11 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
   const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
   const liveActiveRef = useRef<boolean>(false);
   const micMutedRef = useRef<boolean>(false);
+  const liveDuplexModeRef = useRef<'speaker' | 'headphones'>('speaker');
   const hadExplicitLiveErrorRef = useRef<boolean>(false);
   const lastMicSpeechAtRef = useRef<number>(0);
   const micHoldUntilRef = useRef<number>(0);
+  const aiSpeakingUntilRef = useRef<number>(0);
 
   // Tab 2: Multimodal STEM Solver & TTS
   const [solveSubject, setSolveSubject] = useState(HSC_SUBJECTS[0]);
@@ -370,6 +374,10 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
     micMutedRef.current = micMuted;
   }, [micMuted]);
 
+  useEffect(() => {
+    liveDuplexModeRef.current = liveDuplexMode;
+  }, [liveDuplexMode]);
+
   const stopBrowserSpeech = useCallback(() => {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
@@ -432,6 +440,9 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
     liveActiveRef.current = false;
     setLiveStatus('idle');
     setMicLevel(0);
+    setAiCurrentlySpeaking(false);
+    aiSpeakingUntilRef.current = 0;
+    lastMicSpeechAtRef.current = 0;
     activeSourcesRef.current.forEach((src) => {
       try {
         src.stop();
@@ -524,10 +535,34 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
     const startAt = isFreshBurst ? now + 0.08 : nextStartTimeRef.current;
     src.start(startAt);
     nextStartTimeRef.current = startAt + buffer.duration;
+    const remainingPlaybackMs = Math.max(0, nextStartTimeRef.current - ctx.currentTime) * 1000;
+    aiSpeakingUntilRef.current = Math.max(aiSpeakingUntilRef.current, Date.now() + remainingPlaybackMs);
+    setAiCurrentlySpeaking(true);
     activeSourcesRef.current.add(src);
     src.onended = () => {
       activeSourcesRef.current.delete(src);
+      if (activeSourcesRef.current.size === 0) {
+        setAiCurrentlySpeaking(false);
+      }
     };
+  }, []);
+
+  const interruptAiSpeech = useCallback(() => {
+    activeSourcesRef.current.forEach((src) => {
+      try {
+        src.stop();
+      } catch {
+        // ignore
+      }
+    });
+    activeSourcesRef.current.clear();
+    nextStartTimeRef.current = 0;
+    aiSpeakingUntilRef.current = 0;
+    lastMicSpeechAtRef.current = Date.now();
+    setAiCurrentlySpeaking(false);
+    setTranscripts((prev) =>
+      prev.map((item, idx) => (idx === prev.length - 1 ? { ...item, closed: true } : item))
+    );
   }, []);
 
   const startLiveSession = async () => {
@@ -647,6 +682,8 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
             });
             activeSourcesRef.current.clear();
             nextStartTimeRef.current = 0;
+            aiSpeakingUntilRef.current = 0;
+            setAiCurrentlySpeaking(false);
             setTranscripts((prev) =>
               prev.map((item, idx) => (idx === prev.length - 1 ? { ...item, closed: true } : item))
             );
@@ -712,6 +749,18 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
         const nowMs = Date.now();
         if (nowMs < micHoldUntilRef.current) {
           setMicLevel(0);
+          lastMicSpeechAtRef.current = 0;
+          return;
+        }
+
+        // Speaker Echo Guard: while AI audio is playing (+ 800ms acoustic tail), suppress mic capture
+        // so the tutor's speaker voice is never sent back as the user's speech ("afk" / self-echo).
+        const playbackGuardActive =
+          liveDuplexModeRef.current === 'speaker' &&
+          (activeSourcesRef.current.size > 0 || nowMs < aiSpeakingUntilRef.current + 800);
+        if (playbackGuardActive) {
+          setMicLevel(0);
+          lastMicSpeechAtRef.current = 0;
           return;
         }
 
@@ -723,12 +772,11 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
         const rms = Math.sqrt(sumSq / Math.max(1, rawSamples.length / 8));
         setMicLevel(Math.min(100, Math.round(rms * 420)));
 
-        // Gentle speech gate + 1.2s tail holdover avoids sending pure ambient noise or speaker echo that interrupts tutor speech
-        const speechThreshold = activeSourcesRef.current.size > 0 ? 0.012 : 0.0025;
+        const speechThreshold = activeSourcesRef.current.size > 0 ? 0.015 : 0.003;
         if (rms > speechThreshold) {
           lastMicSpeechAtRef.current = nowMs;
         }
-        if (nowMs - lastMicSpeechAtRef.current > 1200) {
+        if (nowMs - lastMicSpeechAtRef.current > 850) {
           return;
         }
 
@@ -1281,13 +1329,56 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
               </select>
             </label>
 
+            <div className="space-y-1.5 text-xs">
+              <span className="font-medium block">
+                {t('Audio Environment (Echo Guard)', 'অডিও পরিবেশ (ইকো গার্ড)')}
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setLiveDuplexMode('speaker')}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-[11px] font-semibold transition-colors ${
+                    liveDuplexMode === 'speaker'
+                      ? 'border-violet-500 bg-violet-500/15 text-violet-700 dark:text-violet-300'
+                      : 'border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400'
+                  }`}
+                >
+                  <Volume2 className="h-3.5 w-3.5" />
+                  {t('Speaker Safe', 'স্পিকার সেফ')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLiveDuplexMode('headphones')}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-[11px] font-semibold transition-colors ${
+                    liveDuplexMode === 'headphones'
+                      ? 'border-violet-500 bg-violet-500/15 text-violet-700 dark:text-violet-300'
+                      : 'border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400'
+                  }`}
+                >
+                  <Headphones className="h-3.5 w-3.5" />
+                  {t('Earphones (Duplex)', 'হেডফোন')}
+                </button>
+              </div>
+              <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                {liveDuplexMode === 'speaker'
+                  ? t(
+                      'Automatically pauses mic while AI speaks so speaker audio never echoes back.',
+                      'AI কথা বলার সময় স্বয়ংক্রিয়ভাবে মাইক বিরতি রাখে যাতে স্পিকারের শব্দ ফিরে না যায়।'
+                    )
+                  : t(
+                      'Full-duplex capture enabled for headphones/earphones so you can interrupt mid-sentence.',
+                      'হেডফোনের জন্য ফুল-ডুপ্লেক্স মোড চালু।'
+                    )}
+              </p>
+            </div>
+
             {liveError && (
               <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-300">
                 {liveError}
               </div>
             )}
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {liveStatus === 'idle' ? (
                 <button
                   type="button"
@@ -1312,6 +1403,16 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
                     {micMuted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4 text-emerald-500" />}
                     {micMuted ? t('Unmute', 'আনমিউট') : t('Mute', 'মিউট')}
                   </button>
+                  {aiCurrentlySpeaking && (
+                    <button
+                      type="button"
+                      onClick={interruptAiSpeech}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-cyan-500/50 bg-cyan-500/10 px-3 py-2.5 text-xs font-semibold text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/20"
+                    >
+                      <VolumeX className="h-3.5 w-3.5" />
+                      {t('Interrupt & Speak', 'থামিয়ে বলুন')}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={stopLiveSession}
@@ -1330,7 +1431,13 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
               <div className="space-y-2 pt-1">
                 <div className="flex items-center justify-between text-[11px] font-mono text-zinc-500">
                   <span>{t('Mic Input Signal', 'মাইক্রোফোন সিগন্যাল')}</span>
-                  <span>{micMuted ? t('MUTED', 'মিউট') : `${micLevel}%`}</span>
+                  <span>
+                    {micMuted
+                      ? t('MUTED', 'মিউট')
+                      : aiCurrentlySpeaking && liveDuplexMode === 'speaker'
+                      ? t('AI SPEAKING · ECHO GUARD', 'AI বলছে · ইকো গার্ড')
+                      : `${micLevel}%`}
+                  </span>
                 </div>
                 <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
                   <div

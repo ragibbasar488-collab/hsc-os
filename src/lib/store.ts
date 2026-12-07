@@ -2,6 +2,7 @@ import type { User as FirebaseUser } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -30,8 +31,11 @@ import {
   validateSafeExternalUrl,
 } from './api';
 import { db, firebaseAuth, handleFirestoreError, OperationType } from './firebase';
+import { DEFAULT_MONETIZATION_SETTINGS } from './publicDefaults';
 import { sendRemotePushAlert } from './pushClient';
 import { isAdminAccount, isValidGender } from './social';
+
+export { DEFAULT_MONETIZATION_SETTINGS };
 import type {
   AdminStats,
   AuditLogItem,
@@ -51,6 +55,7 @@ import type {
   FriendshipStatus,
   GameId,
   GameScore,
+  GenderVerifiedStatus,
   GroupEnrollmentRow,
   InviteCode,
   MockTestScore,
@@ -119,10 +124,83 @@ function normalizeNoticeCategory(raw?: unknown): NoticeCategory {
 const postLikeCache = new Map<string, boolean>();
 const pollVoteCache = new Map<string, string | null>();
 
+interface SharedStreamEntry<T> {
+  hasValue: boolean;
+  lastValue: T | undefined;
+  listeners: Set<(val: T) => void>;
+  errorListeners: Set<(err: Error) => void>;
+  unsubscribe: Unsubscribe | null;
+}
+
+const sharedStreams = new Map<string, SharedStreamEntry<unknown>>();
+
+function subscribeSharedStream<T>(
+  key: string,
+  createUpstream: (
+    emit: (val: T) => void,
+    emitError: (err: Error) => void
+  ) => Unsubscribe,
+  onUpdate: (val: T) => void,
+  onErr?: (err: Error) => void
+): Unsubscribe {
+  let entry = sharedStreams.get(key) as SharedStreamEntry<T> | undefined;
+  if (!entry) {
+    entry = {
+      hasValue: false,
+      lastValue: undefined,
+      listeners: new Set(),
+      errorListeners: new Set(),
+      unsubscribe: null,
+    };
+    sharedStreams.set(key, entry as SharedStreamEntry<unknown>);
+    const targetEntry = entry;
+    targetEntry.unsubscribe = createUpstream(
+      (val) => {
+        targetEntry.hasValue = true;
+        targetEntry.lastValue = val;
+        targetEntry.listeners.forEach((cb) => cb(val));
+      },
+      (err) => {
+        targetEntry.errorListeners.forEach((cb) => cb(err));
+      }
+    );
+  }
+
+  entry.listeners.add(onUpdate);
+  if (onErr) entry.errorListeners.add(onErr);
+  if (entry.hasValue && entry.lastValue !== undefined) {
+    queueMicrotask(() => {
+      if (entry?.listeners.has(onUpdate) && entry.lastValue !== undefined) {
+        onUpdate(entry.lastValue);
+      }
+    });
+  }
+
+  let unsubscribed = false;
+  return () => {
+    if (unsubscribed) return;
+    unsubscribed = true;
+    const current = sharedStreams.get(key) as SharedStreamEntry<T> | undefined;
+    if (!current) return;
+    current.listeners.delete(onUpdate);
+    if (onErr) current.errorListeners.delete(onErr);
+    if (current.listeners.size === 0) {
+      current.unsubscribe?.();
+      sharedStreams.delete(key);
+    }
+  };
+}
+
 function normalizeUserGender(raw?: unknown): UserGender | '' {
   const val = String(raw || '').trim().toLowerCase();
   if (val === 'male' || val === 'female') return val;
   return '';
+}
+
+function normalizeGenderVerifiedStatus(raw?: unknown): GenderVerifiedStatus {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'pending' || val === 'verified' || val === 'flagged') return val;
+  return 'unverified';
 }
 
 function mapProfileToUser(
@@ -138,7 +216,17 @@ function mapProfileToUser(
     nickname: String(profile.nickname || ''),
     section: normalizeAcademicGroup(String(profile.section || '')),
     gender: normalizeUserGender(profile.gender),
-    date_of_birth: String(profile.date_of_birth || ''),
+    gender_verified_status: normalizeGenderVerifiedStatus(profile.gender_verified_status),
+    google_display_name: priv?.google_display_name ? String(priv.google_display_name) : undefined,
+    google_photo_url: priv?.google_photo_url ? String(priv.google_photo_url) : undefined,
+    google_email_verified:
+      priv && typeof priv.google_email_verified === 'boolean' ? priv.google_email_verified : undefined,
+    verification_selfie_url: priv?.verification_selfie_url ? String(priv.verification_selfie_url) : undefined,
+    verification_submitted_at: priv?.verification_submitted_at
+      ? String(priv.verification_submitted_at)
+      : undefined,
+    verification_note: priv?.verification_note ? String(priv.verification_note) : undefined,
+    date_of_birth: String(priv?.date_of_birth || ''),
     hsc_batch: String(profile.hsc_batch || ''),
     college_name: String(profile.college_name || ''),
     bio: String(profile.bio || ''),
@@ -156,27 +244,207 @@ function mapProfileToUser(
 }
 
 async function writeAuditLog(
-  actor: User,
+  actor: { id: string; full_name: string; email: string },
   action: string,
   targetType: string,
   targetId: string,
-  metadata = ''
-): Promise<void> {
+  metadata = '',
+  details?: {
+    userId?: string;
+    previousValue?: string;
+    newValue?: string;
+    timestamp?: string;
+  }
+): Promise<AuditLogItem | null> {
   const id = makeId('log');
+  const ts = details?.timestamp || nowIso();
+  const entry = {
+    user_id: clampString(details?.userId || targetId || actor.id, 128),
+    previous_value: clampString(details?.previousValue ?? '', 120),
+    new_value: clampString(details?.newValue ?? '', 120),
+    timestamp: ts,
+    actor_id: clampString(actor.id, 128),
+    actor_name: clampString(actor.full_name, 120),
+    actor_email: clampString(actor.email, 160),
+    action: clampString(action, 100),
+    target_type: clampString(targetType, 60),
+    target_id: clampString(targetId, 128),
+    metadata: clampString(metadata, 400),
+    created_at: ts,
+  };
   try {
-    await setDoc(doc(db, 'audit_logs', id), {
-      actor_id: actor.id,
-      actor_name: clampString(actor.full_name, 120),
-      actor_email: clampString(actor.email, 160),
-      action: clampString(action, 100),
-      target_type: clampString(targetType, 60),
-      target_id: clampString(targetId, 128),
-      metadata: clampString(metadata, 400),
-      created_at: nowIso(),
-    });
+    await setDoc(doc(db, 'audit_logs', id), entry);
+    return {
+      id,
+      ...entry,
+    };
   } catch (err) {
     console.warn('Audit log write skipped:', err);
+    return null;
   }
+}
+
+export interface LogAdminActionParams {
+  actorId: string;
+  targetUserId: string;
+  actionType: string;
+  oldValue: string;
+  newValue: string;
+  actorName?: string;
+  actorEmail?: string;
+  targetType?: string;
+  metadata?: string;
+  timestamp?: string;
+}
+
+export async function logAdminAction(
+  params: LogAdminActionParams
+): Promise<AuditLogItem | null> {
+  const currentAuthUser = firebaseAuth.currentUser;
+  const actorId = clampString(params.actorId || currentAuthUser?.uid || '', 128);
+  if (!actorId) return null;
+  const targetUserId = clampString(params.targetUserId || actorId, 128);
+  const actorName = clampString(params.actorName || currentAuthUser?.displayName || 'System', 120);
+  const actorEmail = clampString(params.actorEmail || currentAuthUser?.email || '', 160);
+  const ts = params.timestamp || nowIso();
+
+  return writeAuditLog(
+    { id: actorId, full_name: actorName, email: actorEmail },
+    params.actionType,
+    params.targetType || 'user',
+    targetUserId,
+    params.metadata ||
+      `${params.actionType}: ${params.oldValue || 'none'} -> ${params.newValue || 'none'}`,
+    {
+      userId: targetUserId,
+      previousValue: params.oldValue,
+      newValue: params.newValue,
+      timestamp: ts,
+    }
+  );
+}
+
+export interface PrimaryIdentityValidationResult {
+  providerId: string;
+  email: string;
+  displayName: string;
+  photoURL: string;
+  emailVerified: boolean;
+}
+
+export function validatePrimaryIdentityProvider(
+  fbUser: FirebaseUser
+): PrimaryIdentityValidationResult {
+  const providers = Array.isArray(fbUser.providerData) ? fbUser.providerData : [];
+  const primaryProvider =
+    providers.find((p) => p?.providerId === 'google.com') || providers[0] || null;
+  const primaryEmail = (primaryProvider?.email || fbUser.email || '').trim().toLowerCase();
+  const accountEmail = (fbUser.email || '').trim().toLowerCase();
+
+  if (!primaryProvider || !primaryProvider.providerId) {
+    throw new Error('No verified primary identity provider was returned for this account.');
+  }
+  if (!primaryEmail || !accountEmail || !primaryEmail.includes('@')) {
+    throw new Error('Your primary identity provider did not provide a valid email address.');
+  }
+  if (primaryEmail !== accountEmail) {
+    throw new Error('Primary identity provider email mismatch detected. Please sign in again.');
+  }
+  if (!fbUser.emailVerified && accountEmail !== PERMANENT_ADMIN_EMAIL) {
+    throw new Error(
+      'Your primary identity provider email must be verified before continuing.'
+    );
+  }
+
+  return {
+    providerId: primaryProvider.providerId,
+    email: primaryEmail,
+    displayName: clampString(primaryProvider.displayName || fbUser.displayName || '', 120),
+    photoURL: clampString(primaryProvider.photoURL || fbUser.photoURL || '', 1024),
+    emailVerified: Boolean(fbUser.emailVerified),
+  };
+}
+
+export function verifyGenderGroupAccess(
+  user: User,
+  room: 'male_group' | 'female_group'
+): { allowed: boolean; reason: string } {
+  if (isAdminAccount(user)) {
+    return { allowed: true, reason: '' };
+  }
+  if (user.gender_verified_status === 'flagged') {
+    return {
+      allowed: false,
+      reason:
+        'Your gender verification status is flagged for review. Gender-filtered rooms are locked until verified.',
+    };
+  }
+  const requiredGender: UserGender = room === 'male_group' ? 'male' : 'female';
+  if (!isValidGender(user.gender) || user.gender !== requiredGender) {
+    return {
+      allowed: false,
+      reason:
+        room === 'male_group'
+          ? 'Access denied: Male-Only Group is strictly restricted to verified Male members.'
+          : 'Access denied: Female-Only Group is strictly restricted to verified Female members.',
+    };
+  }
+  return { allowed: true, reason: '' };
+}
+
+export async function logCrossGenderAccessAttempt(
+  user: User,
+  room: 'male_group' | 'female_group',
+  source: string
+): Promise<AuditLogItem | null> {
+  return logAdminAction({
+    actorId: user.id,
+    targetUserId: user.id,
+    actionType: 'cross_gender_access_blocked',
+    oldValue: user.gender || 'unset',
+    newValue: room,
+    actorName: user.full_name,
+    actorEmail: user.email,
+    targetType: 'gender_room',
+    metadata: `Blocked unauthorized cross-gender access to ${room} from ${clampString(source, 48)} (status=${user.gender_verified_status || 'unverified'}).`,
+  });
+}
+
+export async function logAdminGenderOverride(
+  actor: User,
+  previousOverride: boolean,
+  nextOverride: boolean
+): Promise<AuditLogItem | null> {
+  return logAdminAction({
+    actorId: actor.id,
+    targetUserId: actor.id,
+    actionType: 'admin_gender_override',
+    oldValue: previousOverride ? 'override_enabled' : 'override_disabled',
+    newValue: nextOverride ? 'override_enabled' : 'override_disabled',
+    actorName: actor.full_name,
+    actorEmail: actor.email,
+    targetType: 'gender_rooms',
+    metadata: `Admin ${nextOverride ? 'enabled' : 'disabled'} gender-group override (Male-Only & Female-Only moderation ${
+      nextOverride ? 'unlocked' : 'locked'
+    }).`,
+  });
+}
+
+export async function logAdminGenderRoomAccess(
+  actor: User,
+  room: 'male_group' | 'female_group'
+): Promise<AuditLogItem | null> {
+  return logAdminAction({
+    actorId: actor.id,
+    targetUserId: actor.id,
+    actionType: 'admin_gender_room_override',
+    oldValue: actor.gender || 'unset',
+    newValue: room === 'male_group' ? 'male_group_view' : 'female_group_view',
+    actorName: actor.full_name,
+    actorEmail: actor.email,
+    targetType: 'gender_room',
+    metadata: `Admin (${actor.full_name}) opened ${room === 'male_group' ? 'Male-Only Group' : 'Female-Only Group'} via admin override access.`,
+  });
 }
 
 async function seedInitialPlatformDataIfNeeded(
@@ -247,7 +515,8 @@ export async function syncAuthenticatedUser(
   selectedGender?: UserGender | ''
 ): Promise<User> {
   const uid = fbUser.uid;
-  const email = (fbUser.email || '').trim().toLowerCase();
+  const validatedIdentity = validatePrimaryIdentityProvider(fbUser);
+  const email = validatedIdentity.email;
   const isFounder = email === PERMANENT_ADMIN_EMAIL;
   const ts = nowIso();
 
@@ -262,21 +531,60 @@ export async function syncAuthenticatedUser(
     handleFirestoreError(err, OperationType.GET, `profiles/${uid}`);
   }
 
+  const googleDisplayName = validatedIdentity.displayName;
+  const googlePhotoUrl = validatedIdentity.photoURL;
+  const googleEmailVerified = validatedIdentity.emailVerified;
+
   if (profileSnap.exists()) {
     const existingData = profileSnap.data() as Record<string, unknown>;
-    const existingPriv = privSnap.exists() ? (privSnap.data() as Record<string, unknown>) : null;
+    let existingPriv = privSnap.exists() ? (privSnap.data() as Record<string, unknown>) : null;
+    const rawLegacyDob = typeof existingData.date_of_birth === 'string' ? existingData.date_of_birth.trim() : '';
+    const legacyDob = isValidDateOfBirth(rawLegacyDob) ? rawLegacyDob : '';
 
     if (!existingPriv) {
+      const createdPriv = {
+        uid,
+        email: clampString(email, 160),
+        date_of_birth: legacyDob,
+        status_reason: '',
+        google_display_name: googleDisplayName,
+        google_photo_url: googlePhotoUrl,
+        google_email_verified: googleEmailVerified,
+        created_at: String(existingData.created_at || ts),
+      };
       try {
-        await setDoc(privRef, {
-          uid,
-          email: clampString(email, 160),
-          status_reason: '',
-          created_at: String(existingData.created_at || ts),
-        });
+        await setDoc(privRef, createdPriv);
+        existingPriv = createdPriv;
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, `user_private/${uid}`);
       }
+    } else {
+      const privPatch: Record<string, unknown> = {};
+      if (
+        existingPriv.google_display_name === undefined ||
+        existingPriv.google_display_name !== googleDisplayName ||
+        existingPriv.google_photo_url !== googlePhotoUrl ||
+        existingPriv.google_email_verified !== googleEmailVerified
+      ) {
+        privPatch.google_display_name = googleDisplayName;
+        privPatch.google_photo_url = googlePhotoUrl;
+        privPatch.google_email_verified = googleEmailVerified;
+      }
+      if (legacyDob && !existingPriv.date_of_birth) {
+        privPatch.date_of_birth = legacyDob;
+      }
+      if (Object.keys(privPatch).length > 0) {
+        try {
+          await updateDoc(privRef, privPatch);
+          existingPriv = { ...existingPriv, ...privPatch };
+        } catch {
+          // non-fatal private metadata sync
+        }
+      }
+    }
+
+    if ('date_of_birth' in existingData) {
+      await updateDoc(profileRef, { date_of_birth: deleteField() }).catch(() => {});
     }
 
     if (isFounder) {
@@ -348,7 +656,7 @@ export async function syncAuthenticatedUser(
     nickname: '',
     section: '',
     gender: normalizeUserGender(selectedGender),
-    date_of_birth: '',
+    gender_verified_status: 'unverified' as GenderVerifiedStatus,
     hsc_batch: '',
     college_name: '',
     bio: '',
@@ -366,7 +674,11 @@ export async function syncAuthenticatedUser(
   const newPriv = {
     uid,
     email: clampString(email, 160),
+    date_of_birth: '',
     status_reason: '',
+    google_display_name: googleDisplayName,
+    google_photo_url: googlePhotoUrl,
+    google_email_verified: googleEmailVerified,
     created_at: ts,
   };
 
@@ -392,6 +704,22 @@ export async function syncAuthenticatedUser(
 
   if (isFounder) {
     await seedInitialPlatformDataIfNeeded(uid, displayName, photoUrl);
+  }
+
+  if (isValidGender(newProfile.gender)) {
+    await writeAuditLog(
+      { id: uid, full_name: displayName, email },
+      'gender_selected',
+      'user',
+      uid,
+      `Initial gender selected during signup: unset -> ${newProfile.gender}`,
+      {
+        userId: uid,
+        previousValue: 'unset',
+        newValue: newProfile.gender,
+        timestamp: ts,
+      }
+    );
   }
 
   return mapProfileToUser(uid, newProfile, newPriv);
@@ -490,7 +818,7 @@ export async function saveProfileData(
       nickname: clampString(payload.nickname, 60),
       section: canonicalSection,
       gender: resolvedGender,
-      date_of_birth: cleanDob,
+      date_of_birth: deleteField(),
       hsc_batch: cleanBatch,
       college_name: cleanCollege,
       bio: clampString(payload.bio, 300),
@@ -499,10 +827,59 @@ export async function saveProfileData(
       profile_completed: 1,
       last_seen_at: nowIso(),
     });
+    const privRef = doc(db, 'user_private', uid);
+    const existingPrivSnap = await getDoc(privRef).catch(() => null);
+    if (existingPrivSnap?.exists()) {
+      await updateDoc(privRef, { date_of_birth: cleanDob });
+    } else {
+      const authEmail = clampString(firebaseAuth.currentUser?.email || '', 160) || `${uid}@hsc-os.local`;
+      await setDoc(privRef, {
+        uid,
+        email: authEmail,
+        date_of_birth: cleanDob,
+        status_reason: '',
+        created_at: String(existingData.created_at || nowIso()),
+      });
+    }
     const [pSnap, privSnap] = await Promise.all([
       getDoc(doc(db, 'profiles', uid)),
-      getDoc(doc(db, 'user_private', uid)),
+      getDoc(privRef),
     ]);
+
+    const privData = privSnap.exists() ? (privSnap.data() as Record<string, unknown>) : null;
+    const actorEmail = clampString(
+      String(privData?.email || firebaseAuth.currentUser?.email || ''),
+      160
+    );
+
+    if (existingGender !== resolvedGender) {
+      await logAdminAction({
+        actorId: uid,
+        targetUserId: uid,
+        actionType: existingGender ? 'gender_changed' : 'gender_selected',
+        oldValue: existingGender || 'unset',
+        newValue: resolvedGender,
+        actorName: cleanName,
+        actorEmail,
+        targetType: 'user',
+        metadata: `Gender ${existingGender ? 'changed' : 'selected'}: ${existingGender || 'unset'} -> ${resolvedGender}`,
+      });
+    } else {
+      const oldSummary = `${String(existingData.full_name || 'Student')} · ${String(existingData.section || 'unset')} · ${String(existingData.hsc_batch || 'unset')}`;
+      const newSummary = `${cleanName} · ${canonicalSection} · ${cleanBatch}`;
+      await logAdminAction({
+        actorId: uid,
+        targetUserId: uid,
+        actionType: 'profile_updated',
+        oldValue: clampString(oldSummary, 120),
+        newValue: clampString(newSummary, 120),
+        actorName: cleanName,
+        actorEmail,
+        targetType: 'user',
+        metadata: `Profile updated (${canonicalSection}, ${cleanBatch}, ${cleanCollege})`,
+      });
+    }
+
     return mapProfileToUser(uid, pSnap.data() || {}, privSnap.data() || null);
   } catch (err) {
     if (
@@ -533,32 +910,45 @@ export function subscribeToApprovedStudents(
   onUpdate: (students: User[]) => void,
   onErr?: (e: Error) => void
 ): Unsubscribe {
-  const q = query(collection(db, 'profiles'), where('status', '==', 'approved'));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const list = snap.docs
-        .map((d) => mapProfileToUser(d.id, d.data()))
-        .sort((a, b) => a.full_name.localeCompare(b.full_name));
-      onUpdate(list);
+  return subscribeSharedStream<User[]>(
+    'approved_students',
+    (emit, emitError) => {
+      const q = query(collection(db, 'profiles'), where('status', '==', 'approved'));
+      return onSnapshot(
+        q,
+        (snap) => {
+          const list = snap.docs
+            .map((d) => mapProfileToUser(d.id, d.data()))
+            .sort((a, b) => a.full_name.localeCompare(b.full_name));
+          emit(list);
+        },
+        (err) => {
+          console.error('Students subscription error:', err);
+          emitError(err);
+        }
+      );
     },
-    (err) => {
-      console.error('Students subscription error:', err);
-      onErr?.(err);
-    }
+    onUpdate,
+    onErr
   );
 }
 
-export async function fetchStudentProfile(uid: string): Promise<{ student: User; postsCount: number }> {
+export async function fetchStudentProfile(
+  uid: string,
+  viewerIsAdmin = false
+): Promise<{ student: User; postsCount: number }> {
   try {
-    const [pSnap, postsSnap] = await Promise.all([
+    const canReadPrivate = viewerIsAdmin || firebaseAuth.currentUser?.uid === uid;
+    const [pSnap, postsSnap, privSnap] = await Promise.all([
       getDoc(doc(db, 'profiles', uid)),
       getDocs(query(collection(db, 'posts'), where('user_id', '==', uid))),
+      canReadPrivate ? getDoc(doc(db, 'user_private', uid)).catch(() => null) : Promise.resolve(null),
     ]);
     if (!pSnap.exists()) {
       throw new Error('Student profile not found.');
     }
-    const student = mapProfileToUser(pSnap.id, pSnap.data());
+    const privData = privSnap && privSnap.exists() ? (privSnap.data() as Record<string, unknown>) : null;
+    const student = mapProfileToUser(pSnap.id, pSnap.data(), privData);
     student.posts_count = postsSnap.size;
     return { student, postsCount: postsSnap.size };
   } catch (err) {
@@ -943,13 +1333,10 @@ export async function sendGenderGroupMessage(
     attachment?: ChatAttachment | null;
   }
 ): Promise<void> {
-  const requiredGender: UserGender = room === 'male_group' ? 'male' : 'female';
-  if (!isAdminAccount(sender) && sender.gender !== requiredGender) {
-    throw new Error(
-      room === 'male_group'
-        ? 'Only Male members or Admins can message the Male-Only Group.'
-        : 'Only Female members or Admins can message the Female-Only Group.'
-    );
+  const accessCheck = verifyGenderGroupAccess(sender, room);
+  if (!accessCheck.allowed) {
+    void logCrossGenderAccessAttempt(sender, room, 'sendGenderGroupMessage');
+    throw new Error(accessCheck.reason);
   }
   const colName = getGenderGroupCollection(room);
   const id = makeId(room === 'male_group' ? 'mmsg' : 'fmsg');
@@ -1012,51 +1399,61 @@ export function subscribeToDmThreads(
   }>) => void,
   onErr?: (e: Error) => void
 ): Unsubscribe {
-  const q = query(
-    collection(db, 'dm_threads'),
-    where('participants', 'array-contains', currentUid)
-  );
-  return onSnapshot(
-    q,
-    (snap) => {
-      const map: Record<string, { unread_count: number; last_message: ConversationPeer['last_message'] }> = {};
-      for (const d of snap.docs) {
-        const data = d.data();
-        const participants = Array.isArray(data.participants) ? (data.participants as string[]) : [];
-        const peerId = participants.find((p) => p !== currentUid);
-        if (!peerId) continue;
-        const unreadBy = (data.unread_by || {}) as Record<string, number>;
-        const lastAt = String(data.last_message_at || '');
-        const lastText = String(data.last_message_text || '');
-        const lastImage = String(data.last_message_image || '');
-        const lastVoice = String(data.last_message_voice || '');
-        const lastAttName = String(data.last_message_attachment_name || '');
-        const lastAttType = String(data.last_message_attachment_type || '');
-        const lastSender = String(data.last_sender_id || '');
-        map[peerId] = {
-          unread_count: Number(unreadBy[currentUid] || 0),
-          last_message: lastAt
-            ? {
-                id: d.id,
-                sender_id: lastSender,
-                recipient_id: lastSender === currentUid ? peerId : currentUid,
-                content: lastText,
-                image_url: lastImage,
-                voice_url: lastVoice,
-                attachment_name: lastAttName ? sanitizeFilename(lastAttName) : undefined,
-                attachment_type: lastAttType || undefined,
-                read_at: null,
-                created_at: lastAt,
-              }
-            : null,
-        };
-      }
-      onUpdate(map);
+  return subscribeSharedStream<Record<string, {
+    unread_count: number;
+    last_message: ConversationPeer['last_message'];
+  }>>(
+    `dm_threads:${currentUid}`,
+    (emit, emitError) => {
+      const q = query(
+        collection(db, 'dm_threads'),
+        where('participants', 'array-contains', currentUid)
+      );
+      return onSnapshot(
+        q,
+        (snap) => {
+          const map: Record<string, { unread_count: number; last_message: ConversationPeer['last_message'] }> = {};
+          for (const d of snap.docs) {
+            const data = d.data();
+            const participants = Array.isArray(data.participants) ? (data.participants as string[]) : [];
+            const peerId = participants.find((p) => p !== currentUid);
+            if (!peerId) continue;
+            const unreadBy = (data.unread_by || {}) as Record<string, number>;
+            const lastAt = String(data.last_message_at || '');
+            const lastText = String(data.last_message_text || '');
+            const lastImage = String(data.last_message_image || '');
+            const lastVoice = String(data.last_message_voice || '');
+            const lastAttName = String(data.last_message_attachment_name || '');
+            const lastAttType = String(data.last_message_attachment_type || '');
+            const lastSender = String(data.last_sender_id || '');
+            map[peerId] = {
+              unread_count: Number(unreadBy[currentUid] || 0),
+              last_message: lastAt
+                ? {
+                    id: d.id,
+                    sender_id: lastSender,
+                    recipient_id: lastSender === currentUid ? peerId : currentUid,
+                    content: lastText,
+                    image_url: lastImage,
+                    voice_url: lastVoice,
+                    attachment_name: lastAttName ? sanitizeFilename(lastAttName) : undefined,
+                    attachment_type: lastAttType || undefined,
+                    read_at: null,
+                    created_at: lastAt,
+                  }
+                : null,
+            };
+          }
+          emit(map);
+        },
+        (err) => {
+          console.error('DM threads subscription error:', err);
+          emitError(err);
+        }
+      );
     },
-    (err) => {
-      console.error('DM threads subscription error:', err);
-      onErr?.(err);
-    }
+    onUpdate,
+    onErr
   );
 }
 
@@ -1236,34 +1633,41 @@ export function subscribeToNotices(
   onUpdate: (notices: Notice[]) => void,
   onErr?: (e: Error) => void
 ): Unsubscribe {
-  const q = query(collection(db, 'notices'), orderBy('created_at', 'desc'));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const list = snap.docs
-        .map((d) => {
-          const data = d.data();
-          return {
-            id: d.id,
-            author_id: String(data.author_id || ''),
-            title: String(data.title || ''),
-            content: String(data.content || ''),
-            category: normalizeNoticeCategory(data.category),
-            pinned: Boolean(data.pinned),
-            image_url: String(data.image_url || ''),
-            created_at: String(data.created_at || ''),
-            updated_at: String(data.updated_at || ''),
-            author_name: String(data.author_name || 'Platform Admin'),
-            author_avatar: String(data.author_avatar || ''),
-          } satisfies Notice;
-        })
-        .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.created_at.localeCompare(a.created_at));
-      onUpdate(list);
+  return subscribeSharedStream<Notice[]>(
+    'notices',
+    (emit, emitError) => {
+      const q = query(collection(db, 'notices'), orderBy('created_at', 'desc'));
+      return onSnapshot(
+        q,
+        (snap) => {
+          const list = snap.docs
+            .map((d) => {
+              const data = d.data();
+              return {
+                id: d.id,
+                author_id: String(data.author_id || ''),
+                title: String(data.title || ''),
+                content: String(data.content || ''),
+                category: normalizeNoticeCategory(data.category),
+                pinned: Boolean(data.pinned),
+                image_url: String(data.image_url || ''),
+                created_at: String(data.created_at || ''),
+                updated_at: String(data.updated_at || ''),
+                author_name: String(data.author_name || 'Platform Admin'),
+                author_avatar: String(data.author_avatar || ''),
+              } satisfies Notice;
+            })
+            .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.created_at.localeCompare(a.created_at));
+          emit(list);
+        },
+        (err) => {
+          console.error('Notices subscription error:', err);
+          emitError(err);
+        }
+      );
     },
-    (err) => {
-      console.error('Notices subscription error:', err);
-      onErr?.(err);
-    }
+    onUpdate,
+    onErr
   );
 }
 
@@ -1324,64 +1728,71 @@ export function subscribeToPolls(
   onUpdate: (polls: Poll[]) => void,
   onErr?: (e: Error) => void
 ): Unsubscribe {
-  const q = query(collection(db, 'polls'), orderBy('created_at', 'desc'));
-  return onSnapshot(
-    q,
-    async (snap) => {
-      try {
-        const polls = await Promise.all(
-          snap.docs.map(async (d) => {
-            const data = d.data();
-            const cacheKey = `${currentUid}__${d.id}`;
-            let myOptionId = pollVoteCache.get(cacheKey);
-            if (myOptionId === undefined) {
-              myOptionId = null;
-              try {
-                const voteSnap = await getDoc(doc(db, 'polls', d.id, 'votes', currentUid));
-                if (voteSnap.exists()) {
-                  myOptionId = String(voteSnap.data().option_id || '');
+  return subscribeSharedStream<Poll[]>(
+    `polls:${currentUid}`,
+    (emit, emitError) => {
+      const q = query(collection(db, 'polls'), orderBy('created_at', 'desc'));
+      return onSnapshot(
+        q,
+        async (snap) => {
+          try {
+            const polls = await Promise.all(
+              snap.docs.map(async (d) => {
+                const data = d.data();
+                const cacheKey = `${currentUid}__${d.id}`;
+                let myOptionId = pollVoteCache.get(cacheKey);
+                if (myOptionId === undefined) {
+                  myOptionId = null;
+                  try {
+                    const voteSnap = await getDoc(doc(db, 'polls', d.id, 'votes', currentUid));
+                    if (voteSnap.exists()) {
+                      myOptionId = String(voteSnap.data().option_id || '');
+                    }
+                  } catch {
+                    myOptionId = null;
+                  }
+                  pollVoteCache.set(cacheKey, myOptionId);
                 }
-              } catch {
-                myOptionId = null;
-              }
-              pollVoteCache.set(cacheKey, myOptionId);
-            }
-            const deadline = String(data.deadline_at || '');
-            const isClosed = Boolean(data.is_closed);
-            const expired = isClosed || (Boolean(deadline) && Date.parse(deadline) <= Date.now());
-            const options: PollOption[] = Array.isArray(data.options)
-              ? data.options.map((o: Record<string, unknown>, idx: number) => ({
-                  id: String(o.id || `opt_${idx}`),
-                  label: String(o.label || ''),
-                  sort_order: Number(o.sort_order ?? idx),
-                  votes_count: Number(o.votes_count || 0),
-                }))
-              : [];
-            return {
-              id: d.id,
-              created_by: String(data.created_by || ''),
-              creator_name: String(data.creator_name || 'Platform Admin'),
-              question: String(data.question || ''),
-              description: String(data.description || ''),
-              deadline_at: deadline,
-              is_closed: isClosed,
-              created_at: String(data.created_at || ''),
-              options,
-              total_votes: Number(data.total_votes || 0),
-              my_option_id: myOptionId,
-              is_expired: expired,
-            } satisfies Poll;
-          })
-        );
-        onUpdate(polls);
-      } catch (err) {
-        onErr?.(err instanceof Error ? err : new Error('Failed to load polls.'));
-      }
+                const deadline = String(data.deadline_at || '');
+                const isClosed = Boolean(data.is_closed);
+                const expired = isClosed || (Boolean(deadline) && Date.parse(deadline) <= Date.now());
+                const options: PollOption[] = Array.isArray(data.options)
+                  ? data.options.map((o: Record<string, unknown>, idx: number) => ({
+                      id: String(o.id || `opt_${idx}`),
+                      label: String(o.label || ''),
+                      sort_order: Number(o.sort_order ?? idx),
+                      votes_count: Number(o.votes_count || 0),
+                    }))
+                  : [];
+                return {
+                  id: d.id,
+                  created_by: String(data.created_by || ''),
+                  creator_name: String(data.creator_name || 'Platform Admin'),
+                  question: String(data.question || ''),
+                  description: String(data.description || ''),
+                  deadline_at: deadline,
+                  is_closed: isClosed,
+                  created_at: String(data.created_at || ''),
+                  options,
+                  total_votes: Number(data.total_votes || 0),
+                  my_option_id: myOptionId,
+                  is_expired: expired,
+                } satisfies Poll;
+              })
+            );
+            emit(polls);
+          } catch (err) {
+            emitError(err instanceof Error ? err : new Error('Failed to load polls.'));
+          }
+        },
+        (err) => {
+          console.error('Polls subscription error:', err);
+          emitError(err);
+        }
+      );
     },
-    (err) => {
-      console.error('Polls subscription error:', err);
-      onErr?.(err);
-    }
+    onUpdate,
+    onErr
   );
 }
 
@@ -1476,7 +1887,7 @@ export async function deletePoll(pollId: string): Promise<void> {
 export async function submitReport(
   reporter: User,
   payload: {
-    targetType: 'post' | 'comment' | 'message';
+    targetType: 'post' | 'comment' | 'message' | 'profile';
     targetId: string;
     targetParentId?: string;
     targetPreview?: string;
@@ -1637,7 +2048,7 @@ export async function fetchAdminDashboardData(): Promise<{
     const reports: ReportItem[] = reportsSnap.docs
       .filter((d) => {
         const tt = String(d.data().target_type || '');
-        return tt === 'post' || tt === 'comment' || tt === 'message';
+        return tt === 'post' || tt === 'comment' || tt === 'message' || tt === 'profile';
       })
       .map((d) => {
         const r = d.data();
@@ -1662,6 +2073,10 @@ export async function fetchAdminDashboardData(): Promise<{
       const l = d.data();
       return {
         id: d.id,
+        user_id: l.user_id ? String(l.user_id) : l.target_id ? String(l.target_id) : null,
+        previous_value: String(l.previous_value || ''),
+        new_value: String(l.new_value || ''),
+        timestamp: String(l.timestamp || l.created_at || ''),
         actor_id: l.actor_id ? String(l.actor_id) : null,
         actor_name: l.actor_name ? String(l.actor_name) : null,
         actor_email: l.actor_email ? String(l.actor_email) : null,
@@ -1750,12 +2165,24 @@ export async function adminUpdateUser(
       });
     }
 
+    const prevAuditVal = patch.status
+      ? targetUser.status
+      : patch.role
+        ? targetUser.role
+        : targetUser.status;
+    const nextAuditVal = patch.status || patch.role || targetUser.status;
+
     await writeAuditLog(
       actor,
       `user_${patch.status || patch.role || 'updated'}`,
       'user',
       targetUser.id,
-      `${targetUser.full_name} (${patch.statusReason || patch.role || patch.status || ''})`
+      `${targetUser.full_name} (${patch.statusReason || patch.role || patch.status || ''})`,
+      {
+        userId: targetUser.id,
+        previousValue: prevAuditVal,
+        newValue: nextAuditVal,
+      }
     );
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `profiles/${targetUser.id}`);
@@ -1840,9 +2267,15 @@ export async function adminResolveReport(
 ): Promise<void> {
   try {
     if (action === 'remove_content') {
-      await adminModerateDelete(actor, report.target_type, report.target_id, report.target_parent_id).catch(
-        () => {}
-      );
+      if (report.target_type === 'profile') {
+        await updateDoc(doc(db, 'profiles', report.target_id), {
+          gender_verified_status: 'flagged',
+        }).catch(() => {});
+      } else {
+        await adminModerateDelete(actor, report.target_type, report.target_id, report.target_parent_id).catch(
+          () => {}
+        );
+      }
     }
     await updateDoc(doc(db, 'reports', report.id), {
       status: action === 'remove_content' ? 'resolved_removed' : 'dismissed',
@@ -1852,6 +2285,63 @@ export async function adminResolveReport(
     await writeAuditLog(actor, `report_${action}`, report.target_type, report.target_id, report.reason);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `reports/${report.id}`);
+  }
+}
+
+export async function submitGenderVerificationSelfie(uid: string, selfieUrl: string): Promise<User> {
+  const cleanUrl = clampString(selfieUrl, 256);
+  if (!/^\/api\/files\/f_[0-9]+_[a-fA-F0-9]+\/[a-zA-Z0-9._-]+$/.test(cleanUrl)) {
+    throw new Error('Invalid verification selfie path.');
+  }
+  const ts = nowIso();
+  try {
+    await updateDoc(doc(db, 'user_private', uid), {
+      verification_selfie_url: cleanUrl,
+      verification_submitted_at: ts,
+    });
+    await updateDoc(doc(db, 'profiles', uid), {
+      gender_verified_status: 'pending',
+    });
+    const [pSnap, privSnap] = await Promise.all([
+      getDoc(doc(db, 'profiles', uid)),
+      getDoc(doc(db, 'user_private', uid)),
+    ]);
+    return mapProfileToUser(uid, pSnap.data() || {}, privSnap.data() || null);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `profiles/${uid}`);
+  }
+}
+
+export async function adminUpdateGenderVerification(
+  actor: User,
+  targetUser: User,
+  nextStatus: GenderVerifiedStatus,
+  note = ''
+): Promise<void> {
+  if (targetUser.is_permanent_admin || targetUser.email.toLowerCase() === PERMANENT_ADMIN_EMAIL) {
+    throw new Error('Permanent Founder Admin cannot be modified.');
+  }
+  try {
+    await updateDoc(doc(db, 'profiles', targetUser.id), {
+      gender_verified_status: nextStatus,
+    });
+    await updateDoc(doc(db, 'user_private', targetUser.id), {
+      verification_note: clampString(note, 300),
+    });
+    await writeAuditLog(
+      actor,
+      `gender_verification_${nextStatus}`,
+      'user',
+      targetUser.id,
+      `${targetUser.full_name}${note ? ` — ${note}` : ''}`,
+      {
+        userId: targetUser.id,
+        previousValue: targetUser.gender_verified_status || 'unverified',
+        newValue: nextStatus,
+      }
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `profiles/${targetUser.id}`);
   }
 }
 
@@ -2421,32 +2911,7 @@ export function maskWalletNumber(raw: string): string {
   return `${clean.slice(0, 3)}••••${clean.slice(-4)}`;
 }
 
-export const DEFAULT_MONETIZATION_SETTINGS: MonetizationSettings = {
-  ads_enabled: true,
-  adsense_client_id: 'ca-pub-2880234657225511',
-  adsense_slot_feed: '',
-  adsense_slot_rail: '',
-  adsense_slot_interstitial: '',
-  interstitial_enabled: true,
-  auto_sync_enabled: true,
-  adsense_auto_ads: true,
-  ad_rotation_seconds: 45,
-  ad_source_mode: 'auto',
-  auto_hide_unfilled: false,
-  ad_feed_url: '',
-  bkash_enabled: true,
-  nagad_enabled: true,
-  rocket_enabled: false,
-  bkash_masked: '018••••4505',
-  nagad_masked: '018••••4505',
-  rocket_masked: '',
-  hosted_bkash_url: '',
-  hosted_nagad_url: '',
-  pro_monthly_bdt: 99,
-  pro_season_bdt: 499,
-  rewarded_pass_hours: 24,
-  updated_at: '',
-};
+// DEFAULT_MONETIZATION_SETTINGS imported and re-exported from ./publicDefaults
 
 export function isProPassActive(pass: ProPass | null | undefined): boolean {
   if (!pass?.expires_at) return false;

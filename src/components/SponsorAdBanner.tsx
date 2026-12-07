@@ -8,7 +8,6 @@ import {
   Sparkles,
   Tag,
 } from 'lucide-react';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ensureAdSenseScript,
@@ -18,9 +17,10 @@ import {
   isValidAdsenseSlot,
   resolveAdSenseSlotForPlacement,
 } from '../lib/adSync';
-import { tLabel, type AppLanguage } from '../lib/i18n';
-import { recordSponsorClick, recordSponsorImpression } from '../lib/store';
+import type { AppLanguage } from '../data/hscBanglaTranslations';
 import type { AdPlacement, MonetizationSettings, SponsorAd } from '../types';
+
+const tLabel = (lang: AppLanguage, en: string, bn: string): string => (lang === 'bn' ? bn : en);
 
 const recordedSessionImpressions = new Set<string>();
 const CAROUSEL_INTERVAL_MS = 10_000;
@@ -95,7 +95,6 @@ export function SponsorAdBanner({
   adsLoading = false,
 }: SponsorAdBannerProps) {
   const t = (en: string, bn: string) => tLabel(appLang, en, bn);
-  const reducedMotion = useReducedMotion();
   const insRef = useRef<HTMLModElement | null>(null);
   const pushedSlotKeyRef = useRef<string>('');
   const [adsenseState, setAdsenseState] = useState<'idle' | 'loading' | 'filled' | 'unfilled'>('idle');
@@ -168,7 +167,7 @@ export function SponsorAdBanner({
     const key = `${placement}:${activeAd.id}`;
     if (recordedSessionImpressions.has(key)) return;
     recordedSessionImpressions.add(key);
-    void recordSponsorImpression(activeAd.id);
+    void import('../lib/store').then((m) => m.recordSponsorImpression(activeAd.id));
   }, [settings.ads_enabled, isPro, activeAd, placement]);
 
   useEffect(() => {
@@ -192,7 +191,14 @@ export function SponsorAdBanner({
     const observer = new MutationObserver(syncDomStatus);
     observer.observe(insEl, { attributes: true, attributeFilter: ['data-ad-status'] });
 
-    if (!insEl.dataset.adsbygoogleStatus && pushedSlotKeyRef.current !== scriptKey) {
+    const attemptPush = () => {
+      if (insEl.dataset.adsbygoogleStatus || pushedSlotKeyRef.current === scriptKey) {
+        syncDomStatus();
+        return true;
+      }
+      if (insEl.offsetWidth < 200) {
+        return false;
+      }
       setAdsenseState('loading');
       try {
         const q = (window.adsbygoogle = window.adsbygoogle || []);
@@ -202,19 +208,32 @@ export function SponsorAdBanner({
       } catch {
         setAdsenseState('unfilled');
       }
-    } else {
-      syncDomStatus();
-    }
+      return true;
+    };
 
-    // Auto-fallback timer if AdSense does not fill on preview domains or ad-blocked clients
+    let resizeObserver: ResizeObserver | null = null;
+    const rafId = window.requestAnimationFrame(() => {
+      if (!attemptPush() && typeof ResizeObserver !== 'undefined') {
+        resizeObserver = new ResizeObserver(() => {
+          if (attemptPush()) {
+            resizeObserver?.disconnect();
+          }
+        });
+        resizeObserver.observe(insEl);
+      }
+    });
+
+    // Auto-fallback timer if AdSense does not fill on unapproved domains or ad-blocked clients
     const fallbackTimer = window.setTimeout(() => {
       const currentStatus = insEl.getAttribute('data-ad-status');
       if (currentStatus !== 'filled' && settings.auto_sync_enabled) {
         setAdsenseState('unfilled');
       }
-    }, 3500);
+    }, 6500);
 
     return () => {
+      window.cancelAnimationFrame(rafId);
+      resizeObserver?.disconnect();
       observer.disconnect();
       window.clearTimeout(fallbackTimer);
     };
@@ -265,25 +284,20 @@ export function SponsorAdBanner({
           compact ? 'p-3.5' : 'p-4'
         } ${slotHeightClass} flex flex-col justify-between`}
       >
-        <AnimatePresence mode="wait" initial={false}>
-          <motion.div
-            key={activeAd.id}
-            initial={reducedMotion ? false : { opacity: 0, y: 6 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={reducedMotion ? undefined : { opacity: 0, y: -6 }}
-            transition={{ duration: 0.25, ease: 'easeOut' }}
-            className="flex-1 flex flex-col justify-between space-y-2.5"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-                <span className="inline-flex items-center gap-1 rounded-md bg-amber-100 dark:bg-amber-900/50 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300">
-                  <Megaphone className="h-3 w-3" />
-                  {categoryLabel}
-                </span>
-                <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 truncate">
-                  {activeAd.sponsor_name}
-                </span>
-              </div>
+        <div
+          key={activeAd.id}
+          className="tab-reveal flex-1 flex flex-col justify-between space-y-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+              <span className="inline-flex items-center gap-1 rounded-md bg-amber-100 dark:bg-amber-900/50 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300">
+                <Megaphone className="h-3 w-3" />
+                {categoryLabel}
+              </span>
+              <span className="text-[11px] font-medium text-zinc-600 dark:text-zinc-300 truncate">
+                {activeAd.sponsor_name}
+              </span>
+            </div>
               <div className="flex items-center gap-1.5 shrink-0">
                 {activeAd.price_badge && (
                   <span className="inline-flex items-center gap-1 rounded-md bg-emerald-100 dark:bg-emerald-950/60 px-2 py-0.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
@@ -336,7 +350,7 @@ export function SponsorAdBanner({
                   rel="noopener noreferrer"
                   onClick={() => {
                     if (!isRemoteSyncedAd(activeAd)) {
-                      void recordSponsorClick(activeAd.id);
+                      void import('../lib/store').then((m) => m.recordSponsorClick(activeAd.id));
                     }
                   }}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 px-3 py-1.5 text-xs font-semibold text-white transition-colors"
@@ -377,15 +391,14 @@ export function SponsorAdBanner({
                 <button
                   type="button"
                   onClick={onOpenMonetize}
-                  className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-500 hover:text-violet-600 dark:hover:text-violet-400 transition-colors whitespace-nowrap"
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-600 dark:text-zinc-300 hover:text-violet-600 dark:hover:text-violet-400 transition-colors whitespace-nowrap"
                 >
                   <Crown className="h-3 w-3 text-amber-500" />
                   {t('Go Ad-Free', 'বিজ্ঞাপন বন্ধ করুন')}
                 </button>
               </div>
             </div>
-          </motion.div>
-        </AnimatePresence>
+        </div>
       </div>
     );
   }
@@ -396,7 +409,7 @@ export function SponsorAdBanner({
       <div
         className={`relative rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/40 p-3 space-y-2 ${slotHeightClass}`}
       >
-        <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+        <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-zinc-600 dark:text-zinc-300">
           <span>{t('Advertisement', 'বিজ্ঞাপন')}</span>
           <button
             type="button"

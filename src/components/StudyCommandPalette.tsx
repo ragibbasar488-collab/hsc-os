@@ -5,6 +5,7 @@ import {
   Calculator,
   Crown,
   Dna,
+  FileCheck2,
   FlaskConical,
   Gamepad2,
   GraduationCap,
@@ -26,6 +27,7 @@ export type SpotlightTargetTab =
   | 'resources'
   | 'hub'
   | 'formulas'
+  | 'results'
   | 'lab3d'
   | 'ai-studio'
   | 'games'
@@ -152,6 +154,16 @@ export function StudyCommandPalette({
         searchTokens: 'ai studio tutor gemini question answer',
         icon: Sparkles,
         action: () => onNavigateTab('ai-studio'),
+      },
+      {
+        id: 'nav-results',
+        categoryEn: 'Board Results',
+        categoryBn: 'বোর্ড রেজাল্ট',
+        title: t('Official HSC & SSC Board Result + Marksheet PDF', 'অফিসিয়াল HSC ও SSC বোর্ড রেজাল্ট + মার্কশিট PDF'),
+        subtitle: t('Verify live results by Roll, Reg & Board and export PDF marksheet', 'রোল ও রেজিস্ট্রেশন দিয়ে রেজাল্ট দেখুন ও PDF ডাউনলোড করুন'),
+        searchTokens: 'board result hsc ssc marksheet gpa pdf download education board',
+        icon: FileCheck2,
+        action: () => onNavigateTab('results'),
       },
       {
         id: 'nav-pro',

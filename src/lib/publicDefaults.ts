@@ -1,0 +1,28 @@
+import type { MonetizationSettings } from '../types';
+
+export const DEFAULT_MONETIZATION_SETTINGS: MonetizationSettings = {
+  ads_enabled: true,
+  adsense_client_id: 'ca-pub-2880234657225511',
+  adsense_slot_feed: '',
+  adsense_slot_rail: '',
+  adsense_slot_interstitial: '',
+  interstitial_enabled: true,
+  auto_sync_enabled: true,
+  adsense_auto_ads: true,
+  ad_rotation_seconds: 45,
+  ad_source_mode: 'auto',
+  auto_hide_unfilled: false,
+  ad_feed_url: '',
+  bkash_enabled: true,
+  nagad_enabled: true,
+  rocket_enabled: false,
+  bkash_masked: '018••••4505',
+  nagad_masked: '018••••4505',
+  rocket_masked: '',
+  hosted_bkash_url: '',
+  hosted_nagad_url: '',
+  pro_monthly_bdt: 99,
+  pro_season_bdt: 499,
+  rewarded_pass_hours: 24,
+  updated_at: '',
+};

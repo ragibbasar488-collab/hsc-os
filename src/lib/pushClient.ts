@@ -81,6 +81,145 @@ export async function registerPushServiceWorker(): Promise<ServiceWorkerRegistra
 export const ensureServiceWorkerRegistration = registerPushServiceWorker;
 
 /**
+ * Instructs the active Service Worker to cache loaded Formula Vault chunks, data modules,
+ * stylesheets, and fonts so students can open Formula Vault even when offline.
+ */
+export async function cacheFormulaVaultOffline(): Promise<boolean> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return false;
+  try {
+    const reg = await registerPushServiceWorker();
+    const target = navigator.serviceWorker.controller || reg?.active;
+    if (!target) return false;
+
+    const urls = new Set<string>(['/', '/manifest.webmanifest', '/hsc-logo.svg']);
+    document
+      .querySelectorAll('link[rel="stylesheet"], link[rel="modulepreload"], script[src]')
+      .forEach((el) => {
+        const raw = el.getAttribute('href') || el.getAttribute('src');
+        if (!raw) return;
+        try {
+          const parsed = new URL(raw, window.location.origin);
+          if (
+            parsed.origin === window.location.origin ||
+            parsed.hostname === 'fonts.googleapis.com' ||
+            parsed.hostname === 'fonts.gstatic.com'
+          ) {
+            urls.add(parsed.href);
+          }
+        } catch {
+          // ignore invalid URL
+        }
+      });
+
+    if (typeof performance !== 'undefined' && typeof performance.getEntriesByType === 'function') {
+      const resources = performance.getEntriesByType('resource') as PerformanceResourceTiming[];
+      for (const entry of resources) {
+        try {
+          const parsed = new URL(entry.name);
+          if (
+            (parsed.origin === window.location.origin &&
+              (parsed.pathname.startsWith('/assets/') ||
+                parsed.pathname.includes('FormulaVault') ||
+                parsed.pathname.includes('hscFormulas') ||
+                parsed.pathname.includes('hscBanglaTranslations') ||
+                parsed.pathname.includes('i18n'))) ||
+            parsed.hostname === 'fonts.gstatic.com'
+          ) {
+            urls.add(parsed.href);
+          }
+        } catch {
+          // ignore malformed resource entries
+        }
+      }
+    }
+
+    target.postMessage({
+      type: 'CACHE_FORMULA_VAULT',
+      urls: Array.from(urls),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Instructs the active Service Worker to cache Academic Hub & Offline Quiz chunks,
+ * MCQ question banks, stylesheets, and fonts so offline quizzes load cleanly offline.
+ */
+export async function cacheAcademicHubOffline(): Promise<boolean> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return false;
+  try {
+    const reg = await registerPushServiceWorker();
+    const target = navigator.serviceWorker.controller || reg?.active;
+    if (!target) return false;
+
+    const urls = new Set<string>(['/', '/manifest.webmanifest', '/hsc-logo.svg']);
+    document
+      .querySelectorAll('link[rel="stylesheet"], link[rel="modulepreload"], script[src]')
+      .forEach((el) => {
+        const raw = el.getAttribute('href') || el.getAttribute('src');
+        if (!raw) return;
+        try {
+          const parsed = new URL(raw, window.location.origin);
+          if (
+            parsed.origin === window.location.origin ||
+            parsed.hostname === 'fonts.googleapis.com' ||
+            parsed.hostname === 'fonts.gstatic.com'
+          ) {
+            urls.add(parsed.href);
+          }
+        } catch {
+          // ignore invalid URL
+        }
+      });
+
+    if (typeof performance !== 'undefined' && typeof performance.getEntriesByType === 'function') {
+      const resources = performance.getEntriesByType('resource') as PerformanceResourceTiming[];
+      for (const entry of resources) {
+        try {
+          const parsed = new URL(entry.name);
+          if (
+            (parsed.origin === window.location.origin &&
+              (parsed.pathname.startsWith('/assets/') ||
+                parsed.pathname.includes('AcademicHub') ||
+                parsed.pathname.includes('OfflineQuiz') ||
+                parsed.pathname.includes('HscProMockTest') ||
+                parsed.pathname.includes('hscMockTestBank') ||
+                parsed.pathname.includes('publicSeoCatalog') ||
+                parsed.pathname.includes('i18n'))) ||
+            parsed.hostname === 'fonts.gstatic.com'
+          ) {
+            urls.add(parsed.href);
+          }
+        } catch {
+          // ignore malformed resource entries
+        }
+      }
+    }
+
+    target.postMessage({
+      type: 'CACHE_ACADEMIC_HUB',
+      urls: Array.from(urls),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function clearFormulaVaultApiCache(): Promise<void> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+  try {
+    const reg = await navigator.serviceWorker.getRegistration('/');
+    const target = navigator.serviceWorker.controller || reg?.active;
+    target?.postMessage({ type: 'CLEAR_FORMULA_API_CACHE' });
+  } catch {
+    // ignore SW cleanup errors
+  }
+}
+
+/**
  * Registers browser with backend Web Push (VAPID) AND persists subscription
  * in Firestore (`push_devices`) so notifications work across restarts.
  */

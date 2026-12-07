@@ -5,15 +5,17 @@ import type { User } from '../types';
 
 interface ReportModalProps {
   currentUser: User;
-  targetType: 'post' | 'comment' | 'message';
+  targetType: 'post' | 'comment' | 'message' | 'profile';
   targetId: string;
   targetParentId?: string;
   targetPreview?: string;
+  initialReason?: string;
   onClose: () => void;
   onSubmitted: () => void;
 }
 
 const REASONS = [
+  'Suspected fake gender or impersonation in Girls/Boys group',
   'Harassment or bullying',
   'Spam or unwanted promotion',
   'Inappropriate or offensive media',
@@ -27,10 +29,13 @@ export function ReportModal({
   targetId,
   targetParentId,
   targetPreview,
+  initialReason,
   onClose,
   onSubmitted,
 }: ReportModalProps) {
-  const [reason, setReason] = useState(REASONS[0]);
+  const [reason, setReason] = useState(
+    initialReason && REASONS.includes(initialReason) ? initialReason : REASONS[0]
+  );
   const [details, setDetails] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');

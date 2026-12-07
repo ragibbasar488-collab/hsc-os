@@ -1,4 +1,4 @@
-import { Languages, Mic, MicOff, Square, Trash2, Volume2 } from 'lucide-react';
+import { Headphones, Languages, Mic, MicOff, Square, Trash2, Volume2, VolumeX } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { tLabel, type AppLanguage } from '../lib/i18n';
 import {
@@ -34,6 +34,8 @@ export function LiveTranslatePanel({ lang }: LiveTranslatePanelProps) {
   const [error, setError] = useState('');
   const [muted, setMuted] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
+  const [duplexMode, setDuplexMode] = useState<'speaker' | 'headphones'>('speaker');
+  const [aiSpeaking, setAiSpeaking] = useState(false);
   const [entries, setEntries] = useState<
     Array<{ id: string; role: 'source' | 'translated'; text: string; closed?: boolean }>
   >([]);
@@ -49,16 +51,26 @@ export function LiveTranslatePanel({ lang }: LiveTranslatePanelProps) {
   const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
   const activeRef = useRef(false);
   const mutedRef = useRef(false);
+  const duplexModeRef = useRef<'speaker' | 'headphones'>('speaker');
   const explicitErrRef = useRef(false);
+  const aiSpeakingUntilRef = useRef<number>(0);
+  const lastMicSpeechAtRef = useRef<number>(0);
 
   useEffect(() => {
     mutedRef.current = muted;
   }, [muted]);
 
+  useEffect(() => {
+    duplexModeRef.current = duplexMode;
+  }, [duplexMode]);
+
   const stopSession = useCallback(() => {
     activeRef.current = false;
     setStatus('idle');
     setMicLevel(0);
+    setAiSpeaking(false);
+    aiSpeakingUntilRef.current = 0;
+    lastMicSpeechAtRef.current = 0;
 
     activeSourcesRef.current.forEach((src) => {
       try {
@@ -136,10 +148,31 @@ export function LiveTranslatePanel({ lang }: LiveTranslatePanelProps) {
     const startAt = isFreshBurst ? now + 0.08 : nextStartTimeRef.current;
     src.start(startAt);
     nextStartTimeRef.current = startAt + buffer.duration;
+    const remainingPlaybackMs = Math.max(0, nextStartTimeRef.current - ctx.currentTime) * 1000;
+    aiSpeakingUntilRef.current = Math.max(aiSpeakingUntilRef.current, Date.now() + remainingPlaybackMs);
+    setAiSpeaking(true);
     activeSourcesRef.current.add(src);
     src.onended = () => {
       activeSourcesRef.current.delete(src);
+      if (activeSourcesRef.current.size === 0) {
+        setAiSpeaking(false);
+      }
     };
+  }, []);
+
+  const interruptPlayback = useCallback(() => {
+    activeSourcesRef.current.forEach((src) => {
+      try {
+        src.stop();
+      } catch {
+        // ignore
+      }
+    });
+    activeSourcesRef.current.clear();
+    nextStartTimeRef.current = 0;
+    aiSpeakingUntilRef.current = 0;
+    lastMicSpeechAtRef.current = Date.now();
+    setAiSpeaking(false);
   }, []);
 
   const startSession = async () => {
@@ -163,6 +196,7 @@ export function LiveTranslatePanel({ lang }: LiveTranslatePanelProps) {
       const token = await getFreshIdToken();
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
+          channelCount: 1,
           echoCancellation: true,
           noiseSuppression: true,
           autoGainControl: true,
@@ -220,6 +254,22 @@ export function LiveTranslatePanel({ lang }: LiveTranslatePanelProps) {
 
             processor.onaudioprocess = (audioEvt) => {
               if (!activeRef.current || ws.readyState !== WebSocket.OPEN) return;
+              if (mutedRef.current) {
+                setMicLevel(0);
+                lastMicSpeechAtRef.current = 0;
+                return;
+              }
+
+              const nowMs = Date.now();
+              const playbackGuardActive =
+                duplexModeRef.current === 'speaker' &&
+                (activeSourcesRef.current.size > 0 || nowMs < aiSpeakingUntilRef.current + 800);
+              if (playbackGuardActive) {
+                setMicLevel(0);
+                lastMicSpeechAtRef.current = 0;
+                return;
+              }
+
               const raw = audioEvt.inputBuffer.getChannelData(0);
 
               let sumSq = 0;
@@ -227,9 +277,16 @@ export function LiveTranslatePanel({ lang }: LiveTranslatePanelProps) {
                 sumSq += raw[i] * raw[i];
               }
               const rms = Math.sqrt(sumSq / Math.max(1, raw.length / 4));
-              setMicLevel(mutedRef.current ? 0 : Math.min(100, Math.round(rms * 420)));
+              setMicLevel(Math.min(100, Math.round(rms * 420)));
 
-              if (mutedRef.current) return;
+              const speechThreshold = activeSourcesRef.current.size > 0 ? 0.015 : 0.003;
+              if (rms > speechThreshold) {
+                lastMicSpeechAtRef.current = nowMs;
+              }
+              if (nowMs - lastMicSpeechAtRef.current > 850) {
+                return;
+              }
+
               const downsampled = downsampleBuffer(raw, inputCtx.sampleRate, 16000);
               const b64 = floatTo16BitPcmBase64(downsampled);
               ws.send(JSON.stringify({ audio: b64 }));
@@ -253,6 +310,8 @@ export function LiveTranslatePanel({ lang }: LiveTranslatePanelProps) {
             });
             activeSourcesRef.current.clear();
             nextStartTimeRef.current = 0;
+            aiSpeakingUntilRef.current = 0;
+            setAiSpeaking(false);
           }
 
           if (data.audio) {
@@ -366,13 +425,45 @@ export function LiveTranslatePanel({ lang }: LiveTranslatePanelProps) {
           </select>
         </label>
 
+        <div className="space-y-1.5 text-xs">
+          <span className="font-medium block">
+            {t('Audio Environment (Echo Guard)', 'অডিও পরিবেশ (ইকো গার্ড)')}
+          </span>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setDuplexMode('speaker')}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-[11px] font-semibold transition-colors ${
+                duplexMode === 'speaker'
+                  ? 'border-cyan-500 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                  : 'border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400'
+              }`}
+            >
+              <Volume2 className="h-3.5 w-3.5" />
+              {t('Speaker Safe', 'স্পিকার সেফ')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setDuplexMode('headphones')}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-[11px] font-semibold transition-colors ${
+                duplexMode === 'headphones'
+                  ? 'border-cyan-500 bg-cyan-500/15 text-cyan-700 dark:text-cyan-300'
+                  : 'border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400'
+              }`}
+            >
+              <Headphones className="h-3.5 w-3.5" />
+              {t('Earphones (Duplex)', 'হেডফোন')}
+            </button>
+          </div>
+        </div>
+
         {error && (
           <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-600 dark:text-rose-300">
             {error}
           </div>
         )}
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {status === 'idle' ? (
             <button
               type="button"
@@ -397,6 +488,16 @@ export function LiveTranslatePanel({ lang }: LiveTranslatePanelProps) {
                 {muted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4 text-emerald-500" />}
                 {muted ? t('Unmute', 'আনমিউট') : t('Mute', 'মিউট')}
               </button>
+              {aiSpeaking && (
+                <button
+                  type="button"
+                  onClick={interruptPlayback}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-cyan-500/50 bg-cyan-500/10 px-3 py-2.5 text-xs font-semibold text-cyan-700 dark:text-cyan-300 hover:bg-cyan-500/20"
+                >
+                  <VolumeX className="h-3.5 w-3.5" />
+                  {t('Interrupt & Speak', 'থামিয়ে বলুন')}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={stopSession}
@@ -415,7 +516,13 @@ export function LiveTranslatePanel({ lang }: LiveTranslatePanelProps) {
           <div className="space-y-1.5 pt-1">
             <div className="flex items-center justify-between text-[11px] font-mono text-zinc-500">
               <span>{t('Mic Level', 'মাইক ইনপুট')}</span>
-              <span>{muted ? t('MUTED', 'মিউট') : `${micLevel}%`}</span>
+              <span>
+                {muted
+                  ? t('MUTED', 'মিউট')
+                  : aiSpeaking && duplexMode === 'speaker'
+                  ? t('AI SPEAKING · ECHO GUARD', 'AI বলছে · ইকো গার্ড')
+                  : `${micLevel}%`}
+              </span>
             </div>
             <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
               <div

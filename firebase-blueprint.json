@@ -10,7 +10,7 @@
         "nickname": { "type": "string" },
         "section": { "type": "string" },
         "gender": { "type": "string", "enum": ["", "male", "female"] },
-        "date_of_birth": { "type": "string" },
+        "gender_verified_status": { "type": "string", "enum": ["unverified", "pending", "verified", "flagged"] },
         "hsc_batch": { "type": "string" },
         "college_name": { "type": "string" },
         "bio": { "type": "string" },
@@ -28,12 +28,19 @@
     },
     "UserPrivate": {
       "title": "Private User Metadata",
-      "description": "Private PII (email, moderation reason) visible only to the account owner and admins",
+      "description": "Private PII (email, date of birth, Google Auth identity snapshot, verification selfie, moderation reason) visible only to the account owner and admins",
       "type": "object",
       "properties": {
         "uid": { "type": "string" },
         "email": { "type": "string" },
+        "date_of_birth": { "type": "string", "maxLength": 16 },
         "status_reason": { "type": "string" },
+        "google_display_name": { "type": "string", "maxLength": 120 },
+        "google_photo_url": { "type": "string", "maxLength": 1024 },
+        "google_email_verified": { "type": "boolean" },
+        "verification_selfie_url": { "type": "string", "maxLength": 256 },
+        "verification_submitted_at": { "type": "string", "maxLength": 64 },
+        "verification_note": { "type": "string", "maxLength": 300 },
         "created_at": { "type": "string" }
       },
       "required": ["uid", "email", "created_at"]
@@ -249,7 +256,7 @@
       "properties": {
         "reporter_id": { "type": "string" },
         "reporter_name": { "type": "string" },
-        "target_type": { "type": "string", "enum": ["post", "comment", "message"] },
+        "target_type": { "type": "string", "enum": ["post", "comment", "message", "profile"] },
         "target_id": { "type": "string" },
         "target_parent_id": { "type": "string" },
         "target_preview": { "type": "string" },
@@ -264,9 +271,13 @@
     },
     "AuditLog": {
       "title": "Admin Audit Log",
-      "description": "Append-only moderation and role audit history",
+      "description": "Append-only security, gender change, admin override, moderation, and role audit history",
       "type": "object",
       "properties": {
+        "user_id": { "type": "string" },
+        "previous_value": { "type": "string" },
+        "new_value": { "type": "string" },
+        "timestamp": { "type": "string" },
         "actor_id": { "type": "string" },
         "actor_name": { "type": "string" },
         "actor_email": { "type": "string" },
@@ -276,7 +287,17 @@
         "metadata": { "type": "string" },
         "created_at": { "type": "string" }
       },
-      "required": ["actor_id", "actor_name", "action", "target_type", "created_at"]
+      "required": [
+        "user_id",
+        "previous_value",
+        "new_value",
+        "timestamp",
+        "actor_id",
+        "actor_name",
+        "action",
+        "target_type",
+        "created_at"
+      ]
     },
     "GameScore": {
       "title": "Study Break Arena Personal Best Score",

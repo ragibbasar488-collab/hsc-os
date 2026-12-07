@@ -45,6 +45,7 @@ import {
   toggleSavedFormulaSql,
   type SqlExamAttempt,
 } from '../lib/studyApi';
+import { cacheFormulaVaultOffline } from '../lib/pushClient';
 import type { User } from '../types';
 
 interface FormulaVaultViewProps {
@@ -188,9 +189,39 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
 
   const [activeTab, setActiveTab] = useState<VaultTab>('formulas');
   const [sqlConfigured, setSqlConfigured] = useState(true);
-  const [savedFormulaIds, setSavedFormulaIds] = useState<Set<string>>(new Set());
-  const [examHistory, setExamHistory] = useState<SqlExamAttempt[]>([]);
+  const [savedFormulaIds, setSavedFormulaIds] = useState<Set<string>>(() => {
+    try {
+      const raw = localStorage.getItem(`hsc_os_formula_vault_summary_${currentUser.id}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { savedFormulaIds?: string[] };
+        if (Array.isArray(parsed.savedFormulaIds)) {
+          return new Set(parsed.savedFormulaIds.map(String));
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return new Set();
+  });
+  const [examHistory, setExamHistory] = useState<SqlExamAttempt[]>(() => {
+    try {
+      const raw = localStorage.getItem(`hsc_os_formula_vault_summary_${currentUser.id}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { examAttempts?: SqlExamAttempt[] };
+        if (Array.isArray(parsed.examAttempts)) {
+          return parsed.examAttempts;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return [];
+  });
   const [sqlBanner, setSqlBanner] = useState('');
+  const [isOffline, setIsOffline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
+  const [offlineSwReady, setOfflineSwReady] = useState(false);
 
   // Formula Vault Filters
   const [streamFilter, setStreamFilter] = useState<HscStreamFilter>('All');
@@ -309,13 +340,45 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
   });
   const [syllabusLogMsg, setSyllabusLogMsg] = useState('');
 
+  const summaryCacheKey = `hsc_os_formula_vault_summary_${currentUser.id}`;
+
+  useEffect(() => {
+    const onOnline = () => setIsOffline(false);
+    const onOffline = () => setIsOffline(true);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    void cacheFormulaVaultOffline().then((ready) => {
+      if (ready) setOfflineSwReady(true);
+    });
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
   const loadSqlSummary = useCallback(async () => {
     try {
       const summary = await fetchStudySummary();
+      const ids = summary.savedFormulas.map((f) => f.formulaId);
       setSqlConfigured(summary.sqlConfigured);
-      setSavedFormulaIds(new Set(summary.savedFormulas.map((f) => f.formulaId)));
+      setSavedFormulaIds(new Set(ids));
       setExamHistory(summary.examAttempts);
+      try {
+        localStorage.setItem(
+          summaryCacheKey,
+          JSON.stringify({
+            savedFormulaIds: ids,
+            examAttempts: summary.examAttempts,
+          })
+        );
+      } catch {
+        // ignore storage quota errors
+      }
     } catch (err) {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setSqlBanner('');
+        return;
+      }
       setSqlBanner(
         err instanceof Error
           ? err.message
@@ -324,7 +387,7 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
             : 'Unable to sync Cloud SQL analytics.'
       );
     }
-  }, [bn]);
+  }, [bn, summaryCacheKey]);
 
   useEffect(() => {
     void loadSqlSummary();
@@ -332,6 +395,26 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
 
   const handleToggleFormula = async (entry: (typeof HSC_FORMULAS)[number]) => {
     setSqlBanner('');
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setSavedFormulaIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(entry.id)) next.delete(entry.id);
+        else next.add(entry.id);
+        try {
+          localStorage.setItem(
+            summaryCacheKey,
+            JSON.stringify({
+              savedFormulaIds: Array.from(next),
+              examAttempts: examHistory,
+            })
+          );
+        } catch {
+          // ignore storage errors
+        }
+        return next;
+      });
+      return;
+    }
     try {
       const res = await toggleSavedFormulaSql({
         formulaId: entry.id,
@@ -343,6 +426,17 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
         const next = new Set(prev);
         if (res.saved) next.add(entry.id);
         else next.delete(entry.id);
+        try {
+          localStorage.setItem(
+            summaryCacheKey,
+            JSON.stringify({
+              savedFormulaIds: Array.from(next),
+              examAttempts: examHistory,
+            })
+          );
+        } catch {
+          // ignore storage errors
+        }
         return next;
       });
     } catch (err) {
@@ -1013,6 +1107,23 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
           </div>
 
           <div className="flex items-center gap-3 text-[11px] font-mono text-zinc-500 dark:text-zinc-400 px-1 tabular-nums">
+            {(isOffline || offlineSwReady) && (
+              <span
+                className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${
+                  isOffline
+                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300'
+                    : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300'
+                }`}
+              >
+                {isOffline
+                  ? bn
+                    ? 'অফলাইন ক্যাশ সক্রিয়'
+                    : 'Offline Mode (Cached)'
+                  : bn
+                    ? 'অফলাইন রেডি'
+                    : 'Offline Ready'}
+              </span>
+            )}
             <span>
               {bn ? 'সংরক্ষিত সূত্র:' : 'Saved Formulas:'}{' '}
               <strong className="text-violet-600 dark:text-violet-400">{savedFormulaIds.size}</strong>

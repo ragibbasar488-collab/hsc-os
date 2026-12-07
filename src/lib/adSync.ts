@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { firebaseAuth } from './firebase';
 import type { AdPlacement, MonetizationSettings, SponsorAd } from '../types';
 
 declare global {
@@ -155,6 +154,7 @@ export async function fetchRemoteSyncedAds(options?: {
   testUrl?: string;
   refresh?: boolean;
 }): Promise<{ ads: SponsorAd[]; syncedAt: string; sourceHost: string }> {
+  const { firebaseAuth } = await import('./firebase');
   const token = await firebaseAuth.currentUser?.getIdToken().catch(() => null);
   if (!token) {
     return { ads: [], syncedAt: '', sourceHost: '' };

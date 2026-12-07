@@ -7,7 +7,13 @@ import {
   indexedDBLocalPersistence,
   setPersistence,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  type Firestore,
+} from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -71,7 +77,19 @@ export async function applyAuthPersistence(remember: boolean): Promise<void> {
 export const setAuthPersistence = applyAuthPersistence;
 export const persistenceReady: Promise<void> = applyAuthPersistence(getRememberMePreference());
 
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+function createResilientFirestore(): Firestore {
+  try {
+    return initializeFirestore(
+      app,
+      { experimentalAutoDetectLongPolling: true },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
+export const db: Firestore = createResilientFirestore();
 export const firestoreDb = db;
 export const firebaseStorage = getStorage(app);
 
@@ -129,15 +147,19 @@ export function handleFirestoreError(
   throw new Error(error instanceof Error ? error.message : JSON.stringify(errInfo));
 }
 
-export async function testConnection(): Promise<void> {
-  if (typeof window === 'undefined') return;
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
-  }
-}
+let cachedConnectionCheck: Promise<void> | null = null;
 
-void testConnection();
+export function testConnection(): Promise<void> {
+  if (typeof window === 'undefined') return Promise.resolve();
+  if (cachedConnectionCheck) return cachedConnectionCheck;
+  cachedConnectionCheck = (async () => {
+    try {
+      await getDocFromServer(doc(db, 'test', 'connection'));
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('the client is offline')) {
+        console.error('Please check your Firebase configuration.');
+      }
+    }
+  })();
+  return cachedConnectionCheck;
+}

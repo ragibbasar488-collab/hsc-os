@@ -1,3 +1,4 @@
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -6,6 +7,7 @@ import {
   Crown,
   Flame,
   Headphones,
+  History,
   LogOut,
   Music2,
   Pause,
@@ -96,7 +98,12 @@ export function VirtualStudyRoomView({
   const [savingGoal, setSavingGoal] = useState<boolean>(false);
   const [syncingAction, setSyncingAction] = useState<boolean>(false);
   const [streakToast, setStreakToast] = useState<string>('');
+  const [roomSubTab, setRoomSubTab] = useState<'live' | 'replay'>('live');
+  const [replayPlaying, setReplayPlaying] = useState<boolean>(false);
+  const [replaySpeed, setReplaySpeed] = useState<1 | 2 | 4>(1);
+  const [replayProgress, setReplayProgress] = useState<number>(0);
 
+  const shouldReduceMotion = useReducedMotion();
   const completedCycleKeyRef = useRef<string>('');
   const myParticipant = useMemo(
     () => participants.find((p) => p.uid === currentUser.id) || null,
@@ -121,6 +128,9 @@ export function VirtualStudyRoomView({
 
   // Subscribe to active room + participants + checkins
   useEffect(() => {
+    setRoomSubTab('live');
+    setReplayPlaying(false);
+    setReplayProgress(0);
     if (!activeRoomId) {
       setRoom(null);
       setParticipants([]);
@@ -191,6 +201,22 @@ export function VirtualStudyRoomView({
     }, 250);
     return () => window.clearInterval(tick);
   }, [room]);
+
+  // Study Session Replay playback ticker
+  useEffect(() => {
+    if (roomSubTab !== 'replay' || !replayPlaying) return;
+    const timer = window.setInterval(() => {
+      setReplayProgress((prev) => {
+        const next = prev + replaySpeed * 1.35;
+        if (next >= 100) {
+          setReplayPlaying(false);
+          return 100;
+        }
+        return next;
+      });
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [roomSubTab, replayPlaying, replaySpeed]);
 
   const displayRemainingSec = useMemo(() => {
     if (!room) return 0;
@@ -600,6 +626,185 @@ export function VirtualStudyRoomView({
     STUDY_ROOM_TRACKS.find((t) => t.id === (room?.music_track_id || 'lofi_rain')) ||
     STUDY_ROOM_TRACKS[0];
 
+  const replayFrames = useMemo(() => {
+    if (!room) return [];
+
+    interface SnapshotActor {
+      uid: string;
+      name: string;
+      avatar: string;
+      goal: string;
+      score: number;
+      status: StudyRoomFocusStatus;
+    }
+
+    const baseStartMs = Date.parse(room.created_at) || Date.now();
+    const actorMap = new Map<string, SnapshotActor>();
+
+    for (const p of participants) {
+      actorMap.set(p.uid, {
+        uid: p.uid,
+        name: p.student_name,
+        avatar: p.student_avatar,
+        goal: '',
+        score: 0,
+        status: 'focusing',
+      });
+    }
+
+    const sortedCheckins = [...checkins].sort(
+      (a, b) => (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0)
+    );
+
+    const buildSnapshot = () =>
+      Array.from(actorMap.values())
+        .map((item) => ({ ...item }))
+        .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+
+    const formatOffsetLabel = (tsMs: number) => {
+      const diffMin = Math.max(0, Math.round((tsMs - baseStartMs) / 60000));
+      return `+${diffMin}m`;
+    };
+
+    const frames: Array<{
+      id: string;
+      timestampMs: number;
+      timeLabel: string;
+      kind: StudyRoomCheckin['kind'] | 'start';
+      actorName: string;
+      headline: string;
+      phase: 'focus' | 'break';
+      snapshots: SnapshotActor[];
+      totalMilestones: number;
+    }> = [];
+
+    let currentPhase: 'focus' | 'break' = 'focus';
+    let totalMilestones = 0;
+
+    frames.push({
+      id: 'session_start',
+      timestampMs: baseStartMs,
+      timeLabel: '+0m',
+      kind: 'start',
+      actorName: room.host_name,
+      headline: `Opened "${room.name}" (${room.room_mode === 'silent' ? 'Silent Co-Working' : 'Synced Music'})`,
+      phase: 'focus',
+      snapshots: buildSnapshot(),
+      totalMilestones: 0,
+    });
+
+    for (const item of sortedCheckins) {
+      const tsMs = Date.parse(item.created_at) || baseStartMs;
+      const existing = actorMap.get(item.user_id) || {
+        uid: item.user_id,
+        name: item.user_name,
+        avatar: '',
+        goal: '',
+        score: 0,
+        status: 'focusing' as StudyRoomFocusStatus,
+      };
+
+      if (item.kind === 'goal') {
+        existing.goal = item.message.replace(/^Goal:\s*/i, '');
+        existing.status = 'focusing';
+      } else if (item.kind === 'completed') {
+        existing.score += 1;
+        totalMilestones += 1;
+      } else if (item.kind === 'timer') {
+        if (/break/i.test(item.message)) {
+          currentPhase = 'break';
+          existing.status = 'break';
+        } else {
+          currentPhase = 'focus';
+          existing.status = 'focusing';
+        }
+      }
+
+      actorMap.set(item.user_id, existing);
+
+      frames.push({
+        id: item.id,
+        timestampMs: tsMs,
+        timeLabel: formatOffsetLabel(tsMs),
+        kind: item.kind,
+        actorName: item.user_name,
+        headline: item.message,
+        phase: currentPhase,
+        snapshots: buildSnapshot(),
+        totalMilestones,
+      });
+    }
+
+    // Ensure final live totals match participant state cleanly
+    let adjustedFinal = false;
+    for (const p of participants) {
+      const existing = actorMap.get(p.uid);
+      if (existing) {
+        if (p.pomodoros_completed > existing.score) {
+          totalMilestones += p.pomodoros_completed - existing.score;
+          existing.score = p.pomodoros_completed;
+          adjustedFinal = true;
+        }
+        if (p.study_goal && !existing.goal) {
+          existing.goal = p.study_goal;
+          adjustedFinal = true;
+        }
+        existing.status = p.focus_status;
+      }
+    }
+
+    if (adjustedFinal || frames.length === 1) {
+      const latestMs = Date.now();
+      frames.push({
+        id: 'live_checkpoint',
+        timestampMs: latestMs,
+        timeLabel: formatOffsetLabel(latestMs),
+        kind: 'completed',
+        actorName: room.name,
+        headline:
+          totalMilestones > 0
+            ? `Group reached ${totalMilestones} completed focus ${totalMilestones === 1 ? 'milestone' : 'milestones'}`
+            : `${participants.length} co-worker${participants.length === 1 ? '' : 's'} actively studying`,
+        phase: room.timer_phase,
+        snapshots: buildSnapshot(),
+        totalMilestones,
+      });
+    }
+
+    return frames;
+  }, [room, checkins, participants]);
+
+  const activeReplayIndex =
+    replayFrames.length <= 1
+      ? 0
+      : Math.min(
+          replayFrames.length - 1,
+          Math.floor((replayProgress / 100) * (replayFrames.length - 0.0001))
+        );
+  const activeReplayFrame = replayFrames[activeReplayIndex] || null;
+  const maxParticipantScore = Math.max(
+    3,
+    ...((activeReplayFrame?.snapshots || []).map((s) => s.score))
+  );
+
+  const handleToggleReplayPlay = () => {
+    if (replayProgress >= 100) {
+      setReplayProgress(0);
+      setReplayPlaying(true);
+      return;
+    }
+    setReplayPlaying((p) => !p);
+  };
+
+  const handleSeekReplayFrame = (index: number) => {
+    if (replayFrames.length <= 1) {
+      setReplayProgress(0);
+      return;
+    }
+    setReplayPlaying(false);
+    setReplayProgress((index / (replayFrames.length - 1)) * 100);
+  };
+
   return (
     <div className="flex flex-col h-full min-h-0">
       {/* Header */}
@@ -669,8 +874,37 @@ export function VirtualStudyRoomView({
             </button>
           ) : (
             <>
+              <div className="inline-flex rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRoomSubTab('live');
+                    setReplayPlaying(false);
+                  }}
+                  className={`rounded-lg px-2.5 py-1 font-semibold transition-colors ${
+                    roomSubTab === 'live'
+                      ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
+                      : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100'
+                  }`}
+                >
+                  {tLabel(appLang, 'Live Room', 'লাইভ রুম')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRoomSubTab('replay')}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-semibold transition-colors ${
+                    roomSubTab === 'replay'
+                      ? 'bg-violet-600 text-white'
+                      : 'text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100'
+                  }`}
+                >
+                  <History className="h-3 w-3" />
+                  <span>{tLabel(appLang, 'Session Replay', 'সেশন রিপ্লে')}</span>
+                </button>
+              </div>
+
               <span
-                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold ${
+                className={`hidden sm:inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold ${
                   room.room_mode === 'silent'
                     ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                     : 'bg-violet-500/15 text-violet-700 dark:text-violet-300'
@@ -947,6 +1181,265 @@ export function VirtualStudyRoomView({
                 })}
               </div>
             )}
+          </div>
+        ) : roomSubTab === 'replay' && activeReplayFrame ? (
+          /* ================= STUDY SESSION REPLAY (FRAMER MOTION) ================= */
+          <div className="space-y-4">
+            {/* Replay Transport Controls */}
+            <section className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-gradient-to-br from-violet-50/70 via-white to-indigo-50/40 dark:from-violet-950/30 dark:via-zinc-950 dark:to-slate-950 p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <History className="h-4 w-4 text-violet-600 dark:text-violet-400" />
+                  <div>
+                    <h4 className="font-display text-sm font-bold text-zinc-950 dark:text-zinc-50">
+                      {tLabel(appLang, 'Study Session Replay', 'স্টাডি সেশন রিপ্লে')}
+                    </h4>
+                    <p className="text-[11px] text-zinc-500">
+                      {tLabel(
+                        appLang,
+                        'Synchronized timeline of group milestones, focus shifts, and study progress',
+                        'দলীয় মাইলফলক ও ফোকাস অগ্রগতির সিঙ্কড ভিজ্যুয়াল টাইমলাইন'
+                      )}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {([1, 2, 4] as const).map((spd) => (
+                    <button
+                      key={spd}
+                      type="button"
+                      onClick={() => setReplaySpeed(spd)}
+                      className={`rounded-lg px-2.5 py-1 font-mono text-[11px] font-semibold transition-colors ${
+                        replaySpeed === spd
+                          ? 'bg-violet-600 text-white'
+                          : 'border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 hover:border-violet-400'
+                      }`}
+                    >
+                      {spd}x
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleToggleReplayPlay}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-500 shrink-0"
+                >
+                  {replayPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                  <span>
+                    {replayPlaying
+                      ? tLabel(appLang, 'Pause', 'থামান')
+                      : replayProgress >= 100
+                        ? tLabel(appLang, 'Replay', 'আবার চালান')
+                        : tLabel(appLang, 'Play Replay', 'রিপ্লে চালান')}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReplayPlaying(false);
+                    setReplayProgress(0);
+                  }}
+                  aria-label="Restart replay"
+                  className="inline-flex items-center gap-1 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-2 text-xs font-medium hover:border-violet-400 shrink-0"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Reset</span>
+                </button>
+
+                <div className="flex-1 min-w-[180px] space-y-1">
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={0.5}
+                    value={replayProgress}
+                    onChange={(e) => {
+                      setReplayPlaying(false);
+                      setReplayProgress(Number(e.target.value));
+                    }}
+                    aria-label="Study session replay timeline scrubber"
+                    className="w-full accent-violet-600 h-1.5 cursor-pointer"
+                  />
+                  <div className="flex items-center justify-between text-[11px] font-mono text-zinc-500 tabular-nums">
+                    <span>
+                      Step {activeReplayIndex + 1} / {replayFrames.length} · {activeReplayFrame.timeLabel}
+                    </span>
+                    <span>{Math.round(replayProgress)}%</span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Synchronized Stage: Animated Ring + Event Banner + Participant Lanes */}
+            <div className="grid gap-4 lg:grid-cols-12">
+              <div className="lg:col-span-5 rounded-2xl border border-zinc-200 dark:border-zinc-800 p-5 flex flex-col items-center justify-between gap-4">
+                <div className="w-full flex items-center justify-between text-xs">
+                  <span className="font-bold uppercase tracking-wider text-violet-600 dark:text-violet-400">
+                    {activeReplayFrame.phase === 'break' ? 'Break Window' : 'Focus Window'}
+                  </span>
+                  <span className="inline-flex items-center gap-1 font-mono font-bold text-amber-600 dark:text-amber-400">
+                    <Flame className="h-3.5 w-3.5" />
+                    {activeReplayFrame.totalMilestones} milestones
+                  </span>
+                </div>
+
+                <div className="relative flex h-44 w-44 items-center justify-center">
+                  {!shouldReduceMotion && replayPlaying && (
+                    <motion.div
+                      aria-hidden="true"
+                      className={`absolute inset-2 rounded-full ${
+                        activeReplayFrame.phase === 'break'
+                          ? 'bg-emerald-500/15'
+                          : 'bg-violet-500/15'
+                      }`}
+                      animate={{ scale: [1, 1.07, 1], opacity: [0.55, 0.25, 0.55] }}
+                      transition={{ duration: 2.2, repeat: Infinity, ease: 'easeInOut' }}
+                    />
+                  )}
+                  <svg className="h-full w-full -rotate-90 relative z-10" viewBox="0 0 120 120">
+                    <circle
+                      cx="60"
+                      cy="60"
+                      r="52"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="7"
+                      className="text-zinc-200 dark:text-zinc-800"
+                    />
+                    <motion.circle
+                      cx="60"
+                      cy="60"
+                      r="52"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="7"
+                      strokeLinecap="round"
+                      strokeDasharray={326.73}
+                      animate={{
+                        strokeDashoffset: 326.73 * (1 - Math.max(0.04, replayProgress / 100)),
+                      }}
+                      transition={{ duration: shouldReduceMotion ? 0 : 0.25, ease: 'easeOut' }}
+                      className={
+                        activeReplayFrame.phase === 'break'
+                          ? 'text-emerald-500'
+                          : 'text-violet-600 dark:text-violet-400'
+                      }
+                    />
+                  </svg>
+                  <div className="absolute inset-0 flex flex-col items-center justify-center z-10 text-center px-3">
+                    <span className="font-mono text-3xl font-bold tabular-nums text-zinc-950 dark:text-zinc-50">
+                      {activeReplayFrame.timeLabel}
+                    </span>
+                    <span className="text-[11px] font-medium text-zinc-500 mt-1">
+                      {activeReplayFrame.snapshots.length} active
+                    </span>
+                  </div>
+                </div>
+
+                <div className="w-full min-h-[74px]">
+                  <AnimatePresence mode="wait">
+                    <motion.div
+                      key={activeReplayFrame.id}
+                      initial={shouldReduceMotion ? { opacity: 1 } : { opacity: 0, y: 8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={shouldReduceMotion ? { opacity: 1 } : { opacity: 0, y: -8 }}
+                      transition={{ duration: shouldReduceMotion ? 0 : 0.22 }}
+                      className="rounded-xl border border-violet-200 dark:border-violet-800/60 bg-violet-50/70 dark:bg-violet-950/25 p-3"
+                    >
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-violet-600 dark:text-violet-400">
+                        {activeReplayFrame.actorName}
+                      </p>
+                      <p className="text-xs font-medium text-zinc-900 dark:text-zinc-100 mt-0.5 line-clamp-2">
+                        {activeReplayFrame.headline}
+                      </p>
+                    </motion.div>
+                  </AnimatePresence>
+                </div>
+              </div>
+
+              {/* Animated Group Progress Lanes */}
+              <div className="lg:col-span-7 rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4 sm:p-5 space-y-3.5">
+                <div className="flex items-center justify-between">
+                  <h4 className="font-display text-sm font-bold flex items-center gap-1.5">
+                    <Users className="h-4 w-4 text-violet-500" />
+                    <span>Synchronized Group Progress</span>
+                  </h4>
+                  <span className="text-[11px] text-zinc-500">Live rank &amp; milestone animation</span>
+                </div>
+
+                <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+                  {activeReplayFrame.snapshots.map((actor) => {
+                    const widthPct = Math.min(100, Math.round((actor.score / maxParticipantScore) * 100));
+                    return (
+                      <motion.div
+                        key={actor.uid}
+                        layout={!shouldReduceMotion}
+                        transition={{ type: 'spring', stiffness: 180, damping: 24 }}
+                        className="rounded-xl border border-zinc-100 dark:border-zinc-900 bg-zinc-50/70 dark:bg-zinc-900/40 p-3 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Avatar name={actor.name} src={actor.avatar} size="xs" />
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold text-zinc-950 dark:text-zinc-50 truncate">
+                                {actor.name}
+                              </p>
+                              <p className="text-[11px] text-zinc-500 truncate">
+                                {actor.goal || 'Co-working in study session'}
+                              </p>
+                            </div>
+                          </div>
+                          <span className="font-mono text-xs font-bold text-amber-600 dark:text-amber-400 shrink-0 tabular-nums">
+                            {actor.score} {actor.score === 1 ? 'block' : 'blocks'}
+                          </span>
+                        </div>
+                        <div className="h-2 w-full rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden">
+                          <motion.div
+                            className="h-full rounded-full bg-gradient-to-r from-violet-600 to-emerald-500"
+                            initial={false}
+                            animate={{ width: `${Math.max(actor.score > 0 ? 10 : 4, widthPct)}%` }}
+                            transition={{
+                              duration: shouldReduceMotion ? 0 : 0.35,
+                              ease: 'easeOut',
+                            }}
+                          />
+                        </div>
+                      </motion.div>
+                    );
+                  })}
+                </div>
+
+                {/* Clickable Frame Milestones */}
+                {replayFrames.length > 1 && (
+                  <div className="pt-2 border-t border-zinc-100 dark:border-zinc-900">
+                    <p className="text-[11px] font-medium text-zinc-500 mb-2">
+                      Jump to Session Event:
+                    </p>
+                    <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                      {replayFrames.map((frame, idx) => (
+                        <button
+                          key={frame.id}
+                          type="button"
+                          onClick={() => handleSeekReplayFrame(idx)}
+                          className={`rounded-lg px-2.5 py-1 text-[11px] whitespace-nowrap transition-colors ${
+                            idx === activeReplayIndex
+                              ? 'bg-violet-600 text-white font-semibold'
+                              : 'border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 hover:border-violet-400'
+                          }`}
+                        >
+                          {frame.timeLabel} · {frame.actorName.split(' ')[0]}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
         ) : (
           /* ================= ACTIVE STUDY ROOM STAGE ================= */
