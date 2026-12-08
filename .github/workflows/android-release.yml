@@ -59,9 +59,9 @@ jobs:
       - name: Install npm dependencies
         run: |
           if [ -f package-lock.json ]; then
-            npm ci
+            npm ci --legacy-peer-deps || npm install --legacy-peer-deps --no-audit --no-fund
           else
-            npm install --no-audit --no-fund
+            npm install --legacy-peer-deps --no-audit --no-fund
           fi
 
       - name: Build production web assets
@@ -136,8 +136,9 @@ jobs:
           ANDROID_VERSION_NAME: ${{ inputs.version_name || '1.0.0' }}
           ANDROID_VERSION_CODE: ${{ inputs.version_code || github.run_number }}
         run: |
-          if command -v sdkmanager >/dev/null 2>&1; then
-            yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          SDKMGR=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}" -name sdkmanager 2>/dev/null | head -n 1 || true)
+          if [ -n "$SDKMGR" ]; then
+            yes | "$SDKMGR" --licenses >/dev/null 2>&1 || true
           fi
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
