@@ -1,3 +1,5 @@
+import { resolveApiUrl } from './runtimeOrigin';
+
 export interface ApiTimingSample {
   id: string;
   endpoint: string;
@@ -129,8 +131,10 @@ export async function timedFetch(
         : input.url);
   const method = (init?.method || (typeof input !== 'string' && !(input instanceof URL) ? input.method : 'GET') || 'GET').toUpperCase();
 
+  const resolvedInput = typeof input === 'string' ? resolveApiUrl(input) : input;
+
   try {
-    const response = await fetch(input, init);
+    const response = await fetch(resolvedInput, init);
     const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt;
     recordApiTiming({
       endpoint: urlLabel,

@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ChevronRight,
   Compass,
+  Download,
   FileCheck2,
   FileText,
   Globe,
@@ -15,6 +16,7 @@ import {
   LogIn,
   Moon,
   Search,
+  Smartphone,
   Sparkles,
   Sun,
   UserPlus,
@@ -39,10 +41,14 @@ import {
   type ResolvedSeoRoute,
 } from '../data/publicSeoCatalog';
 import { DEFAULT_MONETIZATION_SETTINGS } from '../lib/publicDefaults';
+import { isNativeCapacitor } from '../lib/runtimeOrigin';
 import { SponsorAdBanner } from './SponsorAdBanner';
 
 const BoardResultPortal = lazy(() =>
   import('./BoardResultPortal').then((m) => ({ default: m.BoardResultPortal }))
+);
+const DownloadAppModal = lazy(() =>
+  import('./DownloadAppModal').then((m) => ({ default: m.DownloadAppModal }))
 );
 
 interface PublicSeoPortalProps {
@@ -295,8 +301,10 @@ export function PublicSeoPortal({
     }
   });
   const [streamFilter, setStreamFilter] = useState<SearchResultEntry['stream']>('All');
+  const [downloadModalOpen, setDownloadModalOpen] = useState(false);
 
   const isBn = lang === 'bn';
+  const showWebApkDownload = !isNativeCapacitor();
 
   const toggleLanguage = () => {
     const next: AppLanguage = isBn ? 'en' : 'bn';
@@ -526,13 +534,24 @@ export function PublicSeoPortal({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {showWebApkDownload && (
+              <button
+                type="button"
+                onClick={() => setDownloadModalOpen(true)}
+                aria-label={isBn ? 'Android অ্যাপ ডাউনলোড' : 'Download Android App'}
+                className="btn-press inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:border-emerald-500 whitespace-nowrap"
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">{isBn ? 'অ্যাপ APK' : 'Get App'}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={toggleLanguage}
               aria-label={isBn ? 'Switch to English' : 'বাংলায় দেখুন'}
               className="btn-press inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 px-2.5 py-2 text-xs font-semibold text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-900 whitespace-nowrap"
             >
-              <Globe className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400" />
+              <Globe className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400" aria-hidden="true" />
               <span>{isBn ? 'EN' : 'বাংলা'}</span>
             </button>
             <button
@@ -541,22 +560,24 @@ export function PublicSeoPortal({
               aria-label={isBn ? 'থিম পরিবর্তন করুন' : 'Toggle color mode'}
               className="btn-press h-9 w-9 flex items-center justify-center rounded-xl border border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-900"
             >
-              {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              {darkMode ? <Sun className="h-4 w-4" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />}
             </button>
             <button
               type="button"
               onClick={() => onOpenAuth('login')}
+              aria-label={isBn ? 'অ্যাকাউন্টে প্রবেশ করুন' : 'Sign In'}
               className="btn-press inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-2 text-xs font-semibold text-zinc-800 dark:text-zinc-100 hover:border-violet-500 whitespace-nowrap"
             >
-              <LogIn className="h-3.5 w-3.5" />
+              <LogIn className="h-3.5 w-3.5" aria-hidden="true" />
               <span className="hidden sm:inline">{isBn ? 'প্রবেশ' : 'Sign In'}</span>
             </button>
             <button
               type="button"
               onClick={() => onOpenAuth('register')}
+              aria-label={isBn ? 'অ্যাপে যোগ দিন' : 'Join App'}
               className="btn-press inline-flex items-center gap-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 px-3.5 py-2 text-xs font-semibold text-white shadow-sm whitespace-nowrap"
             >
-              <UserPlus className="h-3.5 w-3.5" />
+              <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{isBn ? 'যোগ দিন' : 'Join App'}</span>
             </button>
           </div>
@@ -713,6 +734,16 @@ export function PublicSeoPortal({
                     <FileCheck2 className="h-4 w-4" />
                     <span>{isBn ? 'বোর্ড রেজাল্ট চেক ও PDF' : 'Official Board Results'}</span>
                   </a>
+                  {showWebApkDownload && (
+                    <button
+                      type="button"
+                      onClick={() => setDownloadModalOpen(true)}
+                      className="btn-press inline-flex items-center gap-2 rounded-xl border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-4 py-3 text-sm font-semibold text-zinc-800 dark:text-zinc-100 hover:border-violet-500"
+                    >
+                      <Smartphone className="h-4 w-4 text-violet-500" />
+                      <span>{isBn ? 'Android অ্যাপ ডাউনলোড (.apk)' : 'Download Android App (.apk)'}</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -722,10 +753,12 @@ export function PublicSeoPortal({
                     <source
                       type="image/webp"
                       srcSet="/hsc-students-study-480.webp 480w, /hsc-students-study-768.webp 768w, /hsc-students-study-1080.webp 1080w"
-                      sizes="(max-width: 1024px) 100vw, 480px"
+                      sizes="(max-width: 640px) calc(100vw - 32px), (max-width: 1023px) calc(100vw - 48px), 480px"
                     />
                     <img
                       src="/hsc-students-study.png"
+                      srcSet="/hsc-students-study-480.webp 480w, /hsc-students-study-768.webp 768w, /hsc-students-study-1080.webp 1080w"
+                      sizes="(max-width: 640px) calc(100vw - 32px), (max-width: 1023px) calc(100vw - 48px), 480px"
                       alt="Bangladeshi HSC students collaborating in a study library"
                       width={1080}
                       height={608}
@@ -1628,7 +1661,17 @@ export function PublicSeoPortal({
                 : 'Sign in to access PDF-to-Flashcard generator, 3D Biology & Physics interactive models, Virtual Study Rooms, and moderated peer groups.'}
             </p>
           </div>
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {showWebApkDownload && (
+              <button
+                type="button"
+                onClick={() => setDownloadModalOpen(true)}
+                className="btn-press inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:border-emerald-500"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>{isBn ? 'Android APK ডাউনলোড' : 'Download App (.apk)'}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onOpenAuth('login')}
@@ -1708,6 +1751,16 @@ export function PublicSeoPortal({
             >
               {isBn ? 'বোর্ড রেজাল্ট' : 'Board Results'}
             </a>
+            {showWebApkDownload && (
+              <button
+                type="button"
+                onClick={() => setDownloadModalOpen(true)}
+                className="inline-flex items-center gap-1 hover:text-violet-600 font-medium"
+              >
+                <Smartphone className="h-3.5 w-3.5" />
+                <span>{isBn ? 'Android অ্যাপ (.apk)' : 'Android APK'}</span>
+              </button>
+            )}
             <a href="/sitemap.xml" className="inline-flex items-center gap-1 hover:text-violet-600">
               <FileText className="h-3.5 w-3.5" />
               <span>Sitemap</span>
@@ -1715,6 +1768,16 @@ export function PublicSeoPortal({
           </div>
         </div>
       </footer>
+
+      {showWebApkDownload && (
+        <Suspense fallback={null}>
+          <DownloadAppModal
+            open={downloadModalOpen}
+            onClose={() => setDownloadModalOpen(false)}
+            isBn={isBn}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

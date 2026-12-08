@@ -2,6 +2,7 @@ import { Bookmark, Check, Download, Flag, Heart, Maximize2, MessageCircle, Send,
 import { memo, useState } from 'react';
 import { formatRelativeTime } from '../lib/api';
 import { downloadCloudMedia } from '../lib/media';
+import { getPublicOrigin } from '../lib/runtimeOrigin';
 import {
   addPostComment,
   deletePost,
@@ -121,7 +122,7 @@ export const PostCard = memo(function PostCard({
 
   const handleShare = async () => {
     try {
-      const shareUrl = `${window.location.origin}/?post=${post.id}`;
+      const shareUrl = `${getPublicOrigin()}/?post=${post.id}`;
       if (navigator.share) {
         await navigator
           .share({

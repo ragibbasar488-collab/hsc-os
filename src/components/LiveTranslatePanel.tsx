@@ -8,6 +8,7 @@ import {
   floatTo16BitPcmBase64,
 } from '../lib/pcmAudio';
 import { getFreshIdToken } from '../lib/studyApi';
+import { resolveWsUrl } from '../lib/runtimeOrigin';
 
 interface LiveTranslatePanelProps {
   lang: AppLanguage;
@@ -216,10 +217,9 @@ export function LiveTranslatePanel({ lang }: LiveTranslatePanelProps) {
       outputSinkRef.current = outGain;
       outputCtxRef.current = outputCtx;
 
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${proto}//${window.location.host}/ws/translate?token=${encodeURIComponent(
-        token
-      )}&targetLang=${encodeURIComponent(targetLang)}`;
+      const wsUrl = resolveWsUrl(
+        `/ws/translate?token=${encodeURIComponent(token)}&targetLang=${encodeURIComponent(targetLang)}`
+      );
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 

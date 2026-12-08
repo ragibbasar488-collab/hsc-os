@@ -1,0 +1,398 @@
+{
+  "entities": {
+    "Profile": {
+      "title": "Public Student Profile",
+      "description": "Publicly visible HSC Batch 27 member profile (excludes email/PII)",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "full_name": { "type": "string" },
+        "nickname": { "type": "string" },
+        "section": { "type": "string" },
+        "bio": { "type": "string" },
+        "avatar_url": { "type": "string" },
+        "tshirt_size": { "type": "string" },
+        "role": { "type": "string", "enum": ["student", "admin"] },
+        "status": { "type": "string", "enum": ["pending", "approved", "suspended", "banned", "rejected"] },
+        "is_permanent_admin": { "type": "boolean" },
+        "profile_completed": { "type": "number" },
+        "invite_code_used": { "type": "string" },
+        "last_seen_at": { "type": "string" },
+        "created_at": { "type": "string" }
+      },
+      "required": ["uid", "full_name", "role", "status", "is_permanent_admin", "profile_completed", "created_at"]
+    },
+    "UserPrivate": {
+      "title": "Private User Metadata",
+      "description": "Private PII (email, moderation reason) visible only to the account owner and admins",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "status_reason": { "type": "string" },
+        "created_at": { "type": "string" }
+      },
+      "required": ["uid", "email", "created_at"]
+    },
+    "AdminMarker": {
+      "title": "Admin Role Marker",
+      "description": "Authorized admin UID registry used by security rules",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "granted_by": { "type": "string" },
+        "created_at": { "type": "string" }
+      },
+      "required": ["uid", "email", "created_at"]
+    },
+    "InviteCode": {
+      "title": "Invitation Code",
+      "description": "Invite-only verification codes for instant batch admission",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string" },
+        "label": { "type": "string" },
+        "max_uses": { "type": "number" },
+        "uses_count": { "type": "number" },
+        "active": { "type": "boolean" },
+        "creator_name": { "type": "string" },
+        "created_at": { "type": "string" }
+      },
+      "required": ["code", "label", "max_uses", "uses_count", "active", "created_at"]
+    },
+    "MediaAsset": {
+      "title": "Cloud Media Blob",
+      "description": "Compressed images and recorded voice notes persisted permanently in Firestore",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "owner_uid": { "type": "string" },
+        "mime_type": { "type": "string" },
+        "data_url": { "type": "string" },
+        "size": { "type": "number" },
+        "created_at": { "type": "string" }
+      },
+      "required": ["id", "owner_uid", "mime_type", "data_url", "size", "created_at"]
+    },
+    "Post": {
+      "title": "Social Feed Post",
+      "description": "Threads-style batch post supporting text, photo, and voice note",
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "string" },
+        "content": { "type": "string" },
+        "image_url": { "type": "string" },
+        "voice_url": { "type": "string" },
+        "voice_duration": { "type": "number" },
+        "shares_count": { "type": "number" },
+        "likes_count": { "type": "number" },
+        "comments_count": { "type": "number" },
+        "author_name": { "type": "string" },
+        "author_nickname": { "type": "string" },
+        "author_section": { "type": "string" },
+        "author_avatar": { "type": "string" },
+        "author_role": { "type": "string" },
+        "created_at": { "type": "string" }
+      },
+      "required": ["user_id", "shares_count", "likes_count", "comments_count", "author_name", "created_at"]
+    },
+    "PostLike": {
+      "title": "Post Like",
+      "description": "Per-student like record on a post",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "created_at": { "type": "string" }
+      },
+      "required": ["uid", "created_at"]
+    },
+    "PostComment": {
+      "title": "Post Comment",
+      "description": "Reply on a feed post",
+      "type": "object",
+      "properties": {
+        "post_id": { "type": "string" },
+        "user_id": { "type": "string" },
+        "content": { "type": "string" },
+        "author_name": { "type": "string" },
+        "author_nickname": { "type": "string" },
+        "author_section": { "type": "string" },
+        "author_avatar": { "type": "string" },
+        "author_role": { "type": "string" },
+        "created_at": { "type": "string" }
+      },
+      "required": ["post_id", "user_id", "content", "author_name", "created_at"]
+    },
+    "BatchMessage": {
+      "title": "Batch Group Chat Message",
+      "description": "Public Batch 27 group chat message",
+      "type": "object",
+      "properties": {
+        "sender_id": { "type": "string" },
+        "room": { "type": "string", "enum": ["batch"] },
+        "content": { "type": "string" },
+        "image_url": { "type": "string" },
+        "voice_url": { "type": "string" },
+        "voice_duration": { "type": "number" },
+        "sender_name": { "type": "string" },
+        "sender_nickname": { "type": "string" },
+        "sender_section": { "type": "string" },
+        "sender_avatar": { "type": "string" },
+        "sender_role": { "type": "string" },
+        "created_at": { "type": "string" }
+      },
+      "required": ["sender_id", "room", "sender_name", "created_at"]
+    },
+    "DmThread": {
+      "title": "Private Direct Message Thread",
+      "description": "1-to-1 private conversation header gated by participants",
+      "type": "object",
+      "properties": {
+        "participants": { "type": "array", "items": { "type": "string" } },
+        "last_message_text": { "type": "string" },
+        "last_message_image": { "type": "string" },
+        "last_message_voice": { "type": "string" },
+        "last_sender_id": { "type": "string" },
+        "last_message_at": { "type": "string" },
+        "unread_by": { "type": "object" },
+        "created_at": { "type": "string" }
+      },
+      "required": ["participants", "created_at"]
+    },
+    "DmMessage": {
+      "title": "Private Direct Message",
+      "description": "Individual message inside a private 1:1 DM thread",
+      "type": "object",
+      "properties": {
+        "sender_id": { "type": "string" },
+        "recipient_id": { "type": "string" },
+        "room": { "type": "string", "enum": ["dm"] },
+        "content": { "type": "string" },
+        "image_url": { "type": "string" },
+        "voice_url": { "type": "string" },
+        "voice_duration": { "type": "number" },
+        "read_at": { "type": "string" },
+        "sender_name": { "type": "string" },
+        "sender_nickname": { "type": "string" },
+        "sender_section": { "type": "string" },
+        "sender_avatar": { "type": "string" },
+        "sender_role": { "type": "string" },
+        "created_at": { "type": "string" }
+      },
+      "required": ["sender_id", "recipient_id", "room", "sender_name", "created_at"]
+    },
+    "Notice": {
+      "title": "Official Announcement",
+      "description": "Admin-published batch notices",
+      "type": "object",
+      "properties": {
+        "author_id": { "type": "string" },
+        "title": { "type": "string" },
+        "content": { "type": "string" },
+        "category": { "type": "string" },
+        "pinned": { "type": "boolean" },
+        "image_url": { "type": "string" },
+        "author_name": { "type": "string" },
+        "author_avatar": { "type": "string" },
+        "created_at": { "type": "string" },
+        "updated_at": { "type": "string" }
+      },
+      "required": ["author_id", "title", "content", "category", "pinned", "author_name", "created_at"]
+    },
+    "Poll": {
+      "title": "Batch Decision Poll",
+      "description": "Live voting poll with admin-controlled deadline",
+      "type": "object",
+      "properties": {
+        "created_by": { "type": "string" },
+        "creator_name": { "type": "string" },
+        "question": { "type": "string" },
+        "description": { "type": "string" },
+        "deadline_at": { "type": "string" },
+        "is_closed": { "type": "boolean" },
+        "options": { "type": "array" },
+        "total_votes": { "type": "number" },
+        "created_at": { "type": "string" }
+      },
+      "required": ["created_by", "creator_name", "question", "deadline_at", "is_closed", "options", "total_votes", "created_at"]
+    },
+    "PollVote": {
+      "title": "Poll Vote Record",
+      "description": "One-vote-per-student lock doc",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "option_id": { "type": "string" },
+        "created_at": { "type": "string" }
+      },
+      "required": ["uid", "option_id", "created_at"]
+    },
+    "MemoryAlbum": {
+      "title": "Rag Day Memory Album",
+      "description": "Event photo album category",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "cover_url": { "type": "string" },
+        "photos_count": { "type": "number" },
+        "created_at": { "type": "string" }
+      },
+      "required": ["title", "photos_count", "created_at"]
+    },
+    "MemoryItem": {
+      "title": "Rag Day Memory Photo",
+      "description": "Student-contributed event photo",
+      "type": "object",
+      "properties": {
+        "album_id": { "type": "string" },
+        "album_title": { "type": "string" },
+        "user_id": { "type": "string" },
+        "caption": { "type": "string" },
+        "image_url": { "type": "string" },
+        "author_name": { "type": "string" },
+        "author_nickname": { "type": "string" },
+        "author_section": { "type": "string" },
+        "author_avatar": { "type": "string" },
+        "likes_count": { "type": "number" },
+        "created_at": { "type": "string" }
+      },
+      "required": ["album_id", "album_title", "user_id", "image_url", "author_name", "likes_count", "created_at"]
+    },
+    "ScheduleItem": {
+      "title": "Rag Day Schedule Slot",
+      "description": "Official itinerary timeline entry",
+      "type": "object",
+      "properties": {
+        "time_label": { "type": "string" },
+        "title": { "type": "string" },
+        "location": { "type": "string" },
+        "description": { "type": "string" },
+        "sort_order": { "type": "number" },
+        "created_at": { "type": "string" }
+      },
+      "required": ["time_label", "title", "sort_order", "created_at"]
+    },
+    "FarewellNote": {
+      "title": "Digital Farewell Wall Note",
+      "description": "Student farewell signature and memory quote",
+      "type": "object",
+      "properties": {
+        "author_id": { "type": "string" },
+        "recipient_name": { "type": "string" },
+        "message": { "type": "string" },
+        "author_name": { "type": "string" },
+        "author_nickname": { "type": "string" },
+        "author_section": { "type": "string" },
+        "author_avatar": { "type": "string" },
+        "created_at": { "type": "string" }
+      },
+      "required": ["author_id", "recipient_name", "message", "author_name", "created_at"]
+    },
+    "EventSetting": {
+      "title": "Rag Day Event Configuration",
+      "description": "Countdown event title and target date",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "eventDate": { "type": "string" },
+        "updated_at": { "type": "string" }
+      },
+      "required": ["title", "eventDate"]
+    },
+    "Report": {
+      "title": "Moderation Report",
+      "description": "Student-submitted report for admin review",
+      "type": "object",
+      "properties": {
+        "reporter_id": { "type": "string" },
+        "reporter_name": { "type": "string" },
+        "target_type": { "type": "string", "enum": ["post", "comment", "message", "memory", "farewell"] },
+        "target_id": { "type": "string" },
+        "target_parent_id": { "type": "string" },
+        "target_preview": { "type": "string" },
+        "reason": { "type": "string" },
+        "details": { "type": "string" },
+        "status": { "type": "string", "enum": ["open", "resolved_removed", "dismissed"] },
+        "reviewer_name": { "type": "string" },
+        "reviewed_at": { "type": "string" },
+        "created_at": { "type": "string" }
+      },
+      "required": ["reporter_id", "reporter_name", "target_type", "target_id", "reason", "status", "created_at"]
+    },
+    "AuditLog": {
+      "title": "Admin Audit Log",
+      "description": "Append-only moderation and role audit history",
+      "type": "object",
+      "properties": {
+        "actor_id": { "type": "string" },
+        "actor_name": { "type": "string" },
+        "actor_email": { "type": "string" },
+        "action": { "type": "string" },
+        "target_type": { "type": "string" },
+        "target_id": { "type": "string" },
+        "metadata": { "type": "string" },
+        "created_at": { "type": "string" }
+      },
+      "required": ["actor_id", "actor_name", "action", "target_type", "created_at"]
+    },
+    "GameScore": {
+      "title": "Gaming Zone Personal Best Score",
+      "description": "Student personal best score per mini-game for Batch 27 leaderboards",
+      "type": "object",
+      "properties": {
+        "game_id": { "type": "string", "enum": ["snake", "2048", "memory", "reaction"] },
+        "user_id": { "type": "string" },
+        "player_name": { "type": "string" },
+        "player_section": { "type": "string" },
+        "player_avatar": { "type": "string" },
+        "score": { "type": "number" },
+        "metric_label": { "type": "string" },
+        "updated_at": { "type": "string" }
+      },
+      "required": ["game_id", "user_id", "player_name", "score", "metric_label", "updated_at"]
+    },
+    "PushDevice": {
+      "title": "Web Push Device Subscription",
+      "description": "Browser Web Push endpoint and encryption keys persisted across server restarts",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "endpoint": { "type": "string" },
+        "p256dh": { "type": "string" },
+        "auth": { "type": "string" },
+        "vapid_key": { "type": "string" },
+        "user_agent": { "type": "string" },
+        "updated_at": { "type": "string" }
+      },
+      "required": ["uid", "endpoint", "p256dh", "auth", "vapid_key", "updated_at"]
+    }
+  },
+  "firestore": {
+    "/profiles/{uid}": { "schema": "Profile", "description": "Public student profile" },
+    "/user_private/{uid}": { "schema": "UserPrivate", "description": "Private PII user metadata" },
+    "/admins/{uid}": { "schema": "AdminMarker", "description": "Admin authorization markers" },
+    "/invite_codes/{codeId}": { "schema": "InviteCode", "description": "Batch invite codes" },
+    "/media/{mediaId}": { "schema": "MediaAsset", "description": "Compressed image and voice data URLs" },
+    "/posts/{postId}": { "schema": "Post", "description": "Social feed posts" },
+    "/posts/{postId}/likes/{uid}": { "schema": "PostLike", "description": "Post likes" },
+    "/posts/{postId}/comments/{commentId}": { "schema": "PostComment", "description": "Post replies" },
+    "/batch_messages/{msgId}": { "schema": "BatchMessage", "description": "Batch group chat" },
+    "/dm_threads/{threadId}": { "schema": "DmThread", "description": "Private 1:1 DM thread header" },
+    "/dm_threads/{threadId}/messages/{msgId}": { "schema": "DmMessage", "description": "Private 1:1 DM messages" },
+    "/notices/{noticeId}": { "schema": "Notice", "description": "Official notices" },
+    "/polls/{pollId}": { "schema": "Poll", "description": "Batch polls" },
+    "/polls/{pollId}/votes/{uid}": { "schema": "PollVote", "description": "One-vote-per-student records" },
+    "/memory_albums/{albumId}": { "schema": "MemoryAlbum", "description": "Event photo albums" },
+    "/memories/{memoryId}": { "schema": "MemoryItem", "description": "Shared memory photos" },
+    "/memories/{memoryId}/likes/{uid}": { "schema": "PostLike", "description": "Memory likes" },
+    "/schedule_items/{itemId}": { "schema": "ScheduleItem", "description": "Rag Day itinerary" },
+    "/farewell_notes/{noteId}": { "schema": "FarewellNote", "description": "Digital farewell shirt wall" },
+    "/event_settings/{settingId}": { "schema": "EventSetting", "description": "Rag Day event countdown settings" },
+    "/reports/{reportId}": { "schema": "Report", "description": "Student content reports" },
+    "/audit_logs/{logId}": { "schema": "AuditLog", "description": "Admin audit trail" },
+    "/game_scores/{scoreId}": { "schema": "GameScore", "description": "Gaming Zone Batch 27 leaderboards" },
+    "/push_devices/{deviceId}": { "schema": "PushDevice", "description": "Persisted Web Push subscriptions for background OS notifications" }
+  }
+}

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { AdPlacement, MonetizationSettings, SponsorAd } from '../types';
+import { isNativeCapacitor, resolveApiUrl } from './runtimeOrigin';
 
 declare global {
   interface Window {
@@ -42,9 +43,32 @@ export function isRemoteSyncedAd(ad: Pick<SponsorAd, 'id'> | null | undefined): 
   return Boolean(ad?.id?.startsWith('remote_'));
 }
 
+export function isAdSenseEligibleRuntime(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (isNativeCapacitor()) return false;
+  try {
+    if (window.self !== window.top) return false;
+  } catch {
+    return false;
+  }
+  const host = (window.location.hostname || '').toLowerCase();
+  if (!host || host === 'localhost' || host === '127.0.0.1' || host === '[::1]') {
+    return false;
+  }
+  if (
+    host.endsWith('.run.app') ||
+    host.endsWith('.web.app') ||
+    host.endsWith('.firebaseapp.com')
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function ensureAdSenseScript(adsenseClient: string): void {
   const clean = adsenseClient.trim();
   if (!isValidAdsenseClient(clean) || typeof document === 'undefined') return;
+  if (!isAdSenseEligibleRuntime()) return;
   const expectedSrc = `https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${encodeURIComponent(
     clean
   )}`;
@@ -69,7 +93,7 @@ export function syncAdSenseEngine(options: {
   settings: MonetizationSettings;
 }): void {
   const { isReady, isPro, settings } = options;
-  const suppressAds = !isReady || isPro || !settings.ads_enabled;
+  const suppressAds = !isReady || isPro || !settings.ads_enabled || !isAdSenseEligibleRuntime();
   const adsenseClient = settings.adsense_client_id.trim();
 
   try {
@@ -167,7 +191,7 @@ export async function fetchRemoteSyncedAds(options?: {
     params.set('refresh', '1');
   }
   const qs = params.toString();
-  const resp = await fetch(`/api/ads/remote-feed${qs ? `?${qs}` : ''}`, {
+  const resp = await fetch(resolveApiUrl(`/api/ads/remote-feed${qs ? `?${qs}` : ''}`), {
     headers: { Authorization: `Bearer ${token}` },
   });
   const data = (await resp.json().catch(() => ({}))) as {

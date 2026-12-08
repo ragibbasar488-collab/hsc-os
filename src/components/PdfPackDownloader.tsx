@@ -1,4 +1,3 @@
-import { jsPDF } from 'jspdf';
 import {
   BookOpenCheck,
   CheckCircle2,
@@ -25,7 +24,8 @@ interface PdfPackDownloaderProps {
 
 type StreamFilter = 'All' | 'Science' | 'Commerce' | 'Common';
 
-function generateAndDownloadPdfPack(pack: CuratedPdfPack, studentName: string) {
+async function generateAndDownloadPdfPack(pack: CuratedPdfPack, studentName: string) {
+  const { jsPDF } = await import('jspdf');
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
@@ -184,7 +184,7 @@ export function PdfPackDownloader({
       setLockPromptPack(pack);
       return;
     }
-    generateAndDownloadPdfPack(pack, currentUser.full_name || 'HSC Student');
+    void generateAndDownloadPdfPack(pack, currentUser.full_name || 'HSC Student');
     setDownloadedId(pack.id);
     window.setTimeout(() => {
       setDownloadedId((curr) => (curr === pack.id ? null : curr));

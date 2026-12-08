@@ -545,7 +545,36 @@ async function startServer(): Promise<void> {
   app.use('/api/ai', express.json({ limit: '4mb' }));
   app.use(express.json({ limit: '64kb' }));
 
+  const allowedCorsOrigins = new Set<string>([
+    'https://localhost',
+    'http://localhost',
+    'capacitor://localhost',
+    'https://hsc-os.ai.studio',
+    CANONICAL_ORIGIN,
+    ...(process.env.CORS_EXTRA_ORIGINS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+  ]);
+
   app.use((req, res, next) => {
+    const origin = (req.headers.origin || '').trim();
+    if (
+      origin &&
+      (allowedCorsOrigins.has(origin) ||
+        /^https:\/\/[a-z0-9-]+\.run\.app$/i.test(origin) ||
+        /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin))
+    ) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Accept');
+      res.setHeader('Access-Control-Max-Age', '86400');
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+    }
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -555,7 +584,7 @@ async function startServer(): Promise<void> {
     } else if (/^\/assets\/.*\.(js|css|woff2?|ttf)$/i.test(req.path)) {
       res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
     } else if (/\.(webp|png|jpe?g|svg|ico|gif|avif)$/i.test(req.path)) {
-      res.setHeader('Cache-Control', 'public, max-age=604800');
+      res.setHeader('Cache-Control', 'public, max-age=2592000, stale-while-revalidate=86400');
     }
     next();
   });
@@ -646,8 +675,10 @@ async function startServer(): Promise<void> {
     return verifyRawIdToken(match[1].trim());
   };
 
-  const isCallerAdmin = async (authCtx: { uid: string; email: string; token: string }): Promise<boolean> => {
-    if (authCtx.email.toLowerCase() === 'ragibbasar488@gmail.com') return true;
+  const isPermanentFounderEmail = (email: string): boolean =>
+    email.trim().toLowerCase() === 'ragibbasar488@gmail.com';
+
+  const hasAdminDoc = async (authCtx: { uid: string; token: string }): Promise<boolean> => {
     if (!fbConfig.projectId || !fbConfig.firestoreDatabaseId) return false;
     try {
       const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
@@ -677,26 +708,29 @@ async function startServer(): Promise<void> {
     email: string;
     token: string;
   }): Promise<CallerFirestoreContext> => {
-    const adminFlag = await isCallerAdmin(authCtx);
+    const permanentAdmin = isPermanentFounderEmail(authCtx.email);
     const fallback: CallerFirestoreContext = {
       exists: false,
-      isApproved: adminFlag,
-      isAdmin: adminFlag,
+      isApproved: permanentAdmin,
+      isAdmin: permanentAdmin,
       gender: '',
       genderVerifiedStatus: 'unverified',
     };
     if (!fbConfig.projectId || !fbConfig.firestoreDatabaseId) return fallback;
     try {
-      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      const profileUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
         fbConfig.projectId
       )}/databases/${encodeURIComponent(fbConfig.firestoreDatabaseId)}/documents/profiles/${encodeURIComponent(
         authCtx.uid
       )}`;
-      const resp = await fetch(url, {
-        headers: { Authorization: `Bearer ${authCtx.token}` },
-      });
-      if (!resp.ok) return fallback;
-      const docJson = (await resp.json()) as {
+      const [profileResp, adminDocFlag] = await Promise.all([
+        fetch(profileUrl, {
+          headers: { Authorization: `Bearer ${authCtx.token}` },
+        }),
+        permanentAdmin ? Promise.resolve(true) : hasAdminDoc(authCtx),
+      ]);
+      if (!profileResp.ok) return fallback;
+      const docJson = (await profileResp.json()) as {
         fields?: Record<string, { stringValue?: string; booleanValue?: boolean }>;
       };
       const fields = docJson.fields || {};
@@ -709,19 +743,73 @@ async function startServer(): Promise<void> {
         rawVerified === 'pending' || rawVerified === 'verified' || rawVerified === 'flagged'
           ? rawVerified
           : 'unverified';
-      const profileAdmin =
-        adminFlag ||
-        (status === 'approved' &&
-          (fields.role?.stringValue === 'admin' || fields.is_permanent_admin?.booleanValue === true));
+      const effectiveAdmin =
+        permanentAdmin || (adminDocFlag && status === 'approved');
       return {
         exists: true,
-        isApproved: status === 'approved' || profileAdmin,
-        isAdmin: profileAdmin,
+        isApproved: status === 'approved' || permanentAdmin,
+        isAdmin: effectiveAdmin,
         gender,
         genderVerifiedStatus,
       };
     } catch {
       return fallback;
+    }
+  };
+
+  const isCallerAdmin = async (authCtx: { uid: string; email: string; token: string }): Promise<boolean> => {
+    if (isPermanentFounderEmail(authCtx.email)) return true;
+    const ctx = await fetchCallerFirestoreContext(authCtx);
+    return ctx.isAdmin;
+  };
+
+  const verifyFirestoreDmThreadMembership = async (
+    authCtx: { uid: string; token: string },
+    threadId: string
+  ): Promise<boolean> => {
+    if (!/^[a-zA-Z0-9_-]{1,128}__[a-zA-Z0-9_-]{1,128}$/.test(threadId)) {
+      return false;
+    }
+    const parts = threadId.split('__');
+    if (parts.length !== 2 || parts[0] === parts[1]) {
+      return false;
+    }
+    if (!fbConfig.projectId || !fbConfig.firestoreDatabaseId) {
+      return false;
+    }
+    try {
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        fbConfig.projectId
+      )}/databases/${encodeURIComponent(fbConfig.firestoreDatabaseId)}/documents/dm_threads/${encodeURIComponent(
+        threadId
+      )}`;
+      const resp = await fetch(url, {
+        headers: { Authorization: `Bearer ${authCtx.token}` },
+      });
+      if (!resp.ok) return false;
+      const docJson = (await resp.json()) as {
+        fields?: {
+          participants?: {
+            arrayValue?: {
+              values?: Array<{ stringValue?: string }>;
+            };
+          };
+        };
+      };
+      const rawValues = docJson.fields?.participants?.arrayValue?.values || [];
+      const participants = rawValues
+        .map((v) => String(v.stringValue || '').trim())
+        .filter((v) => /^[a-zA-Z0-9_-]{1,128}$/.test(v));
+      if (participants.length !== 2 || participants[0] === participants[1]) {
+        return false;
+      }
+      const canonicalThreadId = [...participants].sort().join('__');
+      if (canonicalThreadId !== threadId) {
+        return false;
+      }
+      return participants.includes(authCtx.uid);
+    } catch {
+      return false;
     }
   };
 
@@ -2918,17 +3006,25 @@ Return valid JSON matching the requested schema.`,
       if (
         scope === 'male_group' &&
         !callerCtx.isAdmin &&
-        (callerCtx.gender !== 'male' || callerCtx.genderVerifiedStatus === 'flagged')
+        (!callerCtx.isApproved ||
+          callerCtx.gender !== 'male' ||
+          callerCtx.genderVerifiedStatus !== 'verified')
       ) {
-        res.status(403).json({ error: 'Male group access is restricted to verified male members.' });
+        res.status(403).json({
+          error: 'Male group access is strictly restricted to approved, gender-verified Male members.',
+        });
         return;
       }
       if (
         scope === 'female_group' &&
         !callerCtx.isAdmin &&
-        (callerCtx.gender !== 'female' || callerCtx.genderVerifiedStatus === 'flagged')
+        (!callerCtx.isApproved ||
+          callerCtx.gender !== 'female' ||
+          callerCtx.genderVerifiedStatus !== 'verified')
       ) {
-        res.status(403).json({ error: 'Female group access is restricted to verified female members.' });
+        res.status(403).json({
+          error: 'Female group access is strictly restricted to approved, gender-verified Female members.',
+        });
         return;
       }
     }
@@ -2939,7 +3035,15 @@ Return valid JSON matching the requested schema.`,
         !/^[a-zA-Z0-9_-]{1,128}__[a-zA-Z0-9_-]{1,128}$/.test(rawThreadId) ||
         !rawThreadId.split('__').includes(authCtx.uid)
       ) {
-        res.status(403).json({ error: 'Forbidden: invalid or unauthorized DM conversation thread.' });
+        res.status(403).json({ error: 'Forbidden: invalid DM conversation thread.' });
+        return;
+      }
+      const isDmParticipant =
+        callerCtx.isAdmin || (await verifyFirestoreDmThreadMembership(authCtx, rawThreadId));
+      if (!isDmParticipant) {
+        res.status(403).json({
+          error: 'Forbidden: you are not a verified participant in this DM conversation.',
+        });
         return;
       }
       threadId = rawThreadId;
@@ -3025,23 +3129,23 @@ Return valid JSON matching the requested schema.`,
       if (effectiveScope === 'private') {
         allowed = authCtx.uid === meta.ownerUid || callerCtx.isAdmin;
       } else if (effectiveScope === 'dm') {
-        const participants = (meta.threadId || '').split('__');
-        allowed =
-          callerCtx.isAdmin ||
-          authCtx.uid === meta.ownerUid ||
-          (callerCtx.isApproved && participants.includes(authCtx.uid));
+        if (callerCtx.isAdmin) {
+          allowed = true;
+        } else if (callerCtx.isApproved && meta.threadId) {
+          allowed = await verifyFirestoreDmThreadMembership(authCtx, meta.threadId);
+        }
       } else if (effectiveScope === 'male_group') {
         allowed =
           callerCtx.isAdmin ||
           (callerCtx.isApproved &&
             callerCtx.gender === 'male' &&
-            callerCtx.genderVerifiedStatus !== 'flagged');
+            callerCtx.genderVerifiedStatus === 'verified');
       } else if (effectiveScope === 'female_group') {
         allowed =
           callerCtx.isAdmin ||
           (callerCtx.isApproved &&
             callerCtx.gender === 'female' &&
-            callerCtx.genderVerifiedStatus !== 'flagged');
+            callerCtx.genderVerifiedStatus === 'verified');
       } else {
         allowed = callerCtx.isAdmin || callerCtx.isApproved;
       }
@@ -3663,6 +3767,55 @@ Return valid JSON matching the requested schema.`,
     res.status(200).type('text/markdown; charset=utf-8').send(fs.readFileSync(filePath, 'utf8'));
   });
 
+  const DEFAULT_GITHUB_APK_URL =
+    'https://github.com/ragibbasar488-collab/hsc-os/releases/latest/download/hsc-ultimate-os.apk';
+
+  const resolveLocalApkFile = (): string | null => {
+    const candidates = [
+      resolveAppPath('public', 'hsc-ultimate-os.apk'),
+      resolveAppPath('data', 'hsc-ultimate-os.apk'),
+    ];
+    for (const candidate of candidates) {
+      try {
+        if (fs.existsSync(candidate) && fs.statSync(candidate).size > 100_000) {
+          return candidate;
+        }
+      } catch {
+        // ignore stat errors
+      }
+    }
+    return null;
+  };
+
+  app.get('/api/app/apk-info', (_req, res) => {
+    const localApk = resolveLocalApkFile();
+    const envUrl = (process.env.ANDROID_APK_DOWNLOAD_URL || '').trim();
+    const directRemoteUrl = /^https?:\/\//i.test(envUrl) ? envUrl : DEFAULT_GITHUB_APK_URL;
+    res.status(200).json({
+      appName: 'HSC Ultimate OS',
+      appId: 'com.ragibbasar.hscultimateos',
+      hasLocalApk: Boolean(localApk),
+      localSizeBytes: localApk ? fs.statSync(localApk).size : null,
+      downloadPath: '/download/android',
+      remoteFallbackUrl: directRemoteUrl,
+    });
+  });
+
+  app.get(['/download/android', '/hsc-ultimate-os.apk'], (_req, res) => {
+    const localApk = resolveLocalApkFile();
+    if (localApk) {
+      res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+      res.setHeader('Content-Disposition', 'attachment; filename="hsc-ultimate-os.apk"');
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.sendFile(localApk);
+      return;
+    }
+    const envUrl = (process.env.ANDROID_APK_DOWNLOAD_URL || '').trim();
+    const targetUrl = /^https?:\/\//i.test(envUrl) ? envUrl : DEFAULT_GITHUB_APK_URL;
+    res.setHeader('Cache-Control', 'no-store');
+    res.redirect(302, targetUrl);
+  });
+
   app.get('/.well-known/ard.json', (_req, res) => {
     const filePath = resolveAppPath('public', '.well-known', 'ard.json');
     if (!fs.existsSync(filePath)) {
@@ -3687,6 +3840,7 @@ Return valid JSON matching the requested schema.`,
         .replace(/<title>[\s\S]*?<\/title>/i, '<title>HSC Ultimate OS — Private Workspace</title>')
         .replace(/<link\s+rel="canonical"[\s\S]*?\/>/gi, '')
         .replace(/<link\s+rel="alternate"\s+hreflang="[^"]*"[\s\S]*?\/>/gi, '')
+        .replace(/<link\s+rel="preload"\s+as="image"[^>]*hsc-students-study[^>]*\/>/gi, '')
         .replace(
           /<meta\s+name="robots"\s+content="[^"]*"\s*\/?>/i,
           '<meta name="robots" content="noindex, nofollow" />'
@@ -3748,6 +3902,10 @@ Return valid JSON matching the requested schema.`,
       )
       .replace(/<link\s+rel="alternate"\s+hreflang="[^"]*"[\s\S]*?\/>/gi, '');
 
+    if (route.kind !== 'home') {
+      html = html.replace(/<link\s+rel="preload"\s+as="image"[^>]*hsc-students-study[^>]*\/>/gi, '');
+    }
+
     if (matched) {
       if (/<link\s+rel="canonical"/i.test(html)) {
         html = html.replace(
@@ -3806,7 +3964,7 @@ Return valid JSON matching the requested schema.`,
           if (normalized.includes('/assets/') && /\.(js|css|woff2?|ttf)$/i.test(normalized)) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           } else if (/\.(webp|png|jpe?g|svg|ico|gif|avif)$/i.test(normalized)) {
-            res.setHeader('Cache-Control', 'public, max-age=604800');
+            res.setHeader('Cache-Control', 'public, max-age=2592000, stale-while-revalidate=86400');
           } else if (/\.html$/i.test(normalized)) {
             res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
           }

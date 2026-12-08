@@ -1,4 +1,3 @@
-import { jsPDF } from 'jspdf';
 import {
   Atom,
   BookOpen,
@@ -48,7 +47,8 @@ const SUBJECT_FILTERS: Array<{
   { id: 'Higher Math', labelEn: 'Higher Math', labelBn: 'উচ্চতর গণিত', icon: Sigma },
 ];
 
-function generatePracticalPdf(exp: PracticalExperiment, studentName: string) {
+async function generatePracticalPdf(exp: PracticalExperiment, studentName: string) {
+  const { jsPDF } = await import('jspdf');
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
@@ -255,7 +255,7 @@ export function PracticalPdfLibrary({
   }, [sharedDocs, search]);
 
   const handleDownloadPractical = (exp: PracticalExperiment) => {
-    generatePracticalPdf(exp, studentName || 'HSC Candidate');
+    void generatePracticalPdf(exp, studentName || 'HSC Candidate');
     setDownloadedIds((prev) => new Set(prev).add(exp.id));
   };
 

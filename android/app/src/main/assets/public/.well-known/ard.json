@@ -1,0 +1,124 @@
+{
+  "version": "1.0",
+  "schemaVersion": "1.0",
+  "name": "HSC Ultimate OS",
+  "description": "Bangladesh HSC (Higher Secondary Certificate) education platform offering open subject guides, chapter formulas, MCQ drills, official board result lookup, and student workspace tools.",
+  "canonicalOrigin": "https://hsc-os.ai.studio",
+  "entries": [
+    {
+      "identifier": "urn:air:hsc-os.ai.studio:site:home",
+      "displayName": "HSC Ultimate OS — Bangladesh HSC Learning Portal",
+      "type": "text/html",
+      "url": "https://hsc-os.ai.studio/",
+      "description": "Main public portal for Bangladesh HSC Science, Humanities, and Business Studies students with NCTB syllabus guides, formulas, mock MCQ drills, and official result lookup.",
+      "representativeQueries": [
+        "HSC Ultimate OS Bangladesh",
+        "HSC Science Humanities Business Studies notes",
+        "NCTB HSC 2027 preparation portal"
+      ]
+    },
+    {
+      "identifier": "urn:air:hsc-os.ai.studio:tool:board-result-checker",
+      "displayName": "Official HSC & SSC Board Result Checker Bangladesh",
+      "type": "text/html",
+      "url": "https://hsc-os.ai.studio/hsc/board-result",
+      "description": "Look up and download official Bangladesh Education Board HSC, Alim, SSC, Dakhil, and Equivalent results with subject-wise grade sheet verification.",
+      "representativeQueries": [
+        "HSC board result Bangladesh",
+        "SSC result check with marksheet download",
+        "Dhaka Chittagong Rajshahi Education Board result lookup"
+      ]
+    },
+    {
+      "identifier": "urn:air:hsc-os.ai.studio:hub:physics-notes-mcq",
+      "displayName": "HSC Physics 1st & 2nd Paper Notes and MCQ Bank",
+      "type": "text/html",
+      "url": "https://hsc-os.ai.studio/subjects/hsc-physics-1st-2nd-paper",
+      "description": "HSC Physics 1st & 2nd Paper chapter guides covering Vectors, Newtonian Mechanics, Thermodynamics, Optics, and Modern Physics.",
+      "representativeQueries": [
+        "HSC Physics formulas and vector notes",
+        "HSC Physics thermodynamics Carnot efficiency",
+        "Physics 1st and 2nd paper Bangladesh"
+      ]
+    },
+    {
+      "identifier": "urn:air:hsc-os.ai.studio:hub:chemistry-notes-mcq",
+      "displayName": "HSC Chemistry 1st & 2nd Paper Guides",
+      "type": "text/html",
+      "url": "https://hsc-os.ai.studio/subjects/hsc-chemistry",
+      "description": "HSC Chemistry guides covering Qualitative Chemistry, Chemical Changes, Quantitative Analysis, and Organic Reactions.",
+      "representativeQueries": [
+        "HSC Chemistry organic reactions",
+        "HSC Chemistry pH buffer Kp Kc",
+        "Bangladesh HSC Chemistry notes"
+      ]
+    },
+    {
+      "identifier": "urn:air:hsc-os.ai.studio:hub:higher-math-guides",
+      "displayName": "HSC Higher Mathematics Calculus & Conics",
+      "type": "text/html",
+      "url": "https://hsc-os.ai.studio/subjects/hsc-higher-mathematics",
+      "description": "HSC Higher Math 1st & 2nd Paper formula reference covering Matrices, Straight Lines, Circles, Calculus, Complex Numbers, and Conics.",
+      "representativeQueries": [
+        "HSC Higher Math calculus formulas",
+        "HSC Higher Math conics ellipse hyperbola",
+        "HSC Math 1st and 2nd paper preparation"
+      ]
+    },
+    {
+      "identifier": "urn:air:hsc-os.ai.studio:hub:biology-guides",
+      "displayName": "HSC Biology Botany & Zoology Guides",
+      "type": "text/html",
+      "url": "https://hsc-os.ai.studio/subjects/hsc-biology",
+      "description": "HSC Biology 1st & 2nd Paper study guides covering Cell Division, Plant Physiology, Human Organ Systems, and Genetics.",
+      "representativeQueries": [
+        "HSC Biology genetics and human physiology",
+        "HSC Botany cell division C3 C4 cycle"
+      ]
+    },
+    {
+      "identifier": "urn:air:hsc-os.ai.studio:hub:ict-notes-mcq",
+      "displayName": "HSC ICT Number Systems, Logic Gates, HTML & C",
+      "type": "text/html",
+      "url": "https://hsc-os.ai.studio/subjects/hsc-ict",
+      "description": "Compulsory HSC ICT preparation covering Binary-Hexadecimal conversions, 2s complement, NAND/NOR gates, HTML5 tables, and C programming.",
+      "representativeQueries": [
+        "HSC ICT number system conversion",
+        "HSC ICT logic gates HTML C programming"
+      ]
+    },
+    {
+      "identifier": "urn:air:hsc-os.ai.studio:guide:hsc-2027",
+      "displayName": "HSC 2027 Complete Bangladesh Preparation Roadmap",
+      "type": "text/html",
+      "url": "https://hsc-os.ai.studio/guides/hsc-2027-bangladesh-preparation",
+      "description": "Structured HSC 2027 syllabus roadmap, CQ/MCQ strategy, and subject revision planner for Bangladesh college students.",
+      "representativeQueries": [
+        "HSC 2027 preparation guide Bangladesh",
+        "HSC CQ MCQ exam strategy"
+      ]
+    },
+    {
+      "identifier": "urn:air:hsc-os.ai.studio:docs:llms-txt",
+      "displayName": "HSC Ultimate OS LLM Index (llms.txt)",
+      "type": "text/markdown",
+      "url": "https://hsc-os.ai.studio/llms.txt",
+      "description": "Structured markdown summary of public HSC Ultimate OS educational resources and allowed crawl boundaries.",
+      "representativeQueries": [
+        "HSC Ultimate OS public study resources",
+        "llms.txt HSC Bangladesh"
+      ]
+    },
+    {
+      "identifier": "urn:air:hsc-os.ai.studio:index:sitemap",
+      "displayName": "HSC Ultimate OS XML Sitemap",
+      "type": "application/xml",
+      "url": "https://hsc-os.ai.studio/sitemap.xml",
+      "description": "Complete XML sitemap of all public HSC subject, chapter, formula, MCQ, and board result pages.",
+      "representativeQueries": [
+        "HSC Ultimate OS sitemap",
+        "List of HSC public study pages"
+      ]
+    }
+  ]
+}

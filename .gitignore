@@ -7,3 +7,14 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Android / Capacitor generated build artifacts & signing credentials
+android/.gradle/
+android/app/build/
+android/build/
+android/local.properties
+android/capacitor-cordova-android-plugins/
+*.jks
+*.keystore
+*.p12
+

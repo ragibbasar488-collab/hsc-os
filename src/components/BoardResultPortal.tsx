@@ -1,4 +1,3 @@
-import { jsPDF } from 'jspdf';
 import {
   AlertCircle,
   CheckCircle2,
@@ -253,10 +252,11 @@ export function BoardResultPortal({ isBn = false, defaultExam = 'hsc' }: BoardRe
     }
   };
 
-  const handleDownloadMarksheetPdf = () => {
+  const handleDownloadMarksheetPdf = async () => {
     if (!record) return;
     setPdfNotice('');
     try {
+      const { jsPDF } = await import('jspdf');
       const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
       const pageWidth = doc.internal.pageSize.getWidth();
       const pageHeight = doc.internal.pageSize.getHeight();

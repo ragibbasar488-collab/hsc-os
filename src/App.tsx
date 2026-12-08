@@ -1,5 +1,6 @@
 import { Component, Suspense, lazy, useCallback, useEffect, useState, type ReactNode } from 'react';
 import { PublicSeoPortal } from './components/PublicSeoPortal';
+import { isNativeCapacitor } from './lib/runtimeOrigin';
 
 const AuthenticatedApp = lazy(() => import('./AuthenticatedApp'));
 
@@ -171,14 +172,51 @@ export default function App() {
     } catch {
       // ignore storage access errors
     }
+    if (isNativeCapacitor()) {
+      void import('@capacitor/status-bar')
+        .then(async ({ StatusBar, Style }) => {
+          await StatusBar.setStyle({ style: darkMode ? Style.Dark : Style.Light });
+          await StatusBar.setBackgroundColor({ color: darkMode ? '#09090b' : '#ffffff' });
+        })
+        .catch(() => {});
+    }
   }, [darkMode]);
 
   const toggleDarkMode = useCallback(() => {
     setDarkMode((prev) => !prev);
   }, []);
 
-  // Register Service Worker non-blockingly without waiting on slow third-party resources (window.load)
+  // Configure native Capacitor SplashScreen & Android hardware back button
   useEffect(() => {
+    if (!isNativeCapacitor()) return;
+    void import('@capacitor/splash-screen')
+      .then(({ SplashScreen }) => SplashScreen.hide())
+      .catch(() => {});
+
+    let removeListener: (() => Promise<void>) | undefined;
+    void import('@capacitor/app')
+      .then(async ({ App: CapApp }) => {
+        const handle = await CapApp.addListener('backButton', ({ canGoBack }) => {
+          if (canGoBack || window.history.length > 1) {
+            window.history.back();
+          } else {
+            void CapApp.exitApp();
+          }
+        });
+        removeListener = () => handle.remove();
+      })
+      .catch(() => {});
+
+    return () => {
+      if (removeListener) {
+        void removeListener();
+      }
+    };
+  }, []);
+
+  // Register Service Worker non-blockingly on web (skipped inside native Capacitor APK bundle)
+  useEffect(() => {
+    if (isNativeCapacitor()) return;
     if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
     let cancelled = false;
     const registerSw = () => {
@@ -212,14 +250,11 @@ export default function App() {
     };
   }, []);
 
-  // Silently check for pre-existing Firebase sessions after first paint without blocking on slow external requests
+  // Silently verify pre-existing Firebase sessions only when a prior session hint exists
   useEffect(() => {
-    if (authAppActive) return;
-    const timer = window.setTimeout(() => {
-      setBgProbeActive(true);
-    }, 1000);
-    return () => window.clearTimeout(timer);
-  }, [authAppActive]);
+    if (authAppActive || !entryState.triggeredByHint) return;
+    setBgProbeActive(true);
+  }, [authAppActive, entryState.triggeredByHint]);
 
   // Provide quick escape hatch if lazy auth chunk stalls on slow networks
   useEffect(() => {

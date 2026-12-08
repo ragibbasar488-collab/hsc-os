@@ -1,5 +1,6 @@
 import { doc, setDoc } from 'firebase/firestore';
 import { firebaseAuth, firestoreDb } from './firebase';
+import { isNativeCapacitor, resolveApiUrl } from './runtimeOrigin';
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
@@ -39,6 +40,7 @@ async function getIdTokenOrNull(): Promise<string | null> {
 }
 
 export function isPushSupportedInBrowser(): boolean {
+  if (isNativeCapacitor()) return false;
   return (
     typeof window !== 'undefined' &&
     'Notification' in window &&
@@ -68,6 +70,7 @@ export function isRunningInIframe(): boolean {
 }
 
 export async function registerPushServiceWorker(): Promise<ServiceWorkerRegistration | null> {
+  if (isNativeCapacitor()) return null;
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
   try {
     const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
@@ -233,7 +236,7 @@ export async function syncExistingPushSubscription(uidOverride?: string): Promis
     const reg = await registerPushServiceWorker();
     if (!reg) return false;
 
-    const keyRes = await fetch('/api/push/vapid-key');
+    const keyRes = await fetch(resolveApiUrl('/api/push/vapid-key'));
     if (!keyRes.ok) return false;
     const keyData = (await keyRes.json()) as { publicKey?: string };
     const publicKey = keyData.publicKey;
@@ -282,7 +285,7 @@ export async function syncExistingPushSubscription(uidOverride?: string): Promis
       }).catch(() => {});
     }
 
-    const subRes = await fetch('/api/push/subscribe', {
+    const subRes = await fetch(resolveApiUrl('/api/push/subscribe'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -348,7 +351,7 @@ export async function sendTestPushToSelf(): Promise<{ ok: boolean; message: stri
     return { ok: false, message: 'Sign in required before testing device alerts.' };
   }
   try {
-    const res = await fetch('/api/push/test', {
+    const res = await fetch(resolveApiUrl('/api/push/test'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -398,7 +401,7 @@ export async function sendRemotePushAlert(payload: {
   const token = await getIdTokenOrNull();
   if (!token) return;
   try {
-    await fetch('/api/push/notify', {
+    await fetch(resolveApiUrl('/api/push/notify'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

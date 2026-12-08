@@ -12,6 +12,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ensureAdSenseScript,
+  isAdSenseEligibleRuntime,
   isRemoteSyncedAd,
   isValidAdsenseClient,
   isValidAdsenseSlot,
@@ -62,7 +63,10 @@ export function SponsorInterstitialModal({
 
   const adsenseClient = settings.adsense_client_id.trim();
   const interstitialSlot = resolveAdSenseSlotForPlacement(settings, 'interstitial');
-  const hasValidAdsense = isValidAdsenseClient(adsenseClient) && isValidAdsenseSlot(interstitialSlot);
+  const hasValidAdsense =
+    isAdSenseEligibleRuntime() &&
+    isValidAdsenseClient(adsenseClient) &&
+    isValidAdsenseSlot(interstitialSlot);
 
   const pickedSponsor = useMemo(
     () => preferredAd || pickSyncedSponsorAd(ads, 'interstitial', rotationOffset),

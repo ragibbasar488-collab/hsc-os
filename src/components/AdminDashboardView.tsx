@@ -33,6 +33,7 @@ import {
 } from '../data/publicSeoCatalog';
 import { formatRelativeTime } from '../lib/api';
 import { fetchAuthenticatedFileUrl } from '../lib/media';
+import { resolveApiUrl } from '../lib/runtimeOrigin';
 import {
   adminCreateInvite,
   adminDeleteInvite,
@@ -174,8 +175,8 @@ export function AdminDashboardView({ currentUser, onNavigateTab }: AdminDashboar
     setSeoCheckBusy(true);
     try {
       const [sitemapRes, robotsRes] = await Promise.all([
-        fetch('/sitemap.xml', { cache: 'no-store' }),
-        fetch('/robots.txt', { cache: 'no-store' }),
+        fetch(resolveApiUrl('/sitemap.xml'), { cache: 'no-store' }),
+        fetch(resolveApiUrl('/robots.txt'), { cache: 'no-store' }),
       ]);
       const sitemapXml = sitemapRes.ok ? await sitemapRes.text() : '';
       const robotsTxt = robotsRes.ok ? await robotsRes.text() : '';

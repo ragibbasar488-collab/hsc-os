@@ -12,6 +12,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ensureAdSenseScript,
   getEligibleSponsorPool,
+  isAdSenseEligibleRuntime,
   isRemoteSyncedAd,
   isValidAdsenseClient,
   isValidAdsenseSlot,
@@ -103,7 +104,10 @@ export function SponsorAdBanner({
 
   const adsenseClient = settings.adsense_client_id.trim();
   const adsenseSlot = resolveAdSenseSlotForPlacement(settings, placement);
-  const hasValidAdsense = isValidAdsenseClient(adsenseClient) && isValidAdsenseSlot(adsenseSlot);
+  const hasValidAdsense =
+    isAdSenseEligibleRuntime() &&
+    isValidAdsenseClient(adsenseClient) &&
+    isValidAdsenseSlot(adsenseSlot);
 
   const eligiblePool = useMemo(() => getEligibleSponsorPool(ads, placement), [ads, placement]);
 
@@ -191,12 +195,12 @@ export function SponsorAdBanner({
     const observer = new MutationObserver(syncDomStatus);
     observer.observe(insEl, { attributes: true, attributeFilter: ['data-ad-status'] });
 
-    const attemptPush = () => {
+    const attemptPush = (measuredWidth?: number) => {
       if (insEl.dataset.adsbygoogleStatus || pushedSlotKeyRef.current === scriptKey) {
         syncDomStatus();
         return true;
       }
-      if (insEl.offsetWidth < 200) {
+      if (typeof measuredWidth === 'number' && measuredWidth < 200) {
         return false;
       }
       setAdsenseState('loading');
@@ -212,16 +216,20 @@ export function SponsorAdBanner({
     };
 
     let resizeObserver: ResizeObserver | null = null;
-    const rafId = window.requestAnimationFrame(() => {
-      if (!attemptPush() && typeof ResizeObserver !== 'undefined') {
-        resizeObserver = new ResizeObserver(() => {
-          if (attemptPush()) {
-            resizeObserver?.disconnect();
-          }
-        });
-        resizeObserver.observe(insEl);
-      }
-    });
+    let rafId = 0;
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver((entries) => {
+        const w = entries[0]?.contentRect?.width ?? 0;
+        if (attemptPush(w)) {
+          resizeObserver?.disconnect();
+        }
+      });
+      resizeObserver.observe(insEl);
+    } else {
+      rafId = window.requestAnimationFrame(() => {
+        attemptPush(320);
+      });
+    }
 
     // Auto-fallback timer if AdSense does not fill on unapproved domains or ad-blocked clients
     const fallbackTimer = window.setTimeout(() => {

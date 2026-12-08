@@ -1,4 +1,4 @@
-import { signInWithPopup } from 'firebase/auth';
+import { getRedirectResult, signInWithPopup, signInWithRedirect } from 'firebase/auth';
 import {
   ArrowRight,
   Ban,
@@ -28,6 +28,7 @@ import {
   setAuthPersistence,
 } from '../lib/firebase';
 import { uploadCloudMedia } from '../lib/media';
+import { isNativeCapacitor } from '../lib/runtimeOrigin';
 import { isValidGender } from '../lib/social';
 import {
   redeemInviteCodeForPendingUser,
@@ -89,6 +90,59 @@ export function AuthGate({
   const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState('');
   const [infoNotice, setInfoNotice] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await getRedirectResult(firebaseAuth);
+        if (cancelled || !res?.user) return;
+        setGoogleLoading(true);
+        let pendingMode: 'login' | 'register' = 'login';
+        let pendingCode = '';
+        let pendingGender: UserGender | undefined;
+        try {
+          const raw = window.sessionStorage.getItem('hsc_pending_google_join');
+          window.sessionStorage.removeItem('hsc_pending_google_join');
+          if (raw) {
+            const parsed = JSON.parse(raw) as {
+              mode?: 'login' | 'register';
+              inviteCode?: string;
+              joinGender?: UserGender;
+            };
+            if (parsed.mode === 'register') pendingMode = 'register';
+            if (parsed.inviteCode) pendingCode = parsed.inviteCode;
+            if (isValidGender(parsed.joinGender)) pendingGender = parsed.joinGender;
+          }
+        } catch {
+          // ignore storage errors
+        }
+        const verifiedProvider = validatePrimaryIdentityProvider(res.user);
+        setInfoNotice(
+          `Verified primary identity (${verifiedProvider.providerId}: ${verifiedProvider.email}). Completing workspace check...`
+        );
+        const synced = await syncAuthenticatedUser(
+          res.user,
+          pendingMode === 'register' ? pendingCode : '',
+          pendingMode === 'register' ? pendingGender : undefined
+        );
+        if (!cancelled) {
+          onAuthenticated(synced);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : 'Google Sign-In redirect failed. Please try again.');
+        }
+      } finally {
+        if (!cancelled) {
+          setGoogleLoading(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [onAuthenticated]);
 
   useEffect(() => {
     if (!currentUser) return;
@@ -553,14 +607,36 @@ export function AuthGate({
       return;
     }
     setGoogleLoading(true);
+    const codeToUse = mode === 'register' && joinMethod === 'invite' ? inviteCode.trim() : '';
+
+    const startRedirectAuth = async () => {
+      try {
+        window.sessionStorage.setItem(
+          'hsc_pending_google_join',
+          JSON.stringify({
+            mode,
+            inviteCode: codeToUse,
+            joinGender: mode === 'register' ? joinGender : undefined,
+          })
+        );
+      } catch {
+        // ignore storage errors
+      }
+      setInfoNotice('Redirecting to Google Sign-In...');
+      await signInWithRedirect(firebaseAuth, googleProvider);
+    };
+
     try {
       await setAuthPersistence(rememberMe);
+      if (isNativeCapacitor()) {
+        await startRedirectAuth();
+        return;
+      }
       const cred = await signInWithPopup(firebaseAuth, googleProvider);
       const verifiedProvider = validatePrimaryIdentityProvider(cred.user);
       setInfoNotice(
         `Verified primary identity (${verifiedProvider.providerId}: ${verifiedProvider.email}). Completing workspace check...`
       );
-      const codeToUse = mode === 'register' && joinMethod === 'invite' ? inviteCode.trim() : '';
       const user = await syncAuthenticatedUser(
         cred.user,
         codeToUse,
@@ -569,12 +645,24 @@ export function AuthGate({
       onAuthenticated(user);
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code;
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+        try {
+          await startRedirectAuth();
+          return;
+        } catch (redirectErr) {
+          setError(
+            redirectErr instanceof Error
+              ? redirectErr.message
+              : 'Your browser blocked the Google sign-in popup. Allow popups for this site or try again.'
+          );
+        }
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         setInfoNotice('Google sign-in popup was closed before completing.');
-      } else if (code === 'auth/popup-blocked') {
-        setError('Your browser blocked the Google sign-in popup. Allow popups for this site and try again.');
       } else if (code === 'auth/unauthorized-domain') {
-        setError('This domain needs authorization in Firebase Auth Console.');
+        setError(
+          `Domain "${host}" is not authorized yet in Firebase Console -> Authentication -> Settings -> Authorized domains.`
+        );
       } else {
         setError(err instanceof Error ? err.message : 'Google Sign-In failed. Please try again.');
       }

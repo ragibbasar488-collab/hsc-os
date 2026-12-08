@@ -18,6 +18,7 @@ import {
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
+import { resolveApiUrl } from './runtimeOrigin';
 import {
   BATCH_SECTIONS,
   isOfficialAcademicGroup,
@@ -3033,7 +3034,7 @@ export async function saveMonetizationSettings(
 
     const token = await firebaseAuth.currentUser?.getIdToken().catch(() => null);
     if (token) {
-      await fetch('/api/support/admin/payout', {
+      await fetch(resolveApiUrl('/api/support/admin/payout'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -3116,7 +3117,7 @@ export async function savePayoutSecrets(
 
     const token = await firebaseAuth.currentUser?.getIdToken().catch(() => null);
     if (token) {
-      await fetch('/api/support/admin/payout', {
+      await fetch(resolveApiUrl('/api/support/admin/payout'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

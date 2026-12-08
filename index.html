@@ -5,10 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="google-site-verification" content="nB6G5Cmpn8XbbshPVIDwvsN0hs6thx-zdZNMnOb9uh8" />
     <meta name="google-adsense-account" content="ca-pub-2880234657225511" />
-    <title>HSC Ultimate OS — Bangladesh HSC Notes, Syllabus &amp; Results</title>
+    <title>HSC Ultimate OS — Bangladesh HSC Notes &amp; Board Results</title>
     <meta
       name="description"
-      content="Top Bangladesh HSC platform for Science, Humanities &amp; Business Studies (HSC 2026 &amp; 2027). Study NCTB notes, formulas, MCQ tests &amp; check board results."
+      content="Bangladesh HSC study platform for Science, Humanities &amp; Business Studies (HSC 2026 &amp; 2027). Read NCTB notes, formulas, MCQs &amp; check board results."
     />
     <meta
       name="keywords"
@@ -17,8 +17,6 @@
     <meta name="author" content="HSC Ultimate OS Editorial Team" />
     <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1" />
     <link rel="canonical" href="https://hsc-os.ai.studio/" />
-    <link rel="alternate" hreflang="en" href="https://hsc-os.ai.studio/" />
-    <link rel="alternate" hreflang="bn" href="https://hsc-os.ai.studio/" />
     <link rel="alternate" hreflang="x-default" href="https://hsc-os.ai.studio/" />
     <meta name="theme-color" content="#7c3aed" />
     <meta name="mobile-web-app-capable" content="yes" />
@@ -38,20 +36,20 @@
     <meta property="og:locale" content="en_US" />
     <meta property="og:locale:alternate" content="bn_BD" />
     <meta property="og:url" content="https://hsc-os.ai.studio/" />
-    <meta property="og:title" content="HSC Ultimate OS — Bangladesh HSC Notes, Syllabus &amp; Results" />
+    <meta property="og:title" content="HSC Ultimate OS — Bangladesh HSC Notes &amp; Board Results" />
     <meta
       property="og:description"
-      content="Top Bangladesh HSC platform for Science, Humanities &amp; Business Studies (HSC 2026 &amp; 2027). Study NCTB notes, formulas, MCQ tests &amp; check board results."
+      content="Bangladesh HSC study platform for Science, Humanities &amp; Business Studies (HSC 2026 &amp; 2027). Read NCTB notes, formulas, MCQs &amp; check board results."
     />
     <meta property="og:image" content="https://hsc-os.ai.studio/hsc-logo.svg" />
     <meta property="og:image:type" content="image/svg+xml" />
-    <meta property="og:image:alt" content="HSC Ultimate OS — Bangladesh HSC Notes, Syllabus &amp; Results" />
+    <meta property="og:image:alt" content="HSC Ultimate OS — Bangladesh HSC Notes &amp; Board Results" />
 
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="HSC Ultimate OS — Bangladesh HSC Notes, Syllabus &amp; Results" />
+    <meta name="twitter:title" content="HSC Ultimate OS — Bangladesh HSC Notes &amp; Board Results" />
     <meta
       name="twitter:description"
-      content="Top Bangladesh HSC platform for Science, Humanities &amp; Business Studies (HSC 2026 &amp; 2027). Study NCTB notes, formulas, MCQ tests &amp; check board results."
+      content="Bangladesh HSC study platform for Science, Humanities &amp; Business Studies (HSC 2026 &amp; 2027). Read NCTB notes, formulas, MCQs &amp; check board results."
     />
     <meta name="twitter:image" content="https://hsc-os.ai.studio/hsc-logo.svg" />
 
@@ -125,13 +123,29 @@
       }
     </script>
 
+    <link
+      rel="preload"
+      as="image"
+      type="image/webp"
+      imagesrcset="/hsc-students-study-480.webp 480w, /hsc-students-study-768.webp 768w, /hsc-students-study-1080.webp 1080w"
+      imagesizes="(max-width: 640px) calc(100vw - 32px), (max-width: 1023px) calc(100vw - 48px), 480px"
+      fetchpriority="high"
+    />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link rel="dns-prefetch" href="https://www.googletagmanager.com" />
     <link
       href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
       rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
     />
+    <noscript>
+      <link
+        href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
+        rel="stylesheet"
+      />
+    </noscript>
 
     <!-- Deferred Google Analytics, Tag Manager & AdSense bootstrap (non-blocking for FCP/LCP) -->
     <script>
@@ -156,13 +170,24 @@
           }
           document.head.appendChild(s);
         }
+        function isAdSenseAllowedHost() {
+          try {
+            if (window.self !== window.top) return false;
+          } catch {
+            return false;
+          }
+          var h = (window.location.hostname || '').toLowerCase();
+          if (!h || h === 'localhost' || h === '127.0.0.1' || h === '[::1]') return false;
+          if (/(\.run\.app|\.web\.app|\.firebaseapp\.com)$/.test(h)) return false;
+          return true;
+        }
         function loadThirdPartyTags() {
           if (loaded) return;
           loaded = true;
           window.dataLayer.push({ 'gtm.start': new Date().getTime(), event: 'gtm.js' });
           injectTag('https://www.googletagmanager.com/gtm.js?id=GTM-NXDDVR77');
           injectTag('https://www.googletagmanager.com/gtag/js?id=G-WZRFCGJVJY');
-          if (!document.querySelector('script[data-hsc-adsense="1"]')) {
+          if (isAdSenseAllowedHost() && !document.querySelector('script[data-hsc-adsense="1"]')) {
             injectTag(
               'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-2880234657225511',
               { crossorigin: 'anonymous', 'data-hsc-adsense': '1' }

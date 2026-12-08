@@ -10,6 +10,24 @@ service firebase.storage {
       return request.auth != null && request.auth.token.email_verified == true;
     }
 
+    function isPermanentAdminEmail() {
+      return isSignedIn() && request.auth.token.email == 'ragibbasar488@gmail.com';
+    }
+
+    function isAdminClaim() {
+      return isPermanentAdminEmail() || (isSignedIn() && request.auth.token.admin == true);
+    }
+
+    function isApprovedClaim() {
+      return isAdminClaim() || (isSignedIn() && request.auth.token.approved == true);
+    }
+
+    function hasVerifiedGenderClaim(expectedGender) {
+      return isApprovedClaim()
+        && request.auth.token.gender == expectedGender
+        && request.auth.token.gender_verified_status == 'verified';
+    }
+
     function isValidFileName(fileName) {
       return fileName.size() >= 1
         && fileName.size() <= 180
@@ -25,51 +43,68 @@ service firebase.storage {
         && request.resource.contentType.matches('application/pdf|application/msword|application/vnd\\.openxmlformats-officedocument\\.wordprocessingml\\.document|application/vnd\\.ms-powerpoint|application/vnd\\.openxmlformats-officedocument\\.presentationml\\.presentation|application/vnd\\.ms-excel|application/vnd\\.openxmlformats-officedocument\\.spreadsheetml\\.sheet|text/plain|image/jpeg|image/png|image/webp');
     }
 
-    // Batch chat attachments: authenticated email-verified read; owner-only write
+    // Batch chat attachments: approved members or Admins only (never unapproved/pending sign-ins)
     match /student-files/batch/{ownerUid}/{fileName} {
-      allow read: if isSignedIn() && isValidFileName(fileName);
-      allow write: if isSignedIn()
+      allow read: if isApprovedClaim() && isValidFileName(fileName);
+      allow write: if isApprovedClaim()
         && request.auth.uid == ownerUid
         && isValidFileName(fileName)
         && isAllowedStudentFile();
     }
 
-    // Gender-segregated group folders (primary live upload enforcement runs via /api/files/* with Firestore gender lookup)
+    // Gender-segregated group attachments: strictly approved + matching gender + verified claim (or Admin)
     match /student-files/male_group/{ownerUid}/{fileName} {
-      allow read: if isSignedIn() && isValidFileName(fileName);
-      allow write: if isSignedIn()
+      allow read: if (isAdminClaim() || hasVerifiedGenderClaim('male'))
+        && isValidFileName(fileName);
+      allow write: if (isAdminClaim() || hasVerifiedGenderClaim('male'))
         && request.auth.uid == ownerUid
         && isValidFileName(fileName)
         && isAllowedStudentFile();
     }
 
     match /student-files/female_group/{ownerUid}/{fileName} {
-      allow read: if isSignedIn() && isValidFileName(fileName);
-      allow write: if isSignedIn()
+      allow read: if (isAdminClaim() || hasVerifiedGenderClaim('female'))
+        && isValidFileName(fileName);
+      allow write: if (isAdminClaim() || hasVerifiedGenderClaim('female'))
         && request.auth.uid == ownerUid
         && isValidFileName(fileName)
         && isAllowedStudentFile();
     }
 
-    // Private owner-only uploads (verification selfies & private docs)
+    // Private owner-only uploads (verification selfies & private docs): owner or Admin only
     match /student-files/private/{ownerUid}/{fileName} {
-      allow read: if isSignedIn() && request.auth.uid == ownerUid && isValidFileName(fileName);
-      allow write: if isSignedIn()
-        && request.auth.uid == ownerUid
-        && isValidFileName(fileName)
-        && isAllowedStudentFile();
-    }
-
-    // Private 1:1 DM attachments: readable/writable strictly by thread participants
-    match /student-files/dm/{threadId}/{ownerUid}/{fileName} {
       allow read: if isSignedIn()
         && isValidFileName(fileName)
-        && request.auth.uid in threadId.split('__');
+        && (request.auth.uid == ownerUid || isAdminClaim());
       allow write: if isSignedIn()
         && request.auth.uid == ownerUid
-        && request.auth.uid in threadId.split('__')
         && isValidFileName(fileName)
         && isAllowedStudentFile();
+    }
+
+    // Private 1:1 DM attachments: requires server-verified thread membership claim or Admin
+    // (Named Firestore database cross-service lookups are not supported in Storage rules;
+    // primary live DM attachment authorization is verified server-side against Firestore via /api/files/*)
+    match /student-files/dm/{threadId}/{ownerUid}/{fileName} {
+      allow read: if isValidFileName(fileName) && (
+        isAdminClaim() || (
+          isApprovedClaim()
+          && request.auth.token.dm_threads is list
+          && threadId in request.auth.token.dm_threads
+          && request.auth.uid in threadId.split('__')
+        )
+      );
+      allow write: if isValidFileName(fileName)
+        && request.auth.uid == ownerUid
+        && isAllowedStudentFile()
+        && (
+          isAdminClaim() || (
+            isApprovedClaim()
+            && request.auth.token.dm_threads is list
+            && threadId in request.auth.token.dm_threads
+            && request.auth.uid in threadId.split('__')
+          )
+        );
     }
   }
 }

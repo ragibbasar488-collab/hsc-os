@@ -15,6 +15,7 @@ import {
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { formatRelativeTime } from '../lib/api';
 import { tLabel, type AppLanguage } from '../lib/i18n';
+import { resolveApiUrl } from '../lib/runtimeOrigin';
 import {
   createSupportTransaction,
   maskWalletNumber,
@@ -147,7 +148,7 @@ export function SupportUsView({ currentUser, appLang, settings }: SupportUsViewP
     try {
       const referenceCode = `SUP-${Date.now().toString(36).toUpperCase().slice(-6)}`;
       const token = await getFreshIdToken();
-      const resp = await fetch('/api/support/initiate', {
+      const resp = await fetch(resolveApiUrl('/api/support/initiate'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

@@ -28,6 +28,7 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'reac
 import { DecisionGraderPanel } from './DecisionGraderPanel';
 import { DocumentAnalyzerPanel } from './DocumentAnalyzerPanel';
 import { LiveTranslatePanel } from './LiveTranslatePanel';
+import { resolveWsUrl } from '../lib/runtimeOrigin';
 import {
   containsBanglaScript,
   tLabel,
@@ -613,12 +614,11 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
       });
       micStreamRef.current = stream;
 
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${proto}//${window.location.host}/ws/live?token=${encodeURIComponent(
-        token
-      )}&subject=${encodeURIComponent(liveSubject)}&voice=${encodeURIComponent(
-        liveVoice
-      )}&lang=${encodeURIComponent(lang)}`;
+      const wsUrl = resolveWsUrl(
+        `/ws/live?token=${encodeURIComponent(token)}&subject=${encodeURIComponent(
+          liveSubject
+        )}&voice=${encodeURIComponent(liveVoice)}&lang=${encodeURIComponent(lang)}`
+      );
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 
