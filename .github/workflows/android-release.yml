@@ -11,9 +11,9 @@ on:
         required: false
         default: '1.0.0'
       version_code:
-        description: 'Android integer versionCode (increment for each new APK)'
+        description: 'Android integer versionCode (leave empty to auto-use GitHub run number)'
         required: false
-        default: '1'
+        default: ''
       publish_release:
         description: 'Publish signed hsc-ultimate-os.apk to GitHub Releases'
         type: boolean
@@ -30,24 +30,24 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
 
       - name: Setup Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
 
       - name: Cache Gradle dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.gradle/caches
@@ -78,10 +78,10 @@ jobs:
             [ -d android ] && cp -a android/* /tmp/android_overrides/ || true
             rm -rf android
             npx cap add android
-            [ -f /tmp/android_overrides/app/build.gradle ] && cp /tmp/android_overrides/app/build.gradle android/app/build.gradle
-            [ -f /tmp/android_overrides/app/src/main/AndroidManifest.xml ] && cp /tmp/android_overrides/app/src/main/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
-            [ -f /tmp/android_overrides/app/src/main/res/values/ic_launcher_background.xml ] && cp /tmp/android_overrides/app/src/main/res/values/ic_launcher_background.xml android/app/src/main/res/values/ic_launcher_background.xml
-            [ -f /tmp/android_overrides/app/src/main/res/values/styles.xml ] && cp /tmp/android_overrides/app/src/main/res/values/styles.xml android/app/src/main/res/values/styles.xml
+            [ -s /tmp/android_overrides/app/build.gradle ] && cp /tmp/android_overrides/app/build.gradle android/app/build.gradle
+            [ -s /tmp/android_overrides/app/src/main/AndroidManifest.xml ] && cp /tmp/android_overrides/app/src/main/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
+            [ -s /tmp/android_overrides/app/src/main/res/values/ic_launcher_background.xml ] && cp /tmp/android_overrides/app/src/main/res/values/ic_launcher_background.xml android/app/src/main/res/values/ic_launcher_background.xml
+            [ -s /tmp/android_overrides/app/src/main/res/values/styles.xml ] && cp /tmp/android_overrides/app/src/main/res/values/styles.xml android/app/src/main/res/values/styles.xml
             SRC="public/pwa-512x512.png"
             RES="android/app/src/main/res"
             if command -v convert >/dev/null 2>&1 && [ -f "$SRC" ]; then
@@ -136,6 +136,9 @@ jobs:
           ANDROID_VERSION_NAME: ${{ inputs.version_name || '1.0.0' }}
           ANDROID_VERSION_CODE: ${{ inputs.version_code || github.run_number }}
         run: |
+          if command -v sdkmanager >/dev/null 2>&1; then
+            yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          fi
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
 
@@ -159,7 +162,7 @@ jobs:
         run: rm -f "${{ runner.temp }}/release-keystore.jks"
 
       - name: Upload signed APK workflow artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: hsc-ultimate-os-release-apk
           path: dist-apk/hsc-ultimate-os.apk
@@ -168,7 +171,7 @@ jobs:
 
       - name: Publish signed APK to GitHub Releases (direct web download link)
         if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}-{1}', inputs.version_name || '1.0.0', inputs.version_code || github.run_number) }}
           name: HSC Ultimate OS Android v${{ inputs.version_name || '1.0.0' }} (Build ${{ inputs.version_code || github.run_number }})
