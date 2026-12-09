@@ -86,8 +86,8 @@ export function DownloadAppModal({ open, onClose, isBn = false }: DownloadAppMod
               </h2>
               <p className="text-xs text-zinc-600 dark:text-zinc-400">
                 {isBn
-                  ? 'অফিশিয়াল Android APK — সরাসরি এই ওয়েবসাইট থেকে'
-                  : 'Official signed Android APK · Direct download'}
+                  ? 'অ্যান্ড্রয়েড অ্যাপ (.apk) — সরাসরি এই ওয়েবসাইট থেকে'
+                  : 'Android App (.apk) · Direct download'}
                 {sizeLabel ? ` · ${sizeLabel}` : ''}
               </p>
             </div>

@@ -112,24 +112,30 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Validate & decode encrypted release keystore from GitHub Secrets
+      - name: Check signing mode & decode release keystore (if configured)
+        id: signing
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
-            echo "::error::Missing one or more required signing secrets: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD"
-            exit 1
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "${{ runner.temp }}/release-keystore.jks"
+            test -s "${{ runner.temp }}/release-keystore.jks"
+            echo "has_keystore=true" >> "$GITHUB_OUTPUT"
+            echo "mode=Custom Release Keystore" >> "$GITHUB_OUTPUT"
+            echo "::notice::Using configured encrypted release keystore secrets for signing."
+          else
+            echo "has_keystore=false" >> "$GITHUB_OUTPUT"
+            echo "mode=Android Debug Signing (no secrets required)" >> "$GITHUB_OUTPUT"
+            echo "::notice::Signing secrets not set. Building installable APK using Android debug signing so release completes without secrets."
           fi
-          echo "$ANDROID_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "${{ runner.temp }}/release-keystore.jks"
-          test -s "${{ runner.temp }}/release-keystore.jks"
 
-      - name: Build & sign Android Release APK
+      - name: Build Android APK
         working-directory: android
         env:
-          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/release-keystore.jks
+          ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.has_keystore == 'true' && format('{0}/release-keystore.jks', runner.temp) || '' }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
@@ -141,14 +147,22 @@ jobs:
             yes | "$SDKMGR" --licenses >/dev/null 2>&1 || true
           fi
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
+          if [ "${{ steps.signing.outputs.has_keystore }}" = "true" ]; then
+            ./gradlew assembleRelease --no-daemon
+          else
+            ./gradlew assembleDebug --no-daemon
+          fi
 
       - name: Verify APK signature and prepare downloadable asset
         run: |
           mkdir -p dist-apk
-          APK_FILE=$(find android/app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1)
+          if [ "${{ steps.signing.outputs.has_keystore }}" = "true" ]; then
+            APK_FILE=$(find android/app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1)
+          else
+            APK_FILE=$(find android/app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)
+          fi
           if [ -z "$APK_FILE" ]; then
-            echo "::error::Release APK was not produced."
+            echo "::error::APK file was not produced."
             exit 1
           fi
           cp "$APK_FILE" dist-apk/hsc-ultimate-os.apk
@@ -162,7 +176,7 @@ jobs:
         if: always()
         run: rm -f "${{ runner.temp }}/release-keystore.jks"
 
-      - name: Upload signed APK workflow artifact
+      - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v7
         with:
           name: hsc-ultimate-os-release-apk
@@ -170,14 +184,15 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-      - name: Publish signed APK to GitHub Releases (direct web download link)
+      - name: Publish APK to GitHub Releases (direct web download link)
         if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}-{1}', inputs.version_name || '1.0.0', inputs.version_code || github.run_number) }}
           name: HSC Ultimate OS Android v${{ inputs.version_name || '1.0.0' }} (Build ${{ inputs.version_code || github.run_number }})
           body: |
-            Signed Android Release APK (`com.ragibbasar.hscultimateos`).
+            Installable Android APK (`com.ragibbasar.hscultimateos`).
+            Signing mode: ${{ steps.signing.outputs.mode }}
             Direct download URL: `https://github.com/${{ github.repository }}/releases/latest/download/hsc-ultimate-os.apk`
           files: dist-apk/hsc-ultimate-os.apk
           make_latest: true
