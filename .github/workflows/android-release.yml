@@ -121,19 +121,28 @@ jobs:
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || vars.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+          EFFECTIVE_ALIAS="${ANDROID_KEY_ALIAS:-hsc_release}"
+          EFFECTIVE_KEY_PASS="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+          STATUS_B64=$([ -n "$ANDROID_KEYSTORE_BASE64" ] && echo "OK" || echo "MISSING")
+          STATUS_STOREPASS=$([ -n "$ANDROID_KEYSTORE_PASSWORD" ] && echo "OK" || echo "MISSING")
+          STATUS_ALIAS=$([ -n "$ANDROID_KEY_ALIAS" ] && echo "OK" || echo "DEFAULT(hsc_release)")
+          STATUS_KEYPASS=$([ -n "$ANDROID_KEY_PASSWORD" ] && echo "OK" || echo "FALLBACK_TO_STOREPASS")
+          echo "Secret check -> ANDROID_KEYSTORE_BASE64:$STATUS_B64, ANDROID_KEYSTORE_PASSWORD:$STATUS_STOREPASS, ANDROID_KEY_ALIAS:$STATUS_ALIAS, ANDROID_KEY_PASSWORD:$STATUS_KEYPASS"
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$EFFECTIVE_ALIAS" ] && [ -n "$EFFECTIVE_KEY_PASS" ]; then
             echo "$ANDROID_KEYSTORE_BASE64" | tr -d '\n\r []' | base64 --decode > "${{ runner.temp }}/release-keystore.jks"
             test -s "${{ runner.temp }}/release-keystore.jks"
+            keytool -list -keystore "${{ runner.temp }}/release-keystore.jks" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$EFFECTIVE_ALIAS" >/dev/null
             echo "has_keystore=true" >> "$GITHUB_OUTPUT"
             echo "mode=Custom Release Keystore" >> "$GITHUB_OUTPUT"
-            echo "::notice::Using configured encrypted release keystore secrets for signing."
+            echo "::notice::Using configured release keystore (alias: $EFFECTIVE_ALIAS) for APK signing."
           else
             echo "has_keystore=false" >> "$GITHUB_OUTPUT"
             echo "mode=Android Debug Signing (no secrets required)" >> "$GITHUB_OUTPUT"
-            echo "::notice::Signing secrets not set. Building installable APK using Android debug signing so release completes without secrets."
+            echo "::notice::Release secrets incomplete (ANDROID_KEYSTORE_BASE64=$STATUS_B64, ANDROID_KEYSTORE_PASSWORD=$STATUS_STOREPASS). Building installable APK with debug signing. Add Repository secrets (not Environment secrets or Variables) in GitHub Settings -> Secrets and variables -> Actions."
           fi
 
       - name: Build Android APK
@@ -141,8 +150,8 @@ jobs:
         env:
           ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.has_keystore == 'true' && format('{0}/release-keystore.jks', runner.temp) || '' }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || vars.ANDROID_KEY_ALIAS || 'hsc_release' }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_VERSION_NAME: ${{ inputs.version_name || '1.0.0' }}
           ANDROID_VERSION_CODE: ${{ inputs.version_code || github.run_number }}
         run: |
