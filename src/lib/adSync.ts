@@ -83,6 +83,13 @@ export function ensureAdSenseScript(adsenseClient: string): void {
   script.async = true;
   script.src = expectedSrc;
   script.crossOrigin = 'anonymous';
+  const activeNonce =
+    document.querySelector<HTMLScriptElement>('script[nonce]')?.nonce ||
+    document.querySelector<HTMLScriptElement>('script[nonce]')?.getAttribute('nonce') ||
+    '';
+  if (activeNonce) {
+    script.setAttribute('nonce', activeNonce);
+  }
   script.setAttribute('data-hsc-adsense', '1');
   document.head.appendChild(script);
 }

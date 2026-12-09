@@ -556,6 +556,12 @@ export function PublicSeoPortal({
 
   return (
     <div className="min-h-screen bg-white dark:bg-zinc-950 text-zinc-950 dark:text-zinc-50 flex flex-col">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white shadow-lg"
+      >
+        {isBn ? 'মূল বিষয়বস্তুতে যান' : 'Skip to main content'}
+      </a>
       {/* Top Semantic Navigation */}
       <header className="sticky top-0 z-30 border-b border-zinc-200 dark:border-zinc-800 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md">
         <div className="mx-auto max-w-6xl px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
@@ -664,7 +670,7 @@ export function PublicSeoPortal({
         </div>
       </header>
 
-      <main className="flex-1 mx-auto w-full max-w-6xl px-4 sm:px-6 py-6 sm:py-10 space-y-10">
+      <main id="main-content" tabIndex={-1} className="flex-1 mx-auto w-full max-w-6xl px-4 sm:px-6 py-6 sm:py-10 space-y-10 focus:outline-none">
         {/* Fast Internal Bilingual Search & Stream Bar */}
         <section
           aria-label={isBn ? 'HSC বিষয় ও নোট অনুসন্ধান' : 'Search HSC subjects, chapters and MCQs'}
@@ -700,6 +706,7 @@ export function PublicSeoPortal({
                 <button
                   key={item.id}
                   type="button"
+                  aria-pressed={streamFilter === item.id}
                   onClick={() => setStreamFilter(item.id)}
                   className={`rounded-xl px-2.5 py-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                     streamFilter === item.id

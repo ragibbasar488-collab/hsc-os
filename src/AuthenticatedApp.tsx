@@ -346,6 +346,11 @@ export default function AuthenticatedApp({
     }
   }, []);
   const bn = appLang === 'bn';
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = bn ? 'bn' : 'en';
+    }
+  }, [bn]);
   const [booting, setBooting] = useState(true);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [isOffline, setIsOffline] = useState<boolean>(
@@ -2064,6 +2069,12 @@ export default function AuthenticatedApp({
         </div>
       )}
       <div className="flex-1 flex flex-col md:flex-row">
+      <a
+        href="#workspace-main"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white shadow-lg"
+      >
+        {bn ? 'ওয়ার্কস্পেসে যান' : 'Skip to workspace'}
+      </a>
       <ReadingProgressBar
         active={activeTab === 'notices' || activeTab === 'hub'}
         viewKey={activeTab}
@@ -2361,7 +2372,7 @@ export default function AuthenticatedApp({
       </header>
 
       {/* Main Content Area */}
-      <main className="flex-1 min-w-0 pb-20 md:pb-0 flex justify-center">
+      <main id="workspace-main" tabIndex={-1} className="flex-1 min-w-0 pb-20 md:pb-0 flex justify-center focus:outline-none">
         <div
           className={`w-full min-h-screen md:border-x border-zinc-200 dark:border-zinc-800 ${
             wideWorkspace ? 'max-w-5xl' : 'max-w-2xl'

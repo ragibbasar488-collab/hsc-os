@@ -637,10 +637,11 @@ async function startServer(): Promise<void> {
       'camera=(self), microphone=(self), geolocation=(self), payment=(), usb=(), accelerometer=(), gyroscope=(), magnetometer=()'
     );
 
+    const cspMode = String(process.env.CSP_MODE || 'report-only').trim().toLowerCase();
     const cspHeaderName =
-      process.env.CSP_MODE === 'report-only'
-        ? 'Content-Security-Policy-Report-Only'
-        : 'Content-Security-Policy';
+      cspMode === 'enforce'
+        ? 'Content-Security-Policy'
+        : 'Content-Security-Policy-Report-Only';
     res.setHeader(cspHeaderName, buildCspHeader(cspNonce, String(req.headers.host || '')));
 
     if (req.path.startsWith('/api/')) {
