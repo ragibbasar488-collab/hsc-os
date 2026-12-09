@@ -3852,7 +3852,7 @@ Return valid JSON matching the requested schema.`,
     const safeDesc = escapeHtmlText(route.description);
     const safeKeywords = escapeHtmlText(route.keywords.join(', '));
     const safeCanonical = escapeHtmlText(route.canonicalUrl);
-    const safeOgImage = escapeHtmlText(`${CANONICAL_ORIGIN}/hsc-logo.svg`);
+    const safeOgImage = escapeHtmlText(`${CANONICAL_ORIGIN}/hsc-students-study.png`);
     const jsonLdText = JSON.stringify(buildJsonLdGraph(route)).replace(/<\/script/gi, '<\\/script');
     const noscriptSummary = buildSsrNoscriptSummary(route);
 

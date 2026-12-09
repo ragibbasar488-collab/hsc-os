@@ -40,13 +40,24 @@ export default defineConfig(() => {
       },
     },
     build: {
+      target: 'es2020',
+      cssCodeSplit: true,
       chunkSizeWarningLimit: 900,
       rollupOptions: {
         output: {
           manualChunks(id: string) {
             if (!id.includes('node_modules')) return undefined;
+            if (
+              id.includes('/node_modules/react/') ||
+              id.includes('/node_modules/react-dom/') ||
+              id.includes('/node_modules/scheduler/')
+            ) {
+              return 'vendor-react';
+            }
             if (id.includes('firebase')) return 'vendor-firebase';
             if (id.includes('three')) return 'vendor-three';
+            if (id.includes('@google/genai')) return 'vendor-ai';
+            if (id.includes('katex')) return 'vendor-katex';
             if (id.includes('lucide-react')) return 'vendor-icons';
             return undefined;
           },

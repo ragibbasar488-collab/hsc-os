@@ -29,6 +29,11 @@
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+.cv-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 480px;
+}
+
 /* Smooth custom scrollbar */
 ::-webkit-scrollbar {
   width: 6px;

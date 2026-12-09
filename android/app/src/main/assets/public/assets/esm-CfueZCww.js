@@ -1,2 +1,0 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/web-BoV-XA69.js","assets/dist-BD91r3g6.js"])))=>i.map(i=>d[i]);
-import{r as e}from"./dist-BD91r3g6.js";import{m as t}from"./index-BvRLwLCL.js";var n=e(`SplashScreen`,{web:()=>t(()=>import(`./web-BoV-XA69.js`).then(e=>new e.SplashScreenWeb),__vite__mapDeps([0,1]))});export{n as SplashScreen};

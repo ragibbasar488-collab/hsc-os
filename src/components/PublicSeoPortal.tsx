@@ -140,8 +140,10 @@ function updateClientHeadTags(route: ResolvedSeoRoute, lang: AppLanguage) {
   upsertMeta('property', 'og:title', activeTitle);
   upsertMeta('property', 'og:description', activeDescription);
   upsertMeta('property', 'og:url', route.canonicalUrl);
+  upsertMeta('property', 'og:image', `${CANONICAL_ORIGIN}/hsc-students-study.png`);
   upsertMeta('name', 'twitter:title', activeTitle);
   upsertMeta('name', 'twitter:description', activeDescription);
+  upsertMeta('name', 'twitter:image', `${CANONICAL_ORIGIN}/hsc-students-study.png`);
 
   const upsertLink = (rel: string, href: string, hreflang?: string) => {
     const selector = hreflang
@@ -786,7 +788,7 @@ export function PublicSeoPortal({
             </section>
 
             {/* Quick Stream & Exam-Format Hub Matrix (/hsc/* links) */}
-            <section className="space-y-4">
+            <section className="cv-auto space-y-4">
               <div className="flex flex-wrap items-end justify-between gap-2">
                 <div>
                   <h2 className="font-display text-2xl font-bold tracking-tight">
@@ -845,7 +847,7 @@ export function PublicSeoPortal({
             </section>
 
             {/* Public Subject Catalog */}
-            <section className="space-y-4">
+            <section className="cv-auto space-y-4">
               <div className="flex flex-wrap items-end justify-between gap-2">
                 <div>
                   <h2 className="font-display text-2xl font-bold tracking-tight">
@@ -903,7 +905,7 @@ export function PublicSeoPortal({
             </section>
 
             {/* Featured Chapters */}
-            <section className="space-y-4">
+            <section className="cv-auto space-y-4">
               <div>
                 <h2 className="font-display text-2xl font-bold tracking-tight">
                   {isBn ? 'গুরুত্বপূর্ণ HSC অধ্যায় নোট ও সূত্র' : 'High-Yield HSC Chapter Notes & Formulas'}
@@ -940,7 +942,7 @@ export function PublicSeoPortal({
             </section>
 
             {/* Public MCQ Practice & Preparation Guides */}
-            <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <section className="cv-auto grid grid-cols-1 lg:grid-cols-12 gap-6">
               <div className="lg:col-span-6 rounded-2xl border border-zinc-200 dark:border-zinc-800 p-6 space-y-4">
                 <div className="flex items-center gap-2">
                   <Atom className="h-5 w-5 text-violet-500" />
@@ -1023,7 +1025,7 @@ export function PublicSeoPortal({
             </section>
 
             {/* Bilingual Frequently Asked Questions (synced with FAQPage Schema) */}
-            <section className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-6 space-y-4">
+            <section className="cv-auto rounded-2xl border border-zinc-200 dark:border-zinc-800 p-6 space-y-4">
               <div className="flex items-center gap-2">
                 <HelpCircle className="h-5 w-5 text-violet-500" />
                 <h2 className="font-display text-lg font-bold">
@@ -1650,7 +1652,7 @@ export function PublicSeoPortal({
         />
 
         {/* Workspace Call-to-Action Footer Card */}
-        <section className="rounded-3xl border border-violet-500/30 bg-gradient-to-br from-violet-600/10 via-indigo-500/5 to-transparent p-6 sm:p-8 flex flex-wrap items-center justify-between gap-4">
+        <section className="cv-auto rounded-3xl border border-violet-500/30 bg-gradient-to-br from-violet-600/10 via-indigo-500/5 to-transparent p-6 sm:p-8 flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1 max-w-xl">
             <h2 className="font-display text-xl font-bold">
               {isBn ? 'আপনার পূর্ণাঙ্গ HSC স্টাডি ওয়ার্কস্পেস আনলক করুন' : 'Unlock Your Full HSC Student Workspace'}

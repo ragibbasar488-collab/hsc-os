@@ -12,6 +12,9 @@ function detectInitialEntry(): {
   if (typeof window === 'undefined') {
     return { enterAuthImmediately: false, initialAuthMode: null, triggeredByHint: false };
   }
+  if (isNativeCapacitor()) {
+    return { enterAuthImmediately: true, initialAuthMode: null, triggeredByHint: false };
+  }
   const path = window.location.pathname.toLowerCase();
   const params = new URLSearchParams(window.location.search);
 

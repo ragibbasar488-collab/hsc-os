@@ -1,11 +1,11 @@
 /* HSC Ultimate OS Service Worker — Push Alerts + Formula Vault & App Shell Offline Caching */
 
-const SHELL_CACHE = 'hsc-os-shell-v1';
-const FORMULA_CACHE = 'hsc-os-formula-vault-v1';
+const SHELL_CACHE = 'hsc-os-shell-v2';
+const FORMULA_CACHE = 'hsc-os-formula-vault-v2';
 const FORMULA_API_CACHE = 'hsc-os-formula-api-v1';
 const ALLOWED_CACHES = new Set([SHELL_CACHE, FORMULA_CACHE, FORMULA_API_CACHE]);
 
-const SHELL_PRECACHE_URLS = ['/', '/manifest.webmanifest', '/hsc-logo.svg'];
+const SHELL_PRECACHE_URLS = ['/', '/manifest.webmanifest', '/hsc-logo.svg', '/pwa-192x192.png'];
 
 function isAllowedFontOrigin(hostname) {
   return hostname === 'fonts.googleapis.com' || hostname === 'fonts.gstatic.com';

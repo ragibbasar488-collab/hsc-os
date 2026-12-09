@@ -1,13 +1,17 @@
 apply plugin: 'com.android.application'
 
-def keystorePath = System.getenv('ANDROID_KEYSTORE_PATH')
-def keystorePassword = System.getenv('ANDROID_KEYSTORE_PASSWORD')
-def keyAliasEnv = System.getenv('ANDROID_KEY_ALIAS')
-def keyPasswordEnv = System.getenv('ANDROID_KEY_PASSWORD')
-def hasReleaseSigning = keystorePath && file(keystorePath).exists() && keystorePassword && keyAliasEnv && keyPasswordEnv
+def keystorePath = System.getenv('ANDROID_KEYSTORE_PATH')?.trim()
+def keystorePassword = System.getenv('ANDROID_KEYSTORE_PASSWORD')?.trim()
+def keyAliasEnv = System.getenv('ANDROID_KEY_ALIAS')?.trim() ?: 'hsc_release'
+def keyPasswordEnv = System.getenv('ANDROID_KEY_PASSWORD')?.trim() ?: keystorePassword
+def hasReleaseSigning = Boolean.valueOf(
+    (keystorePath && file(keystorePath).exists() && keystorePassword && keyAliasEnv && keyPasswordEnv) as boolean
+)
+def useDebugFallbackForRelease = System.getenv('ANDROID_DEBUG_SIGN_FALLBACK')?.trim()?.toLowerCase() == 'true'
 
-def appVersionCode = (System.getenv('ANDROID_VERSION_CODE') ?: '1') as Integer
-def appVersionName = System.getenv('ANDROID_VERSION_NAME') ?: '1.0.0'
+def rawVersionCode = System.getenv('ANDROID_VERSION_CODE')?.trim()
+def appVersionCode = (rawVersionCode && rawVersionCode.isInteger() ? rawVersionCode : '1') as Integer
+def appVersionName = System.getenv('ANDROID_VERSION_NAME')?.trim() ?: '1.0.0'
 
 android {
     namespace = "com.ragibbasar.hscultimateos"
@@ -39,6 +43,8 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
             if (hasReleaseSigning) {
                 signingConfig signingConfigs.release
+            } else if (useDebugFallbackForRelease) {
+                signingConfig signingConfigs.debug
             }
         }
     }
