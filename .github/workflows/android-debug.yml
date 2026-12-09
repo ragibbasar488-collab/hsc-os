@@ -101,6 +101,10 @@ jobs:
               done
             fi
           fi
+          if [ ! -s android/app/src/main/res/values/styles.xml ] || [ ! -s android/app/src/main/res/values/ic_launcher_background.xml ]; then
+            echo "::error::Android styles.xml or ic_launcher_background.xml is empty."
+            exit 1
+          fi
           npx cap sync android
 
       - name: Build Debug APK

@@ -110,6 +110,10 @@ jobs:
               done
             fi
           fi
+          if [ ! -s android/app/src/main/res/values/styles.xml ] || [ ! -s android/app/src/main/res/values/ic_launcher_background.xml ]; then
+            echo "::error::Android styles.xml or ic_launcher_background.xml is empty."
+            exit 1
+          fi
           npx cap sync android
 
       - name: Check signing mode & decode release keystore (if configured)
@@ -121,7 +125,7 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "${{ runner.temp }}/release-keystore.jks"
+            echo "$ANDROID_KEYSTORE_BASE64" | tr -d '\n\r []' | base64 --decode > "${{ runner.temp }}/release-keystore.jks"
             test -s "${{ runner.temp }}/release-keystore.jks"
             echo "has_keystore=true" >> "$GITHUB_OUTPUT"
             echo "mode=Custom Release Keystore" >> "$GITHUB_OUTPUT"
