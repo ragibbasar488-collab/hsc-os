@@ -1,5 +1,5 @@
 import { Calendar, CheckCircle2, Flame, Settings2 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import { tLabel, type AppLanguage } from '../lib/i18n';
 import {
   checkinStudyStreak,
@@ -17,6 +17,32 @@ interface BoardCountdownStreakWidgetProps {
   externalStreaks?: StudyStreak[];
   mockScores?: MockTestScore[];
 }
+
+interface ConfettiSpec {
+  x: number;
+  y: number;
+  rot: number;
+  delay: number;
+  colorClass: string;
+  shapeClass: string;
+}
+
+const STREAK_CONFETTI_PARTICLES: ConfettiSpec[] = [
+  { x: -54, y: -44, rot: 210, delay: 0, colorClass: 'bg-amber-400', shapeClass: 'h-1.5 w-2 rounded-[1px]' },
+  { x: -34, y: -62, rot: -165, delay: 30, colorClass: 'bg-violet-500', shapeClass: 'h-1.5 w-1.5 rounded-full' },
+  { x: -8, y: -68, rot: 140, delay: 15, colorClass: 'bg-emerald-400', shapeClass: 'h-2 w-1 rounded-[1px]' },
+  { x: 24, y: -64, rot: 250, delay: 45, colorClass: 'bg-rose-400', shapeClass: 'h-1.5 w-2 rounded-[1px]' },
+  { x: 52, y: -48, rot: -220, delay: 20, colorClass: 'bg-sky-400', shapeClass: 'h-1.5 w-1.5 rounded-full' },
+  { x: 66, y: -18, rot: 175, delay: 60, colorClass: 'bg-amber-300', shapeClass: 'h-2 w-1.5 rounded-[1px]' },
+  { x: 58, y: 18, rot: -140, delay: 75, colorClass: 'bg-emerald-500', shapeClass: 'h-1.5 w-2 rounded-[1px]' },
+  { x: 32, y: 36, rot: 195, delay: 40, colorClass: 'bg-violet-400', shapeClass: 'h-1.5 w-1.5 rounded-full' },
+  { x: -24, y: 34, rot: -185, delay: 55, colorClass: 'bg-rose-500', shapeClass: 'h-2 w-1 rounded-[1px]' },
+  { x: -58, y: 12, rot: 130, delay: 80, colorClass: 'bg-sky-500', shapeClass: 'h-1.5 w-2 rounded-[1px]' },
+  { x: -64, y: -18, rot: -240, delay: 25, colorClass: 'bg-emerald-300', shapeClass: 'h-1.5 w-1.5 rounded-full' },
+  { x: 10, y: -46, rot: 310, delay: 95, colorClass: 'bg-amber-500', shapeClass: 'h-2 w-1.5 rounded-[1px]' },
+  { x: -18, y: -42, rot: -280, delay: 105, colorClass: 'bg-fuchsia-400', shapeClass: 'h-1.5 w-1.5 rounded-[1px]' },
+  { x: 42, y: -28, rot: 155, delay: 90, colorClass: 'bg-teal-400', shapeClass: 'h-1.5 w-2 rounded-[1px]' },
+];
 
 const EXAM_PRESETS = [
   { name: 'HSC Board Exam 2026', date: '2026-06-26' },
@@ -75,7 +101,7 @@ export function BoardCountdownStreakWidget({
     celebrateTimerRef.current = window.setTimeout(() => {
       setIsCelebrating(false);
       celebrateTimerRef.current = null;
-    }, 1700);
+    }, 1750);
   }, []);
 
   useEffect(() => {
@@ -191,20 +217,49 @@ export function BoardCountdownStreakWidget({
     }
   };
 
+  const spreadScale = compact ? 0.78 : 1;
+
   const streakCounterNode = (
     <span className="relative inline-flex items-center gap-1.5 font-mono font-bold tabular-nums text-amber-600 dark:text-amber-400">
-      <span className="relative inline-flex items-center justify-center">
+      <span className="relative inline-flex h-5 w-5 items-center justify-center">
         {isCelebrating && (
-          <span
-            key={`ring-${streakBurstKey}`}
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 rounded-full bg-amber-400/45 dark:bg-amber-500/40 animate-ping"
-          />
+          <>
+            <span
+              key={`ring-outer-${streakBurstKey}`}
+              aria-hidden="true"
+              className="streak-pulse-ring pointer-events-none absolute inset-0 rounded-full border border-amber-400/80 bg-amber-400/35 dark:border-amber-400/70 dark:bg-amber-500/30"
+            />
+            <span
+              key={`ring-inner-${streakBurstKey}`}
+              aria-hidden="true"
+              className="streak-pulse-ring-delayed pointer-events-none absolute inset-0 rounded-full bg-emerald-400/35 dark:bg-emerald-400/25"
+            />
+            <span
+              key={`confetti-${streakBurstKey}`}
+              aria-hidden="true"
+              className="pointer-events-none absolute left-1/2 top-1/2 z-20"
+            >
+              {STREAK_CONFETTI_PARTICLES.map((particle, idx) => (
+                <span
+                  key={idx}
+                  style={
+                    {
+                      '--cx': `${Math.round(particle.x * spreadScale)}px`,
+                      '--cy': `${Math.round(particle.y * spreadScale)}px`,
+                      '--cr': `${particle.rot}deg`,
+                      '--cd': `${particle.delay}ms`,
+                    } as CSSProperties
+                  }
+                  className={`streak-confetti-piece absolute -left-1 -top-1 block ${particle.shapeClass} ${particle.colorClass}`}
+                />
+              ))}
+            </span>
+          </>
         )}
         <span
           key={`flame-${streakBurstKey}`}
-          className={`relative inline-flex transition-transform duration-300 ${
-            isCelebrating ? 'scale-125' : 'scale-100'
+          className={`relative z-10 inline-flex items-center justify-center ${
+            isCelebrating ? 'streak-flame-pop' : ''
           }`}
         >
           <Flame className="h-4 w-4 text-amber-500" />
@@ -221,7 +276,7 @@ export function BoardCountdownStreakWidget({
         <span
           key={`delta-${streakBurstKey}`}
           aria-live="polite"
-          className="tab-reveal pointer-events-none absolute -top-4 left-3 whitespace-nowrap font-mono text-[11px] font-extrabold text-emerald-600 dark:text-emerald-400"
+          className="tab-reveal pointer-events-none absolute -top-5 left-3 z-20 whitespace-nowrap font-mono text-[11px] font-extrabold text-emerald-600 dark:text-emerald-400"
         >
           +{streakDelta}d
         </span>
@@ -231,12 +286,12 @@ export function BoardCountdownStreakWidget({
 
   if (compact) {
     return (
-      <div className="relative rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4 space-y-3 bg-white dark:bg-zinc-950 overflow-hidden">
+      <div className="relative rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4 space-y-3 bg-white dark:bg-zinc-950">
         {isCelebrating && (
           <div
             key={`compact-glow-${streakBurstKey}`}
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 rounded-2xl ring-2 ring-inset ring-amber-400/70 dark:ring-amber-500/60 transition-opacity duration-500"
+            className="pointer-events-none absolute inset-0 rounded-2xl ring-2 ring-inset ring-amber-400/75 dark:ring-amber-500/65 transition-opacity duration-500"
           />
         )}
 

@@ -23,7 +23,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AppLanguage } from '../data/hscBanglaTranslations';
 import {
   CANONICAL_ORIGIN,
@@ -183,9 +183,30 @@ function updateClientHeadTags(route: ResolvedSeoRoute, lang: AppLanguage) {
 
 function InteractiveMcqRunner({ mcq, isBn }: { mcq: PublicMcqSet; isBn: boolean }) {
   const [answers, setAnswers] = useState<Record<string, number>>({});
+  const [bestRecord, setBestRecord] = useState<{
+    score: number;
+    totalQuestions: number;
+    accuracyPct: number;
+  } | null>(null);
+  const [savedOfflineNotice, setSavedOfflineNotice] = useState(false);
+  const savedRunKeyRef = useRef<string | null>(null);
+  const startedAtRef = useRef<number>(Date.now());
 
   useEffect(() => {
     setAnswers({});
+    setSavedOfflineNotice(false);
+    savedRunKeyRef.current = null;
+    startedAtRef.current = Date.now();
+    let active = true;
+    void import('../lib/offlineQuizDb').then(async ({ loadOfflineAttemptsForUser, summarizeOfflineQuizStats }) => {
+      const attempts = await loadOfflineAttemptsForUser('guest_public');
+      if (!active) return;
+      const stats = summarizeOfflineQuizStats(attempts);
+      setBestRecord(stats.bestBySubject[mcq.slug] || null);
+    });
+    return () => {
+      active = false;
+    };
   }, [mcq.slug]);
 
   const answeredCount = Object.keys(answers).length;
@@ -194,24 +215,81 @@ function InteractiveMcqRunner({ mcq, isBn }: { mcq: PublicMcqSet; isBn: boolean 
     0
   );
 
+  useEffect(() => {
+    if (mcq.questions.length === 0 || answeredCount < mcq.questions.length) return;
+    const runSignature = `${mcq.slug}:${answeredCount}:${correctCount}`;
+    if (savedRunKeyRef.current === runSignature) return;
+    savedRunKeyRef.current = runSignature;
+
+    const total = mcq.questions.length;
+    const accuracyPct = Math.round((correctCount / total) * 100);
+    const timeTakenSec = Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000));
+
+    void import('../lib/offlineQuizDb').then(async ({ saveOfflineAttempt }) => {
+      await saveOfflineAttempt({
+        id: `guest_${mcq.slug}_${Date.now()}`,
+        userId: 'guest_public',
+        subjectId: mcq.slug,
+        subjectName: mcq.subjectName,
+        mode: 'practice',
+        score: correctCount,
+        totalQuestions: total,
+        accuracyPct,
+        timeTakenSec,
+        completedAt: new Date().toISOString(),
+        wasOffline: typeof navigator !== 'undefined' ? !navigator.onLine : false,
+        syncStatus: 'local_only',
+      });
+      setSavedOfflineNotice(true);
+      setBestRecord((prev) => {
+        if (!prev || accuracyPct > prev.accuracyPct || (accuracyPct === prev.accuracyPct && correctCount > prev.score)) {
+          return { score: correctCount, totalQuestions: total, accuracyPct };
+        }
+        return prev;
+      });
+    });
+  }, [answeredCount, correctCount, mcq.questions.length, mcq.slug, mcq.subjectName]);
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60 px-4 py-3">
-        <div className="text-xs text-zinc-700 dark:text-zinc-300">
-          {isBn ? 'উত্তর দিয়েছেন' : 'Answered'}{' '}
-          <strong className="font-mono tabular-nums text-zinc-950 dark:text-zinc-50">
-            {answeredCount}/{mcq.questions.length}
-          </strong>{' '}
-          · {isBn ? 'সঠিক:' : 'Score:'}{' '}
-          <strong className="font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
-            {correctCount}/{mcq.questions.length}
-          </strong>
+        <div className="text-xs text-zinc-700 dark:text-zinc-300 space-y-0.5">
+          <div>
+            {isBn ? 'উত্তর দিয়েছেন' : 'Answered'}{' '}
+            <strong className="font-mono tabular-nums text-zinc-950 dark:text-zinc-50">
+              {answeredCount}/{mcq.questions.length}
+            </strong>{' '}
+            · {isBn ? 'সঠিক:' : 'Score:'}{' '}
+            <strong className="font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+              {correctCount}/{mcq.questions.length}
+            </strong>
+            {bestRecord && (
+              <>
+                {' '}· {isBn ? 'সর্বোচ্চ (IndexedDB):' : 'Best (IndexedDB):'}{' '}
+                <strong className="font-mono tabular-nums text-violet-600 dark:text-violet-400">
+                  {bestRecord.score}/{bestRecord.totalQuestions} ({bestRecord.accuracyPct}%)
+                </strong>
+              </>
+            )}
+          </div>
+          {savedOfflineNotice && (
+            <p className="text-[11px] text-emerald-600 dark:text-emerald-400">
+              {isBn
+                ? 'ফলাফল অফলাইন IndexedDB-তে সংরক্ষিত হয়েছে।'
+                : 'Score cached locally in IndexedDB for offline review.'}
+            </p>
+          )}
         </div>
         {answeredCount > 0 && (
           <button
             type="button"
-            onClick={() => setAnswers({})}
-            className="btn-press rounded-xl border border-zinc-200 dark:border-zinc-700 px-3 py-1.5 text-xs font-semibold text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+            onClick={() => {
+              setAnswers({});
+              setSavedOfflineNotice(false);
+              savedRunKeyRef.current = null;
+              startedAtRef.current = Date.now();
+            }}
+            className="min-h-[44px] btn-press rounded-xl border border-zinc-200 dark:border-zinc-700 px-3 py-1.5 text-xs font-semibold text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
           >
             {isBn ? 'পুনরায় শুরু করুন' : 'Reset Quiz'}
           </button>
@@ -1024,6 +1102,85 @@ export function PublicSeoPortal({
               </div>
             </section>
 
+            {/* All 11 Bangladesh Education Boards & Core HSC Tools Directory */}
+            <section className="cv-auto rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/50 dark:bg-zinc-900/30 p-6 space-y-4">
+              <div className="flex flex-wrap items-end justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-lg font-bold">
+                    {isBn
+                      ? 'সকল ১১টি বাংলাদেশ শিক্ষা বোর্ড ও গুরুত্বপূর্ণ HSC টুলস'
+                      : 'All 11 Bangladesh Education Boards & Core HSC Exam Tools'}
+                  </h2>
+                  <p className="text-xs text-zinc-600 dark:text-zinc-400 mt-1">
+                    {isBn
+                      ? 'ঢাকা, চট্টগ্রাম, রাজশাহী, কুমিল্লা, যশোর, সিলেট, বরিশাল, দিনাজপুর, ময়মনসিংহ, মাদ্রাসা ও কারিগরি (BTEB) বোর্ডের HSC ২০২৬ ও ২০২৭ প্রস্তুতি।'
+                      : 'Built for HSC 2026 & HSC 2027 candidates under Dhaka, Chattogram, Rajshahi, Cumilla, Jashore, Sylhet, Barishal, Dinajpur, Mymensingh, Madrasah & BTEB.'}
+                  </p>
+                </div>
+                <a
+                  href="/hsc/board-result"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    navigate('/hsc/board-result');
+                  }}
+                  className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:underline inline-flex items-center gap-1"
+                >
+                  <span>{isBn ? 'লাইভ বোর্ড রেজাল্ট ও মার্কশিট' : 'Live Board Results & Marksheet'}</span>
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </a>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                {[
+                  {
+                    href: '/hsc-2026',
+                    labelEn: 'HSC 2026 Final Revision',
+                    labelBn: 'HSC ২০২৬ চূড়ান্ত রিভিশন',
+                    descEn: 'High-yield CQ clusters, suggestions roadmap & offline revision drills.',
+                    descBn: 'সর্বোচ্চ গুরুত্বপূর্ণ CQ অধ্যায়, রুটিন কৌশল ও অফলাইন রিভিশন।',
+                  },
+                  {
+                    href: '/hsc/gpa-calculator',
+                    labelEn: 'HSC GPA & Golden A+ Guide',
+                    labelBn: 'HSC GPA ও গোল্ডেন A+ নিয়ম',
+                    descEn: 'Official 4th-subject bonus formula and separate CQ/MCQ pass rules.',
+                    descBn: '৪র্থ বিষয়সহ GPA ৫.০০ হিসাব ও CQ-MCQ-ব্যবহারিক আলাদা পাশ নম্বর।',
+                  },
+                  {
+                    href: '/hsc/cq',
+                    labelEn: 'Creative Question (CQ) Blueprint',
+                    labelBn: 'সৃজনশীল (CQ) উত্তর কৌশল',
+                    descEn: 'Marking rubric for Knowledge, Comprehension, Application & Higher Order.',
+                    descBn: 'জ্ঞান, অনুধাবন, প্রয়োগ ও উচ্চতর দক্ষতা প্রশ্নে পূর্ণ নম্বর পাওয়ার কৌশল।',
+                  },
+                  {
+                    href: '/hsc/practical',
+                    labelEn: 'HSC Practical Khata & Viva',
+                    labelBn: 'ব্যবহারিক খাতা ও ভাইভা গাইড',
+                    descEn: '25-mark practical experiment lists, equations & viva prep.',
+                    descBn: 'পদার্থ, রসায়ন, জীববিজ্ঞান, উচ্চতর গণিত ও ICT ২৫ নম্বরের ব্যবহারিক।',
+                  },
+                ].map((card) => (
+                  <a
+                    key={card.href}
+                    href={card.href}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigate(card.href);
+                    }}
+                    className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-4 hover:border-violet-500 transition-colors space-y-1.5"
+                  >
+                    <h3 className="font-display text-sm font-bold text-zinc-950 dark:text-zinc-50">
+                      {isBn ? card.labelBn : card.labelEn}
+                    </h3>
+                    <p className="text-[11px] text-zinc-600 dark:text-zinc-400 leading-relaxed">
+                      {isBn ? card.descBn : card.descEn}
+                    </p>
+                  </a>
+                ))}
+              </div>
+            </section>
+
             {/* Bilingual Frequently Asked Questions (synced with FAQPage Schema) */}
             <section className="cv-auto rounded-2xl border border-zinc-200 dark:border-zinc-800 p-6 space-y-4">
               <div className="flex items-center gap-2">
@@ -1704,6 +1861,16 @@ export function PublicSeoPortal({
           </p>
           <div className="flex flex-wrap items-center gap-4">
             <a
+              href="/hsc-2026"
+              onClick={(e) => {
+                e.preventDefault();
+                navigate('/hsc-2026');
+              }}
+              className="hover:text-violet-600"
+            >
+              {isBn ? 'HSC ২০২৬ রিভিশন' : 'HSC 2026'}
+            </a>
+            <a
               href="/hsc-2027"
               onClick={(e) => {
                 e.preventDefault();
@@ -1722,6 +1889,16 @@ export function PublicSeoPortal({
               className="hover:text-violet-600"
             >
               {isBn ? 'HSC সিলেবাস' : 'HSC Syllabus'}
+            </a>
+            <a
+              href="/hsc/gpa-calculator"
+              onClick={(e) => {
+                e.preventDefault();
+                navigate('/hsc/gpa-calculator');
+              }}
+              className="hover:text-violet-600"
+            >
+              {isBn ? 'HSC GPA গাইড' : 'HSC GPA Rules'}
             </a>
             <a
               href="/hsc/practical"

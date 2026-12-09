@@ -21,6 +21,17 @@ import {
 } from '../data/hscMockTestBank';
 import { PUBLIC_MCQ_SETS } from '../data/publicSeoCatalog';
 import { tLabel, type AppLanguage } from '../lib/i18n';
+import {
+  getOfflineDbEngineLabel,
+  loadOfflineAttemptsForUser,
+  loadOrSeedOfflinePack,
+  saveOfflineAttempt,
+  saveOfflinePackToIndexedDb,
+  summarizeOfflineQuizStats,
+  updateOfflineAttemptSyncStatus,
+  type OfflinePackStore,
+  type OfflineQuizAttempt,
+} from '../lib/offlineQuizDb';
 import { cacheAcademicHubOffline } from '../lib/pushClient';
 import { submitMockTestScore } from '../lib/store';
 import type { MockTestSubjectId, User } from '../types';
@@ -28,28 +39,6 @@ import type { MockTestSubjectId, User } from '../types';
 type OfflineSubjectFilter = MockTestSubjectId | 'all_subjects';
 type OfflineQuizMode = 'practice' | 'exam';
 type OfflineQuizPhase = 'setup' | 'running' | 'results';
-
-interface OfflinePackStore {
-  version: number;
-  cachedAt: string;
-  questions: MockTestQuestion[];
-}
-
-interface OfflineQuizAttempt {
-  id: string;
-  subjectId: OfflineSubjectFilter;
-  subjectName: string;
-  mode: OfflineQuizMode;
-  score: number;
-  totalQuestions: number;
-  accuracyPct: number;
-  timeTakenSec: number;
-  completedAt: string;
-  wasOffline: boolean;
-  syncStatus: 'local_only' | 'pending_sync' | 'synced';
-}
-
-const OFFLINE_PACK_KEY = 'hsc_os_offline_quiz_pack_v1';
 
 function mapPublicSlugToSubjectId(slug: string): MockTestSubjectId {
   switch (slug) {
@@ -101,37 +90,6 @@ function buildBundledOfflineQuestions(): MockTestQuestion[] {
   return [...base, ...extra];
 }
 
-function loadOrSeedOfflinePack(): OfflinePackStore {
-  const bundled = buildBundledOfflineQuestions();
-  try {
-    const raw = localStorage.getItem(OFFLINE_PACK_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<OfflinePackStore>;
-      if (Array.isArray(parsed.questions) && parsed.questions.length >= bundled.length) {
-        return {
-          version: parsed.version || 1,
-          cachedAt: parsed.cachedAt || new Date().toISOString(),
-          questions: parsed.questions,
-        };
-      }
-    }
-  } catch {
-    // Fallback to freshly seeded pack below
-  }
-
-  const seeded: OfflinePackStore = {
-    version: 1,
-    cachedAt: new Date().toISOString(),
-    questions: bundled,
-  };
-  try {
-    localStorage.setItem(OFFLINE_PACK_KEY, JSON.stringify(seeded));
-  } catch {
-    // Ignore storage quota issues
-  }
-  return seeded;
-}
-
 function formatClock(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds));
   const mins = Math.floor(safe / 60)
@@ -158,12 +116,21 @@ interface OfflineQuizPanelProps {
 export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPanelProps) {
   const isBn = appLang === 'bn';
   const t = (en: string, bn: string) => tLabel(appLang, en, bn);
-  const historyStorageKey = `hsc_os_offline_quiz_history_v1_${currentUser.id}`;
+
+  const bundledSeed = useMemo(() => buildBundledOfflineQuestions(), []);
 
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
-  const [pack, setPack] = useState<OfflinePackStore>(() => loadOrSeedOfflinePack());
+  const [storageEngine, setStorageEngine] = useState<'IndexedDB' | 'LocalStorage'>(() =>
+    getOfflineDbEngineLabel()
+  );
+  const [pack, setPack] = useState<OfflinePackStore>(() => ({
+    id: 'default_hsc_pack_v1',
+    version: 1,
+    cachedAt: new Date().toISOString(),
+    questions: bundledSeed,
+  }));
   const [cacheRefreshing, setCacheRefreshing] = useState(false);
   const [cacheNotice, setCacheNotice] = useState('');
 
@@ -171,6 +138,7 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
   const [mode, setMode] = useState<OfflineQuizMode>('practice');
   const [questionLimit, setQuestionLimit] = useState<'5' | '10' | 'all'>('10');
   const [shuffleOrder, setShuffleOrder] = useState(true);
+  const [reviewFilter, setReviewFilter] = useState<'all' | 'wrong'>('all');
 
   const [phase, setPhase] = useState<OfflineQuizPhase>('setup');
   const [activeQuestions, setActiveQuestions] = useState<MockTestQuestion[]>([]);
@@ -181,23 +149,13 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
   const [budgetSeconds, setBudgetSeconds] = useState(0);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
 
-  const [history, setHistory] = useState<OfflineQuizAttempt[]>(() => {
-    try {
-      const raw = localStorage.getItem(historyStorageKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as OfflineQuizAttempt[];
-        return Array.isArray(parsed) ? parsed : [];
-      }
-    } catch {
-      // ignore
-    }
-    return [];
-  });
+  const [history, setHistory] = useState<OfflineQuizAttempt[]>([]);
   const [syncingQueue, setSyncingQueue] = useState(false);
   const [syncNotice, setSyncNotice] = useState('');
 
   const submittedRunRef = useRef(false);
   const startedAtMsRef = useRef(0);
+  const syncingRef = useRef(false);
 
   useEffect(() => {
     const onOnline = () => setIsOnline(true);
@@ -210,58 +168,49 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
     };
   }, []);
 
+  // Hydrate question pack & attempt history from IndexedDB
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem(historyStorageKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as OfflineQuizAttempt[];
-        setHistory(Array.isArray(parsed) ? parsed : []);
-      } else {
-        setHistory([]);
-      }
-    } catch {
-      setHistory([]);
-    }
-  }, [historyStorageKey]);
+    let active = true;
+    void loadOrSeedOfflinePack(bundledSeed).then(({ pack: loadedPack, engine }) => {
+      if (!active) return;
+      setPack(loadedPack);
+      setStorageEngine(engine);
+    });
+    return () => {
+      active = false;
+    };
+  }, [bundledSeed]);
 
-  const persistHistory = useCallback(
-    (next: OfflineQuizAttempt[]) => {
-      setHistory(next);
-      try {
-        localStorage.setItem(historyStorageKey, JSON.stringify(next.slice(0, 30)));
-      } catch {
-        // ignore quota limits
+  useEffect(() => {
+    let active = true;
+    void loadOfflineAttemptsForUser(currentUser.id).then((attempts) => {
+      if (active) {
+        setHistory(attempts);
       }
-    },
-    [historyStorageKey]
-  );
+    });
+    return () => {
+      active = false;
+    };
+  }, [currentUser.id]);
 
   const handleRefreshOfflineCache = useCallback(async () => {
     setCacheRefreshing(true);
     setCacheNotice('');
     const freshQuestions = buildBundledOfflineQuestions();
-    const updated: OfflinePackStore = {
-      version: 1,
-      cachedAt: new Date().toISOString(),
-      questions: freshQuestions,
-    };
-    try {
-      localStorage.setItem(OFFLINE_PACK_KEY, JSON.stringify(updated));
-    } catch {
-      // ignore storage errors
-    }
+    const { pack: updated, engine } = await saveOfflinePackToIndexedDb(freshQuestions);
     setPack(updated);
+    setStorageEngine(engine);
     const swOk = await cacheAcademicHubOffline();
     setCacheRefreshing(false);
     setCacheNotice(
       swOk
         ? t(
-            `Offline quiz pack updated (${freshQuestions.length} MCQs + app assets cached).`,
-            `অফলাইন কুইজ প্যাক আপডেট হয়েছে (${freshQuestions.length}টি MCQ ও অ্যাসেট সংরক্ষিত)।`
+            `Offline quiz pack updated in ${engine} (${freshQuestions.length} MCQs + app assets cached).`,
+            `${engine}-এ অফলাইন কুইজ প্যাক আপডেট হয়েছে (${freshQuestions.length}টি MCQ ও অ্যাসেট সংরক্ষিত)।`
           )
         : t(
-            `Saved ${freshQuestions.length} MCQs to local device storage.`,
-            `${freshQuestions.length}টি MCQ ডিভাইসের লোকাল স্টোরেজে সংরক্ষিত হয়েছে।`
+            `Saved ${freshQuestions.length} MCQs in ${engine}.`,
+            `${freshQuestions.length}টি MCQ ${engine}-এ সংরক্ষিত হয়েছে।`
           )
     );
   }, [appLang]);
@@ -320,6 +269,9 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
     [subjectFilter, subjectOptions]
   );
 
+  const offlineStats = useMemo(() => summarizeOfflineQuizStats(history), [history]);
+  const selectedSubjectBest = offlineStats.bestBySubject[subjectFilter];
+
   const finalizeQuiz = useCallback(
     async (
       quizQuestions: MockTestQuestion[],
@@ -341,6 +293,7 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
 
       const newAttempt: OfflineQuizAttempt = {
         id: `oq_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        userId: currentUser.id,
         subjectId: subj,
         subjectName: subjName,
         mode: quizMode,
@@ -349,18 +302,19 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
         accuracyPct,
         timeTakenSec: spent,
         completedAt: new Date().toISOString(),
-        wasOffline: !navigator.onLine,
+        wasOffline: typeof navigator !== 'undefined' ? !navigator.onLine : false,
         syncStatus: syncEligible ? 'pending_sync' : 'local_only',
       };
 
       setElapsedSeconds(spent);
+      setReviewFilter('all');
       setPhase('results');
 
-      let updatedHistory = [newAttempt, ...history].slice(0, 30);
-      persistHistory(updatedHistory);
+      await saveOfflineAttempt(newAttempt);
+      setHistory((prev) => [newAttempt, ...prev]);
 
       // If currently online and subject maps cleanly to leaderboard schema, auto-sync score
-      if (navigator.onLine && syncEligible) {
+      if (typeof navigator !== 'undefined' && navigator.onLine && syncEligible) {
         try {
           const speedBonus =
             quizMode === 'exam' && budgetSeconds > 0
@@ -368,7 +322,7 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
               : 0;
           const rating = accuracyPct * 10 + (correctCount > 0 ? speedBonus : 0);
           await submitMockTestScore(currentUser, {
-            subject_id: subj,
+            subject_id: subj as MockTestSubjectId,
             subject_name: subjName,
             score: correctCount,
             total_questions: quizQuestions.length,
@@ -376,16 +330,18 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
             time_taken_sec: spent,
             rating_points: rating,
           });
-          updatedHistory = updatedHistory.map((item) =>
-            item.id === newAttempt.id ? { ...item, syncStatus: 'synced' } : item
+          await updateOfflineAttemptSyncStatus(currentUser.id, [newAttempt.id], 'synced');
+          setHistory((prev) =>
+            prev.map((item) =>
+              item.id === newAttempt.id ? { ...item, syncStatus: 'synced' } : item
+            )
           );
-          persistHistory(updatedHistory);
         } catch {
           // Keep as pending_sync silently so offline/flaky network never throws in UI
         }
       }
     },
-    [budgetSeconds, currentUser, history, persistHistory, secondsLeft]
+    [budgetSeconds, currentUser, secondsLeft]
   );
 
   // Exam timer countdown
@@ -436,6 +392,7 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
     setSecondsLeft(totalSec);
     setElapsedSeconds(0);
     setSyncNotice('');
+    setReviewFilter('all');
     setPhase('running');
   };
 
@@ -451,51 +408,71 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
     [history]
   );
 
-  const syncPendingAttempts = async () => {
-    if (!isOnline || syncingQueue || pendingSyncCount === 0) return;
-    setSyncingQueue(true);
-    setSyncNotice('');
-    let syncedCount = 0;
-    const nextHistory = [...history];
+  const syncPendingAttempts = useCallback(
+    async (silent = false) => {
+      if (!isOnline || syncingRef.current || pendingSyncCount === 0) return;
+      syncingRef.current = true;
+      setSyncingQueue(true);
+      if (!silent) setSyncNotice('');
 
-    for (let i = 0; i < nextHistory.length; i++) {
-      const attempt = nextHistory[i];
-      if (attempt.syncStatus !== 'pending_sync' || attempt.subjectId === 'all_subjects') {
-        continue;
+      const syncedIds: string[] = [];
+      for (const attempt of history) {
+        if (attempt.syncStatus !== 'pending_sync' || attempt.subjectId === 'all_subjects') {
+          continue;
+        }
+        try {
+          const rating = attempt.accuracyPct * 10 + (attempt.score > 0 ? 40 : 0);
+          await submitMockTestScore(currentUser, {
+            subject_id: attempt.subjectId as MockTestSubjectId,
+            subject_name: attempt.subjectName,
+            score: attempt.score,
+            total_questions: attempt.totalQuestions,
+            accuracy_pct: attempt.accuracyPct,
+            time_taken_sec: attempt.timeTakenSec,
+            rating_points: rating,
+          });
+          syncedIds.push(attempt.id);
+        } catch {
+          // Leave remaining items queued in IndexedDB
+        }
       }
-      try {
-        const rating =
-          attempt.accuracyPct * 10 + (attempt.score > 0 ? 40 : 0);
-        await submitMockTestScore(currentUser, {
-          subject_id: attempt.subjectId,
-          subject_name: attempt.subjectName,
-          score: attempt.score,
-          total_questions: attempt.totalQuestions,
-          accuracy_pct: attempt.accuracyPct,
-          time_taken_sec: attempt.timeTakenSec,
-          rating_points: rating,
-        });
-        nextHistory[i] = { ...attempt, syncStatus: 'synced' };
-        syncedCount++;
-      } catch {
-        // Leave remaining items pending
+
+      if (syncedIds.length > 0) {
+        await updateOfflineAttemptSyncStatus(currentUser.id, syncedIds, 'synced');
+        const idSet = new Set(syncedIds);
+        setHistory((prev) =>
+          prev.map((item) => (idSet.has(item.id) ? { ...item, syncStatus: 'synced' } : item))
+        );
       }
+
+      setSyncingQueue(false);
+      syncingRef.current = false;
+
+      if (syncedIds.length > 0) {
+        setSyncNotice(
+          t(
+            `Auto-synced ${syncedIds.length} cached score(s) from ${storageEngine}.`,
+            `${storageEngine} থেকে ${syncedIds.length}টি অফলাইন স্কোর স্বয়ংক্রিয়ভাবে সিঙ্ক হয়েছে।`
+          )
+        );
+      } else if (!silent) {
+        setSyncNotice(
+          t(
+            `Could not sync right now. Attempts remain safely cached in ${storageEngine}.`,
+            `এখন সিঙ্ক করা যায়নি। আপনার ফলাফল ${storageEngine}-এ সুরক্ষিত আছে।`
+          )
+        );
+      }
+    },
+    [appLang, currentUser, history, isOnline, pendingSyncCount, storageEngine]
+  );
+
+  // Automatic background sync of queued IndexedDB scores when connectivity returns
+  useEffect(() => {
+    if (isOnline && pendingSyncCount > 0 && phase === 'setup') {
+      void syncPendingAttempts(true);
     }
-
-    persistHistory(nextHistory);
-    setSyncingQueue(false);
-    setSyncNotice(
-      syncedCount > 0
-        ? t(
-            `Synced ${syncedCount} offline attempt(s) to your study record.`,
-            `${syncedCount}টি অফলাইন কুইজ স্কোর আপনার স্টাডি রেকর্ডে সিঙ্ক হয়েছে।`
-          )
-        : t(
-            'Could not sync right now. Attempts remain safely stored locally.',
-            'এখন সিঙ্ক করা যায়নি। আপনার ফলাফল লোকাল স্টোরেজে সুরক্ষিত আছে।'
-          )
-    );
-  };
+  }, [isOnline, pendingSyncCount, phase, syncPendingAttempts]);
 
   const activeQuestion = activeQuestions[currentIndex];
   const answeredCount = Object.keys(answers).length;
@@ -508,27 +485,35 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
     [activeQuestions, answers]
   );
 
+  const reviewQuestions = useMemo(() => {
+    if (reviewFilter === 'wrong') {
+      return activeQuestions.filter((q) => answers[q.id] !== q.correctIndex);
+    }
+    return activeQuestions;
+  }, [activeQuestions, answers, reviewFilter]);
+
   return (
     <section className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-4 sm:p-6 space-y-5">
       {/* Header & Offline Readiness Bar */}
       <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between border-b border-zinc-200 dark:border-zinc-800 pb-4">
         <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
             <BookOpenCheck className="h-4 w-4 text-emerald-500" />
-            <p className="text-xs font-bold uppercase tracking-widest text-emerald-600 dark:text-emerald-400">
+            <p className="font-bold uppercase tracking-widest text-emerald-600 dark:text-emerald-400">
               {t('Offline Quiz Vault', 'অফলাইন কুইজ ভল্ট')}
             </p>
+            <span className="text-zinc-400">·</span>
             <span
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+              className={`inline-flex items-center gap-1 font-semibold ${
                 isOnline
-                  ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                  : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-amber-600 dark:text-amber-400'
               }`}
             >
-              {isOnline ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
+              {isOnline ? <Wifi className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
               {isOnline
-                ? t('Online · Cached Locally', 'অনলাইন · ডিভাইসে সংরক্ষিত')
-                : t('Offline Mode Active', 'অফলাইন মোড চালু')}
+                ? t(`Online · ${storageEngine} Ready`, `অনলাইন · ${storageEngine} প্রস্তুত`)
+                : t(`Offline Mode · ${storageEngine}`, `অফলাইন মোড · ${storageEngine}`)}
             </span>
           </div>
           <h2 className="font-display text-xl font-bold tracking-tight">
@@ -536,17 +521,17 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
           </h2>
           <p className="text-xs text-zinc-500 dark:text-zinc-400">
             {t(
-              'Practice chapter MCQs and full timed drills anytime without internet. All questions, explanations, and scores run locally on your device.',
-              'ইন্টারনেট ছাড়াই যেকোনো সময় অধ্যায়ভিত্তিক MCQ ও প্র্যাকটিস টেস্ট দিন। প্রশ্ন, ব্যাখ্যা ও ফলাফল সরাসরি ডিভাইস থেকে চলে।'
+              `Practice board MCQs anytime without steady internet. Questions and scores cache locally in ${storageEngine} and auto-sync when online.`,
+              `দুর্বল বা ইন্টারনেটহীন অবস্থায়ও বোর্ড-মানের MCQ অনুশীলন করুন। প্রশ্ন ও স্কোর ${storageEngine}-এ সংরক্ষিত থাকে ও অনলাইন হলে সিঙ্ক হয়।`
             )}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-3 py-2 text-right">
-            <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-500">
+            <div className="flex items-center justify-end gap-1.5 text-[11px] font-medium text-zinc-500">
               <Database className="h-3.5 w-3.5 text-emerald-500" />
-              <span>{t('Local Bank Ready', 'লোকাল প্রশ্নভাণ্ডার')}</span>
+              <span>{storageEngine}</span>
             </div>
             <p className="font-mono text-xs font-bold tabular-nums text-zinc-900 dark:text-zinc-100 mt-0.5">
               {pack.questions.length} {t('MCQs Cached', 'টি MCQ সংরক্ষিত')}
@@ -556,7 +541,7 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
             type="button"
             onClick={() => void handleRefreshOfflineCache()}
             disabled={cacheRefreshing}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 px-3.5 py-2.5 text-xs font-semibold transition-colors disabled:opacity-60"
+            className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-800 px-3.5 py-2 text-xs font-semibold transition-colors disabled:opacity-60"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${cacheRefreshing ? 'animate-spin' : ''}`} />
             {cacheRefreshing
@@ -584,7 +569,7 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
                 <select
                   value={subjectFilter}
                   onChange={(e) => setSubjectFilter(e.target.value as OfflineSubjectFilter)}
-                  className="w-full rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 px-3 py-2.5 text-xs font-medium focus:border-emerald-500 focus:outline-none"
+                  className="min-h-[44px] w-full rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 px-3 py-2 text-xs font-medium focus:border-emerald-500 focus:outline-none"
                 >
                   {subjectOptions.map((opt) => (
                     <option key={opt.id} value={opt.id}>
@@ -601,7 +586,7 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
                 <select
                   value={questionLimit}
                   onChange={(e) => setQuestionLimit(e.target.value as '5' | '10' | 'all')}
-                  className="w-full rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 px-3 py-2.5 text-xs font-medium focus:border-emerald-500 focus:outline-none"
+                  className="min-h-[44px] w-full rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 px-3 py-2 text-xs font-medium focus:border-emerald-500 focus:outline-none"
                 >
                   <option value="5">{t('5 Questions (Quick Drill)', '৫টি প্রশ্ন (দ্রুত অনুশীলন)')}</option>
                   <option value="10">{t('10 Questions (Practice Set)', '১০টি প্রশ্ন (প্র্যাকটিস সেট)')}</option>
@@ -612,6 +597,15 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
               </label>
             </div>
 
+            {selectedSubjectBest && (
+              <p className="font-mono text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
+                {t('Cached Best for Selection:', 'নির্বাচিত বিষয়ে সর্বোচ্চ স্কোর:')}{' '}
+                <strong className="text-emerald-600 dark:text-emerald-400">
+                  {selectedSubjectBest.score}/{selectedSubjectBest.totalQuestions} ({selectedSubjectBest.accuracyPct}%)
+                </strong>
+              </p>
+            )}
+
             <div className="space-y-1.5">
               <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
                 {t('Quiz Mode', 'কুইজ মোড')}
@@ -620,7 +614,7 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
                 <button
                   type="button"
                   onClick={() => setMode('practice')}
-                  className={`rounded-xl border p-3 text-left transition-colors ${
+                  className={`min-h-[44px] rounded-xl border p-3 text-left transition-colors ${
                     mode === 'practice'
                       ? 'border-emerald-500 bg-emerald-500/10'
                       : 'border-zinc-200 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-900'
@@ -639,7 +633,7 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
                 <button
                   type="button"
                   onClick={() => setMode('exam')}
-                  className={`rounded-xl border p-3 text-left transition-colors ${
+                  className={`min-h-[44px] rounded-xl border p-3 text-left transition-colors ${
                     mode === 'exam'
                       ? 'border-emerald-500 bg-emerald-500/10'
                       : 'border-zinc-200 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-900'
@@ -659,7 +653,7 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-              <label className="inline-flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-300 cursor-pointer">
+              <label className="min-h-[44px] inline-flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-300 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={shuffleOrder}
@@ -674,7 +668,7 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
                 type="button"
                 disabled={filteredPool.length === 0}
                 onClick={startOfflineQuiz}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 px-5 py-2.5 text-xs font-bold text-white transition-colors disabled:opacity-50"
+                className="min-h-[44px] btn-press inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 px-5 py-2.5 text-xs font-bold text-white transition-colors disabled:opacity-50"
               >
                 <Play className="h-3.5 w-3.5" />
                 {t('Start Offline Quiz', 'অফলাইন কুইজ শুরু করুন')}
@@ -682,18 +676,25 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
             </div>
           </div>
 
-          {/* Local Offline Attempts & Sync Panel */}
+          {/* Local IndexedDB Attempts & Sync Panel */}
           <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/50 p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-300">
-                {t('Recent Offline Attempts', 'সাম্প্রতিক অফলাইন ফলাফল')}
-              </p>
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wider text-zinc-600 dark:text-zinc-300">
+                  {t('Cached Quiz Scores', 'সংরক্ষিত কুইজ স্কোর')}
+                </p>
+                {offlineStats.totalAttempts > 0 && (
+                  <p className="font-mono text-[11px] tabular-nums text-zinc-500 mt-0.5">
+                    {offlineStats.totalAttempts} {t('runs', 'বার')} · {offlineStats.averageAccuracyPct}% {t('avg', 'গড়')} · {offlineStats.bestAccuracyPct}% {t('best', 'সেরা')}
+                  </p>
+                )}
+              </div>
               {pendingSyncCount > 0 && (
                 <button
                   type="button"
                   disabled={!isOnline || syncingQueue}
-                  onClick={() => void syncPendingAttempts()}
-                  className="inline-flex items-center gap-1 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:bg-zinc-400 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors"
+                  onClick={() => void syncPendingAttempts(false)}
+                  className="min-h-[36px] inline-flex items-center gap-1 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:bg-zinc-400 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors"
                 >
                   <CloudUpload className="h-3 w-3" />
                   {syncingQueue
@@ -710,13 +711,13 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
             {history.length === 0 ? (
               <p className="text-xs text-zinc-500 py-6 text-center">
                 {t(
-                  'No offline quiz attempts saved yet. Start a drill to track accuracy offline.',
-                  'এখনো কোনো অফলাইন কুইজ দেওয়া হয়নি। অনুশীলন শুরু করলে ফলাফল এখানে জমা হবে।'
+                  `No quiz scores cached in ${storageEngine} yet. Start a drill to track accuracy offline.`,
+                  `${storageEngine}-এ এখনো কোনো কুইজ স্কোর সংরক্ষিত নেই। অনুশীলন শুরু করুন।`
                 )}
               </p>
             ) : (
               <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-                {history.slice(0, 8).map((item) => (
+                {history.slice(0, 12).map((item) => (
                   <div
                     key={item.id}
                     className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3 py-2"
@@ -798,7 +799,7 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
                     selectedSubjectMeta.name
                   )
                 }
-                className="rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 px-3.5 py-1.5 text-xs font-bold hover:opacity-90"
+                className="min-h-[40px] rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 px-3.5 py-1.5 text-xs font-bold hover:opacity-90"
               >
                 {t('Finish Quiz', 'কুইজ শেষ করুন')}
               </button>
@@ -854,7 +855,7 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
                     key={idx}
                     type="button"
                     onClick={() => handleSelectOption(activeQuestion.id, idx)}
-                    className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-3 text-left text-xs transition-colors ${btnClass}`}
+                    className={`min-h-[44px] flex items-start gap-2.5 rounded-xl border px-3.5 py-3 text-left text-xs transition-colors ${btnClass}`}
                   >
                     <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-current/25 font-mono text-[11px] font-bold">
                       {String.fromCharCode(65 + idx)}
@@ -903,7 +904,7 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
                     key={q.id}
                     type="button"
                     onClick={() => setCurrentIndex(idx)}
-                    className={`h-7 w-7 rounded-lg font-mono text-[11px] font-bold transition-colors ${
+                    className={`h-8 w-8 rounded-lg font-mono text-[11px] font-bold transition-colors ${
                       isCurrent
                         ? 'bg-emerald-600 text-white'
                         : isAnswered
@@ -922,7 +923,7 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
                 type="button"
                 disabled={currentIndex === 0}
                 onClick={() => setCurrentIndex((i) => Math.max(0, i - 1))}
-                className="rounded-xl border border-zinc-200 dark:border-zinc-700 px-3.5 py-2 text-xs font-semibold disabled:opacity-40"
+                className="min-h-[44px] rounded-xl border border-zinc-200 dark:border-zinc-700 px-3.5 py-2 text-xs font-semibold disabled:opacity-40"
               >
                 {t('Previous', 'পূর্ববর্তী')}
               </button>
@@ -930,7 +931,7 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
                 <button
                   type="button"
                   onClick={() => setCurrentIndex((i) => Math.min(activeQuestions.length - 1, i + 1))}
-                  className="rounded-xl bg-emerald-600 hover:bg-emerald-500 px-4 py-2 text-xs font-semibold text-white"
+                  className="min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 px-4 py-2 text-xs font-semibold text-white"
                 >
                   {t('Next', 'পরবর্তী')}
                 </button>
@@ -946,7 +947,7 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
                       selectedSubjectMeta.name
                     )
                   }
-                  className="rounded-xl bg-emerald-600 hover:bg-emerald-500 px-4 py-2 text-xs font-bold text-white"
+                  className="min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-500 px-4 py-2 text-xs font-bold text-white"
                 >
                   {t('Submit & Review', 'জমা দিন ও পর্যালোচনা')}
                 </button>
@@ -961,7 +962,7 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
         <div className="space-y-5">
           <div className="grid gap-3 sm:grid-cols-3">
             <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 p-4">
-              <p className="text-xs text-zinc-500">{t('Score', 'স্কোর')}</p>
+              <p className="text-xs text-zinc-500">{t('Score Cached', 'সংরক্ষিত স্কোর')}</p>
               <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
                 {correctTotal} / {activeQuestions.length}
               </p>
@@ -984,14 +985,40 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="font-display text-base font-bold">
-              {t('Answer Breakdown & Explanations', 'উত্তর বিশ্লেষণ ও ব্যাখ্যা')}
-            </h3>
+            <div className="flex flex-wrap items-center gap-3">
+              <h3 className="font-display text-base font-bold">
+                {t('Answer Breakdown & Explanations', 'উত্তর বিশ্লেষণ ও ব্যাখ্যা')}
+              </h3>
+              <div className="inline-flex rounded-lg border border-zinc-200 dark:border-zinc-800 p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setReviewFilter('all')}
+                  className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                    reviewFilter === 'all'
+                      ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
+                      : 'text-zinc-600 dark:text-zinc-400'
+                  }`}
+                >
+                  {t('All', 'সব')} ({activeQuestions.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReviewFilter('wrong')}
+                  className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                    reviewFilter === 'wrong'
+                      ? 'bg-rose-600 text-white'
+                      : 'text-zinc-600 dark:text-zinc-400'
+                  }`}
+                >
+                  {t('Wrong Only', 'শুধু ভুল')} ({activeQuestions.length - correctTotal})
+                </button>
+              </div>
+            </div>
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={startOfflineQuiz}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 px-4 py-2 text-xs font-semibold text-white"
+                className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 px-4 py-2 text-xs font-semibold text-white"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 {t('Retake Offline Quiz', 'পুনরায় দিন')}
@@ -999,54 +1026,63 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
               <button
                 type="button"
                 onClick={() => setPhase('setup')}
-                className="rounded-xl border border-zinc-200 dark:border-zinc-700 px-3.5 py-2 text-xs font-semibold"
+                className="min-h-[44px] rounded-xl border border-zinc-200 dark:border-zinc-700 px-3.5 py-2 text-xs font-semibold"
               >
                 {t('Change Subject', 'বিষয় পরিবর্তন')}
               </button>
             </div>
           </div>
 
-          <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
-            {activeQuestions.map((q, idx) => {
-              const userPick = answers[q.id];
-              const isCorrect = userPick === q.correctIndex;
-              const opts = isBn ? q.optionsBn : q.options;
-              return (
-                <div
-                  key={q.id}
-                  className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-4 space-y-2 text-xs"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <p className="font-semibold text-zinc-900 dark:text-zinc-100 leading-relaxed">
-                      {idx + 1}. {isBn ? q.questionBn : q.question}
+          {reviewQuestions.length === 0 ? (
+            <p className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+              {t(
+                'Perfect score! Zero wrong answers in this offline quiz.',
+                'শতভাগ সঠিক! এই অফলাইন কুইজে কোনো ভুল উত্তর নেই।'
+              )}
+            </p>
+          ) : (
+            <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
+              {reviewQuestions.map((q, idx) => {
+                const userPick = answers[q.id];
+                const isCorrect = userPick === q.correctIndex;
+                const opts = isBn ? q.optionsBn : q.options;
+                return (
+                  <div
+                    key={q.id}
+                    className="rounded-xl border border-zinc-200 dark:border-zinc-800 p-4 space-y-2 text-xs"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="font-semibold text-zinc-900 dark:text-zinc-100 leading-relaxed">
+                        {idx + 1}. {isBn ? q.questionBn : q.question}
+                      </p>
+                      <span
+                        className={`shrink-0 font-mono text-[11px] font-bold ${
+                          isCorrect
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        {isCorrect ? t('Correct', 'সঠিক') : t('Wrong', 'ভুল')}
+                      </span>
+                    </div>
+                    <p className="text-zinc-600 dark:text-zinc-400">
+                      {t('Your pick:', 'আপনার উত্তর:')}{' '}
+                      <span className="font-semibold">
+                        {userPick !== undefined ? opts[userPick] : t('Skipped', 'উত্তর দেওয়া হয়নি')}
+                      </span>{' '}
+                      · {t('Correct:', 'সঠিক:')}{' '}
+                      <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                        {opts[q.correctIndex]}
+                      </span>
                     </p>
-                    <span
-                      className={`shrink-0 rounded-md px-2 py-0.5 text-[11px] font-bold ${
-                        isCorrect
-                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                          : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
-                      }`}
-                    >
-                      {isCorrect ? t('Correct', 'সঠিক') : t('Wrong', 'ভুল')}
-                    </span>
+                    <p className="rounded-lg bg-zinc-50 dark:bg-zinc-900 px-3 py-2 text-zinc-600 dark:text-zinc-300 leading-relaxed">
+                      {isBn ? q.explanationBn : q.explanation}
+                    </p>
                   </div>
-                  <p className="text-zinc-600 dark:text-zinc-400">
-                    {t('Your pick:', 'আপনার উত্তর:')}{' '}
-                    <span className="font-semibold">
-                      {userPick !== undefined ? opts[userPick] : t('Skipped', 'উত্তর দেওয়া হয়নি')}
-                    </span>{' '}
-                    · {t('Correct:', 'সঠিক:')}{' '}
-                    <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                      {opts[q.correctIndex]}
-                    </span>
-                  </p>
-                  <p className="rounded-lg bg-zinc-50 dark:bg-zinc-900 px-3 py-2 text-zinc-600 dark:text-zinc-300 leading-relaxed">
-                    {isBn ? q.explanationBn : q.explanation}
-                  </p>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
     </section>

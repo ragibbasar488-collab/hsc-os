@@ -5,8 +5,11 @@
 ## Core Entry Points & /hsc/ Hubs
 - [Homepage](https://hsc-os.ai.studio/): Open Bangladesh HSC study notes, chapter formulas, preparation guides, and MCQ drills.
 - [HSC Central Hub](https://hsc-os.ai.studio/hsc): Main directory of HSC streams, papers, and exam formats.
-- [HSC 2027 Preparation](https://hsc-os.ai.studio/hsc-2027): Structured Bangladesh HSC 2027 study plan across all 9 Education Boards.
+- [HSC 2026 Final Revision](https://hsc-os.ai.studio/hsc-2026): Targeted final revision, high-yield CQ/MCQ clusters, and board exam strategy for HSC 2026 across all 11 Education Boards.
+- [HSC 2027 Preparation](https://hsc-os.ai.studio/hsc-2027): Structured Bangladesh HSC 2027 study plan across all 11 Education Boards.
 - [HSC Syllabus](https://hsc-os.ai.studio/hsc-syllabus): NCTB subject and paper marks breakdown across all streams.
+- [Official Board Results](https://hsc-os.ai.studio/hsc/board-result): Live official Bangladesh Education Board HSC, Alim, SSC & Dakhil result lookup with A4 PDF marksheet download.
+- [HSC GPA Calculator Guide](https://hsc-os.ai.studio/hsc/gpa-calculator): Bangladesh HSC grading scale, 4th-subject bonus rules, and Golden A+ calculation guide.
 - [Sitemap](https://hsc-os.ai.studio/sitemap.xml): Full canonical XML sitemap of public indexable study pages.
 - [Robots](https://hsc-os.ai.studio/robots.txt): Crawler directives and canonical sitemap declaration.
 

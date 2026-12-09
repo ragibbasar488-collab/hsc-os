@@ -1,7 +1,7 @@
 /* HSC Ultimate OS Service Worker — Push Alerts + Formula Vault & App Shell Offline Caching */
 
-const SHELL_CACHE = 'hsc-os-shell-v2';
-const FORMULA_CACHE = 'hsc-os-formula-vault-v2';
+const SHELL_CACHE = 'hsc-os-shell-v3';
+const FORMULA_CACHE = 'hsc-os-formula-vault-v3';
 const FORMULA_API_CACHE = 'hsc-os-formula-api-v1';
 const ALLOWED_CACHES = new Set([SHELL_CACHE, FORMULA_CACHE, FORMULA_API_CACHE]);
 
@@ -33,6 +33,7 @@ function isFormulaVaultAsset(url) {
     p.includes('hscBanglaTranslations') ||
     p.includes('AcademicHub') ||
     p.includes('OfflineQuiz') ||
+    p.includes('offlineQuizDb') ||
     p.includes('HscProMockTest') ||
     p.includes('hscMockTestBank') ||
     p.includes('publicSeoCatalog') ||

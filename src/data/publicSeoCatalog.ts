@@ -1124,6 +1124,77 @@ export const PUBLIC_HSC_HUBS: PublicHscHubItem[] = [
     schemaKind: 'Course',
   },
   {
+    path: '/hsc-2026',
+    category: 'Core Hub',
+    categoryBn: 'মূল গাইড',
+    stream: 'HSC 2026 Batch',
+    streamBn: 'HSC ২০২৬ ব্যাচ',
+    badge: 'HSC 2026 Bangladesh',
+    badgeBn: 'HSC ২০২৬ বাংলাদেশ',
+    seoTitle: 'HSC 2026 Final Suggestion, Syllabus, Routine & Revision Plan Bangladesh',
+    seoTitleBn: 'HSC ২০২৬ চূড়ান্ত সাজেশন, সিলেবাস, রুটিন ও রিভিশন প্ল্যান বাংলাদেশ',
+    seoDescription:
+      'Complete HSC 2026 revision hub for Science, Humanities & Business Studies students across all 11 Bangladesh Education Boards with board CQ/MCQ practice and GPA tools.',
+    seoDescriptionBn:
+      'বাংলাদেশের ১১টি শিক্ষা বোর্ডের HSC ২০২৬ পরীক্ষার্থীদের জন্য চূড়ান্ত রিভিশন প্ল্যান, অধ্যায়ভিত্তিক সৃজনশীল (CQ), MCQ ও ব্যবহারিক গাইড।',
+    keywords: [
+      'HSC 2026',
+      'HSC 2026 suggestion',
+      'HSC 2026 syllabus',
+      'HSC 2026 routine Bangladesh',
+      'HSC final preparation',
+      'এইচএসসি ২০২৬ সাজেশন',
+      'এইচএসসি ২০২৬ প্রস্তুতি',
+    ],
+    heading: 'HSC 2026 Final Revision, Suggestion & Exam Hub (Bangladesh)',
+    headingBn: 'HSC ২০২৬ চূড়ান্ত রিভিশন ও বোর্ড প্রস্তুতি গাইড (বাংলাদেশ)',
+    lead: 'Targeted final-phase preparation for HSC 2026 candidates across Dhaka, Chattogram, Rajshahi, Cumilla, Jashore, Sylhet, Barishal, Dinajpur, Mymensingh, Madrasah, and BTEB boards.',
+    leadBn: 'ঢাকা, চট্টগ্রাম, রাজশাহী, কুমিল্লা, যশোর, সিলেট, বরিশাল, দিনাজপুর, ময়মনসিংহ, মাদ্রাসা ও কারিগরি বোর্ডের HSC ২০২৬ পরীক্ষার্থীদের শেষ মুহূর্তের পূর্ণাঙ্গ প্রস্তুতি কেন্দ্র।',
+    syllabusCoverage: [
+      'High-Yield Chapters: Prioritized CQ and MCQ board question clusters for Physics, Chemistry, Higher Math, Biology, Accounting & ICT',
+      'Formula & Constant Vault: Offline-cached equation sheets and SI constants for fast pre-exam revision',
+      'Board Exam Countdown & Streak: Track daily mock tests and board result release schedules',
+    ],
+    syllabusCoverageBn: [
+      'গুরুত্বপূর্ণ অধ্যায়: পদার্থ, রসায়ন, উচ্চতর গণিত, জীববিজ্ঞান, হিসাববিজ্ঞান ও ICT-এর সর্বোচ্চ কমন উপযোগী টপিক',
+      'ফর্মুলা ও ধ্রুবক ভল্ট: ইন্টারনেট ছাড়াই শেষ মুহূর্তের দ্রুত সূত্র রিভিশন সুবিধা',
+      'অফলাইন MCQ ও বোর্ড রেজাল্ট: বোর্ড-মানের প্রশ্ন অনুশীলন ও ফলাফল চেক পোর্টাল',
+    ],
+    studyHighlights: [
+      {
+        title: 'Last 60 Days Board CQ Strategy',
+        titleBn: 'শেষ ৬০ দিনের বোর্ড সৃজনশীল (CQ) কৌশল',
+        detail: 'Practice solving 5 full Creative Questions cleanly within 150 minutes while reserving 25–30 minutes for MCQ accuracy.',
+        detailBn: 'নির্ধারিত ২ ঘণ্টা ৩০ মিনিটে ৫টি সৃজনশীল প্রশ্ন ও ২৫/৩০ মিনিটে MCQ নির্ভুলভাবে সমাধানের অনুশীলন করুন।',
+      },
+      {
+        title: 'Offline-Ready Model & MCQ Drills',
+        titleBn: 'অফলাইন MCQ ও মডেল টেস্ট অনুশীলন',
+        detail: 'Use pre-cached IndexedDB MCQ drills and answer breakdowns anywhere—even without steady internet connection.',
+        detailBn: 'দুর্বল ইন্টারনেটেও ডিভাইসে সংরক্ষিত অফলাইন কুইজ ভল্ট থেকে বিষয়ভিত্তিক প্র্যাকটিস চালিয়ে যান।',
+      },
+    ],
+    availabilityNote:
+      'Official HSC 2026 exam routine, admit card notices, and syllabus circulars are published exclusively by the Ministry of Education and NCTB (educationboard.gov.bd).',
+    availabilityNoteBn:
+      'বিঃদ্রঃ HSC ২০২৬ পরীক্ষার সরকারি রুটিন ও সিলেবাস-সংক্রান্ত চূড়ান্ত বিজ্ঞপ্তি শুধুমাত্র বাংলাদেশ শিক্ষাবোর্ড ও NCTB প্রকাশ করে।',
+    relatedLinks: [
+      { label: 'Official Board Result Check', labelBn: 'অফিসিয়াল বোর্ড রেজাল্ট', path: '/hsc/board-result' },
+      { label: 'HSC 2027 Preparation', labelBn: 'HSC ২০২৭ প্রস্তুতি', path: '/hsc-2027' },
+      { label: 'HSC GPA Calculator Guide', labelBn: 'HSC GPA গাইড', path: '/hsc/gpa-calculator' },
+      { label: 'HSC MCQ Hub', labelBn: 'MCQ অনুশীলন', path: '/hsc/mcq' },
+    ],
+    faqs: [
+      {
+        q: 'How can HSC 2026 students revise all Physics, Chemistry, and Math chapters quickly?',
+        qBn: 'HSC ২০২৬ পরীক্ষার্থীরা কীভাবে পদার্থবিজ্ঞান, রসায়ন ও গণিত দ্রুত রিভিশন করবে?',
+        a: 'Use the Formula Vault for equations, review board-standard CQ patterns, and solve timed offline MCQ drills chapter by chapter.',
+        aBn: 'Formula Vault থেকে মূল সূত্রগুলো ঝালিয়ে নিয়ে প্রতিটি অধ্যায়ের বোর্ড স্ট্যান্ডার্ড সৃজনশীল ও টাইমড অফলাইন MCQ অনুশীলন করুন।',
+      },
+    ],
+    schemaKind: 'Article',
+  },
+  {
     path: '/hsc-2027',
     category: 'Core Hub',
     categoryBn: 'মূল গাইড',
@@ -2423,6 +2494,78 @@ export const PUBLIC_HSC_HUBS: PublicHscHubItem[] = [
     schemaKind: 'LearningResource',
   },
   {
+    path: '/hsc/gpa-calculator',
+    category: 'Exam Format',
+    categoryBn: 'গ্রেডিং গাইড',
+    stream: 'All Streams · Bangladesh Boards',
+    streamBn: 'সকল বিভাগ · বাংলাদেশ শিক্ষাবোর্ড',
+    badge: 'HSC GPA & Golden A+',
+    badgeBn: 'HSC GPA ও গোল্ডেন A+',
+    seoTitle: 'HSC GPA Calculator & Grading System Bangladesh (Golden A+ Rules)',
+    seoTitleBn: 'HSC GPA হিসাব ও গ্রেডিং সিস্টেম বাংলাদেশ (গোল্ডেন A+ নিয়ম)',
+    seoDescription:
+      'Learn how Bangladesh HSC GPA 5.00 and Golden A+ are calculated with 4th subject bonus rules, pass marks for CQ/MCQ/Practical, and subject grade points.',
+    seoDescriptionBn:
+      'বাংলাদেশ শিক্ষাবোর্ডের নিয়ম অনুযায়ী ৪র্থ বিষয়সহ HSC GPA ৫.০০ ও গোল্ডেন A+ নির্ণয় পদ্ধতি, CQ-MCQ-ব্যবহারিক আলাদা পাশ নম্বর ও গ্রেড পয়েন্ট চার্ট।',
+    keywords: [
+      'HSC GPA calculator',
+      'HSC Golden A+ rules',
+      'HSC grading system Bangladesh',
+      'HSC 4th subject GPA calculation',
+      'HSC pass marks CQ MCQ practical',
+      'এইচএসসি জিপিএ হিসাব',
+      'গোল্ডেন এ প্লাস নিয়ম',
+    ],
+    heading: 'HSC GPA Calculator Guide & Bangladesh Grading System',
+    headingBn: 'HSC GPA নির্ণয় পদ্ধতি ও বাংলাদেশ বোর্ড গ্রেডিং গাইড',
+    lead: 'Understand official Bangladesh Education Board GPA calculation, compulsory 4th-subject bonus above GP 2.00, Golden A+ eligibility, and separate pass marks across Theory, MCQ, and Practical.',
+    leadBn: 'বাংলাদেশ শিক্ষাবোর্ডের নিয়ম অনুযায়ী মূল বিষয়ের সাথে ৪র্থ বিষয়ের অতিরিক্ত পয়েন্ট (২.০০-এর বেশি অংশ) যোগ করে কীভাবে চূড়ান্ত HSC GPA ও গোল্ডেন A+ হিসাব করা হয় তা জানুন।',
+    syllabusCoverage: [
+      'A+ (80–100%): 5.00 GP · A (70–79%): 4.00 GP · A- (60–69%): 3.50 GP · B (50–59%): 3.00 GP · C (40–49%): 2.00 GP · D (33–39%): 1.00 GP',
+      '4th Subject Rule: Only grade points above 2.00 (i.e. GP minus 2.00) from your optional 4th subject add to the total before dividing by 6 main subjects.',
+      'Separate Pass Rule: You must score at least 33% individually in Creative (CQ), MCQ, and Practical components to avoid an F grade in a subject.',
+      'Golden A+ Meaning: Obtaining A+ (GP 5.00) in every single compulsory and group subject individually without needing the 4th-subject boost.',
+    ],
+    syllabusCoverageBn: [
+      'গ্রেড স্কেল: A+ (৮০–১০০% = ৫.০০), A (৭০–৭৯% = ৪.০০), A- (৬০–৬৯% = ৩.৫০), B (৫০–৫৯% = ৩.০০), C (৪০–৪৯% = ২.০০), D (৩৩–৩৯% = ১.০০)',
+      '৪র্থ বিষয় নিয়ম: ঐচ্ছিক বিষয়ে প্রাপ্ত পয়েন্ট থেকে ২.০০ বিয়োগ করে অবশিষ্ট অংশ ৬টি মূল বিষয়ের মোট পয়েন্টের সাথে যোগ করে ৬ দিয়ে ভাগ করা হয়।',
+      'আলাদা পাশ নিয়ম: সৃজনশীল (CQ), নৈর্ব্যক্তিক (MCQ) এবং ব্যবহারিক—তিন অংশেই আলাদাভাবে অন্তত ৩৩% নম্বর পেতে হবে।',
+      'গোল্ডেন A+: ৪র্থ বিষয়ের সাহায্য ছাড়াই মূল প্রতিটি বিষয়ে আলাদাভাবে A+ (৫.০০) পেলে তাকে গোল্ডেন A+ বলা হয়।',
+    ],
+    studyHighlights: [
+      {
+        title: 'Live Built-In GPA Simulator Inside Workspace',
+        titleBn: 'ওয়ার্কস্পেসে লাইভ HSC GPA ক্যালকুলেটর',
+        detail: 'Sign in to use the Academic Hub GPA calculator with 1st + 2nd paper averaging and automatic 4th-subject optimization.',
+        detailBn: 'সাইন ইন করে Academic Hub-এর লাইভ GPA ক্যালকুলেটরে ১ম ও ২য় পত্রের গড় নম্বর দিয়ে তাৎক্ষণিক GPA হিসাব করুন।',
+      },
+      {
+        title: 'Two-Paper Combined Pass Verification',
+        titleBn: '১ম ও ২য় পত্র যৌথ পাশ ও আলাদা অংশ যাচাই',
+        detail: 'For two-paper subjects (200 total marks), Bangladesh boards combine Paper 1 + Paper 2 CQ totals, MCQ totals, and Practical totals cleanly.',
+        detailBn: '২০০ নম্বরের দুই পত্রের বিষয়ে ১ম ও ২য় পত্রের CQ, MCQ এবং ব্যবহারিক আলাদাভাবে যোগ করে ৩৩% পাশ হিসাব করা হয়।',
+      },
+    ],
+    availabilityNote:
+      'Interactive HSC GPA & target score planning is built into the free Academic Hub workspace.',
+    availabilityNoteBn:
+      'Academic Hub-এ লগইন করে বিনামূল্যে ইন্টারেক্টিভ HSC GPA ক্যালকুলেটর ব্যবহার করতে পারবেন।',
+    relatedLinks: [
+      { label: 'Official Board Result Check', labelBn: 'বোর্ড রেজাল্ট চেক', path: '/hsc/board-result' },
+      { label: 'HSC 2026 Hub', labelBn: 'HSC ২০২৬ গাইড', path: '/hsc-2026' },
+      { label: 'HSC Syllabus & Marks', labelBn: 'সিলেবাস ও নম্বর বণ্টন', path: '/hsc-syllabus' },
+    ],
+    faqs: [
+      {
+        q: 'How do you calculate HSC GPA with the 4th (optional) subject in Bangladesh?',
+        qBn: 'বাংলাদেশে ৪র্থ বিষয়সহ HSC GPA কীভাবে হিসাব করা হয়?',
+        a: 'Sum the grade points of your 6 main subjects, add (4th subject GP - 2.00) if positive, and divide the total by 6 (capped at 5.00).',
+        aBn: '৬টি মূল বিষয়ের গ্রেড পয়েন্ট যোগ করে তার সাথে ৪র্থ বিষয়ের পয়েন্ট থেকে ২.০০ বাদ দিয়ে বাকি অংশ যোগ করুন এবং ৬ দিয়ে ভাগ করুন (সর্বোচ্চ ৫.০০)।',
+      },
+    ],
+    schemaKind: 'LearningResource',
+  },
+  {
     path: '/hsc/board-result',
     category: 'Exam Format',
     categoryBn: 'ফলাফল কেন্দ্র',
@@ -2588,8 +2731,11 @@ export function matchPublicSeoRoute(rawPathname: string): ResolvedSeoRoute | nul
         'HSC Bangladesh',
         'HSC 2027',
         'HSC 2026',
+        'HSC suggestion 2026',
+        'HSC routine Bangladesh',
         'HSC result check Bangladesh',
         'HSC marksheet download',
+        'HSC GPA calculator',
         'HSC study platform',
         'HSC Physics',
         'HSC Chemistry',
@@ -2601,8 +2747,14 @@ export function matchPublicSeoRoute(rawPathname: string): ResolvedSeoRoute | nul
         'HSC Humanities',
         'HSC Business Studies',
         'NCTB HSC syllabus',
+        'HSC practical khata',
+        'Dhaka Education Board HSC',
         'এইচএসসি প্রস্তুতি',
+        'এইচএসসি সিলেবাস ২০২৬ ২০২৭',
+        'এইচএসসি সাজেশন',
         'এইচএসসি রেজাল্ট',
+        'এইচএসসি মার্কশিট ডাউনলোড',
+        'এইচএসসি জিপিএ হিসাব',
       ],
       breadcrumbs: [{ name: 'Home', nameBn: 'হোম', url: `${CANONICAL_ORIGIN}/` }],
     };
@@ -2840,14 +2992,26 @@ export const HOME_FAQS: PublicGuideFaq[] = [
   {
     q: 'Can students revise HSC formulas, periodic table data, and MCQ quizzes offline?',
     qBn: 'ইন্টারনেট ছাড়া অফলাইনে কি HSC সূত্র, পর্যায় সারণি ও MCQ প্র্যাকটিস করা যায়?',
-    a: 'Yes. HSC Ultimate OS caches the Formula Vault, SI constants, 118-element Periodic Table, GPA calculator, and Offline Quiz practice sets locally via Service Worker and browser storage so revision works even without active internet.',
-    aBn: 'হ্যাঁ। সার্ভিস ওয়ার্কার ও লোকাল স্টোরেজের মাধ্যমে Formula Vault, ধ্রুবক তালিকা, ১১৮ মৌলের পর্যায় সারণি, GPA ক্যালকুলেটর এবং অফলাইন MCQ কুইজ ইন্টারনেট ছাড়াই অনুশীলন করা যায়।',
+    a: 'Yes. HSC Ultimate OS stores bundled HSC MCQ question banks and local quiz scores inside IndexedDB alongside Service Worker caching for the Formula Vault, SI constants, 118-element Periodic Table, and GPA calculator so revision works smoothly without steady internet.',
+    aBn: 'হ্যাঁ। IndexedDB ও সার্ভিস ওয়ার্কারের মাধ্যমে অফলাইন MCQ প্রশ্নভাণ্ডার, কুইজ স্কোর, Formula Vault, ধ্রুবক তালিকা, পর্যায় সারণি ও GPA ক্যালকুলেটর ইন্টারনেট ছাড়াই ব্যবহার করা যায়।',
   },
   {
-    q: 'Does HSC Ultimate OS include HSC 2027 syllabus roadmaps and practical exam guides?',
-    qBn: 'HSC ২০২৭ সিলেবাস রোডম্যাপ ও ব্যবহারিক পরীক্ষার গাইড কি এখানে রয়েছে?',
-    a: 'Yes. Students can follow dedicated HSC 2027 & NCTB syllabus guides, chapter-by-chapter CQ and MCQ breakdowns, and printable practical experiment sheets with apparatus lists, formulas, and viva questions across Physics, Chemistry, Biology, Higher Math, and ICT.',
-    aBn: 'হ্যাঁ। এখানে HSC ২০২৭ ও NCTB সিলেবাস রোডম্যাপ, অধ্যায়ভিত্তিক সৃজনশীল (CQ) ও MCQ কৌশল এবং পদার্থ, রসায়ন, জীববিজ্ঞান, উচ্চতর গণিত ও ICT-এর পূর্ণাঙ্গ ব্যবহারিক গাইড ও ভাইভা প্রশ্ন রয়েছে।',
+    q: 'Does HSC Ultimate OS include HSC 2026 & HSC 2027 roadmaps, GPA rules, and practical guides?',
+    qBn: 'HSC ২০২৬ ও ২০২৭ রোডম্যাপ, GPA হিসাব ও ব্যবহারিক গাইড কি এখানে রয়েছে?',
+    a: 'Yes. Students get dedicated HSC 2026 final revision and HSC 2027 syllabus roadmaps, official Bangladesh GPA 5.00 / 4th-subject calculation guides (/hsc/gpa-calculator), chapter-by-chapter CQ and MCQ strategies, and printable practical experiment sheets.',
+    aBn: 'হ্যাঁ। এখানে HSC ২০২৬ ও ২০২৭ রোডম্যাপ, ৪র্থ বিষয়সহ অফিসিয়াল GPA ৫.০০ হিসাবের গাইড (/hsc/gpa-calculator), অধ্যায়ভিত্তিক সৃজনশীল (CQ) ও MCQ কৌশল এবং পূর্ণাঙ্গ ব্যবহারিক গাইড ও ভাইভা প্রশ্ন রয়েছে।',
+  },
+  {
+    q: 'Which Bangladesh Education Boards are supported for HSC preparation and results?',
+    qBn: 'বাংলাদেশের কোন কোন শিক্ষা বোর্ডের শিক্ষার্থীরা এই প্ল্যাটফর্ম ব্যবহার করতে পারবে?',
+    a: 'All 11 Bangladesh Education Boards are covered: Dhaka, Chattogram, Rajshahi, Cumilla, Jashore, Sylhet, Barishal, Dinajpur, Mymensingh, Bangladesh Madrasah Education Board (Alim), and Bangladesh Technical Education Board (BTEB).',
+    aBn: 'বাংলাদেশের সকল ১১টি শিক্ষা বোর্ড—ঢাকা, চট্টগ্রাম, রাজশাহী, কুমিল্লা, যশোর, সিলেট, বরিশাল, দিনাজপুর, ময়মনসিংহ, মাদ্রাসা (আলিম) ও কারিগরি (BTEB)—সকল শিক্ষার্থীর জন্য সম্পূর্ণ কার্যকর।',
+  },
+  {
+    q: 'Is HSC Ultimate OS free and available as an Android app as well as web?',
+    qBn: 'HSC Ultimate OS কি বিনামূল্যে ওয়েব ও অ্যান্ড্রয়েড অ্যাপ দুইভাবেই ব্যবহার করা যায়?',
+    a: 'Yes. Open study guides, official board result checks, public MCQ practice, and core tools work free on any browser or via the official Android APK download, with bilingual Bangla and English switching.',
+    aBn: 'হ্যাঁ। বাংলা ও ইংরেজি দুই ভাষাতেই সকল ওপেন স্টাডি গাইড, বোর্ড রেজাল্ট, পাবলিক MCQ ও মূল ফিচারগুলো ব্রাউজার এবং অফিসিয়াল অ্যান্ড্রয়েড অ্যাপ (.apk) থেকে বিনামূল্যে ব্যবহার করা যায়।',
   },
 ];
 
@@ -2858,7 +3022,7 @@ export function buildJsonLdGraph(route: ResolvedSeoRoute): Record<string, unknow
       '@id': `${CANONICAL_ORIGIN}/#organization`,
       name: 'HSC Ultimate OS',
       url: `${CANONICAL_ORIGIN}/`,
-      logo: `${CANONICAL_ORIGIN}/hsc-logo.svg`,
+      logo: `${CANONICAL_ORIGIN}/pwa-512x512.png`,
       areaServed: {
         '@type': 'Country',
         name: 'Bangladesh',
@@ -2869,6 +3033,7 @@ export function buildJsonLdGraph(route: ResolvedSeoRoute): Record<string, unknow
         'HSC Science, Humanities & Business Studies',
         'Official Bangladesh Education Board Results',
         'HSC Bangla, English & ICT',
+        'HSC GPA & Grading System Bangladesh',
       ],
     },
     {
@@ -2876,7 +3041,7 @@ export function buildJsonLdGraph(route: ResolvedSeoRoute): Record<string, unknow
       '@id': `${CANONICAL_ORIGIN}/#website`,
       url: `${CANONICAL_ORIGIN}/`,
       name: 'HSC Ultimate OS',
-      alternateName: ['HSC Ultimate', 'HSC UOS', 'HSC OS Bangladesh'],
+      alternateName: ['HSC Ultimate', 'HSC UOS', 'HSC OS Bangladesh', 'এইচএসসি আলটিমেট ওএস'],
       inLanguage: ['en', 'bn'],
       publisher: { '@id': `${CANONICAL_ORIGIN}/#organization` },
       potentialAction: {
@@ -2901,12 +3066,16 @@ export function buildJsonLdGraph(route: ResolvedSeoRoute): Record<string, unknow
 
   if (route.kind === 'home') {
     graph.push({
-      '@type': 'WebApplication',
+      '@type': ['WebApplication', 'SoftwareApplication'],
       '@id': `${CANONICAL_ORIGIN}/#webapp`,
       name: 'HSC Ultimate OS',
+      alternateName: ['HSC Ultimate', 'HSC UOS', 'HSC OS Bangladesh'],
       url: `${CANONICAL_ORIGIN}/`,
+      downloadUrl: `${CANONICAL_ORIGIN}/download/android`,
+      screenshot: `${CANONICAL_ORIGIN}/hsc-students-study.png`,
+      softwareVersion: '1.0.0',
       applicationCategory: 'EducationalApplication',
-      operatingSystem: 'All',
+      operatingSystem: 'Android, Web',
       inLanguage: ['en', 'bn'],
       description: route.description,
       provider: { '@id': `${CANONICAL_ORIGIN}/#organization` },
@@ -2915,6 +3084,25 @@ export function buildJsonLdGraph(route: ResolvedSeoRoute): Record<string, unknow
         price: '0',
         priceCurrency: 'USD',
       },
+    });
+    graph.push({
+      '@type': 'ItemList',
+      name: 'Bangladesh HSC Core Study Hubs',
+      itemListOrder: 'https://schema.org/ItemListOrderAscending',
+      itemListElement: [
+        { '@type': 'ListItem', position: 1, name: 'HSC Central Study Hub', url: `${CANONICAL_ORIGIN}/hsc` },
+        { '@type': 'ListItem', position: 2, name: 'Official HSC & SSC Board Result Checker', url: `${CANONICAL_ORIGIN}/hsc/board-result` },
+        { '@type': 'ListItem', position: 3, name: 'HSC 2026 Final Revision & Suggestions', url: `${CANONICAL_ORIGIN}/hsc-2026` },
+        { '@type': 'ListItem', position: 4, name: 'HSC 2027 Preparation Roadmap', url: `${CANONICAL_ORIGIN}/hsc-2027` },
+        { '@type': 'ListItem', position: 5, name: 'Complete NCTB HSC Syllabus', url: `${CANONICAL_ORIGIN}/hsc-syllabus` },
+        { '@type': 'ListItem', position: 6, name: 'HSC Physics 1st & 2nd Paper', url: `${CANONICAL_ORIGIN}/hsc/physics` },
+        { '@type': 'ListItem', position: 7, name: 'HSC Chemistry 1st & 2nd Paper', url: `${CANONICAL_ORIGIN}/hsc/chemistry` },
+        { '@type': 'ListItem', position: 8, name: 'HSC Higher Mathematics', url: `${CANONICAL_ORIGIN}/hsc/higher-mathematics` },
+        { '@type': 'ListItem', position: 9, name: 'HSC Biology', url: `${CANONICAL_ORIGIN}/hsc/biology` },
+        { '@type': 'ListItem', position: 10, name: 'HSC ICT Guide', url: `${CANONICAL_ORIGIN}/hsc/ict` },
+        { '@type': 'ListItem', position: 11, name: 'HSC MCQ Practice Hub', url: `${CANONICAL_ORIGIN}/hsc/mcq` },
+        { '@type': 'ListItem', position: 12, name: 'HSC GPA Calculator & Grading Rules', url: `${CANONICAL_ORIGIN}/hsc/gpa-calculator` },
+      ],
     });
     graph.push({
       '@type': 'FAQPage',
@@ -2978,10 +3166,11 @@ export function buildJsonLdGraph(route: ResolvedSeoRoute): Record<string, unknow
   } else if ((route.kind === 'resource' || route.kind === 'mcq') && (route.resource || route.mcq)) {
     const item = route.resource || route.mcq!;
     graph.push({
-      '@type': 'LearningResource',
+      '@type': route.kind === 'mcq' ? ['LearningResource', 'Quiz'] : 'LearningResource',
       name: item.title,
       description: item.intro,
       learningResourceType: route.kind === 'mcq' ? 'Interactive Quiz' : 'Study Resource',
+      educationalUse: route.kind === 'mcq' ? 'practice quiz' : 'study guide',
       educationalLevel: 'Higher Secondary Certificate (HSC Bangladesh)',
       inLanguage: ['en', 'bn'],
       url: route.canonicalUrl,
@@ -3049,6 +3238,7 @@ export function buildSsrNoscriptSummary(route: ResolvedSeoRoute): string {
   const safeDesc = escapeHtmlText(route.description);
   const quickLinks = [
     { label: 'HSC Hub', href: '/hsc' },
+    { label: 'HSC 2026 Hub', href: '/hsc-2026' },
     { label: 'HSC 2027 Guide', href: '/hsc-2027' },
     { label: 'HSC Syllabus', href: '/hsc-syllabus' },
     { label: 'HSC Physics', href: '/hsc/physics' },
@@ -3061,14 +3251,24 @@ export function buildSsrNoscriptSummary(route: ResolvedSeoRoute): string {
     { label: 'HSC Humanities', href: '/hsc/humanities' },
     { label: 'HSC Business Studies', href: '/hsc/business-studies' },
     { label: 'HSC MCQ Practice', href: '/hsc/mcq' },
+    { label: 'HSC CQ Guide', href: '/hsc/cq' },
     { label: 'HSC Practical Guides', href: '/hsc/practical' },
+    { label: 'HSC GPA Calculator Guide', href: '/hsc/gpa-calculator' },
     { label: 'Official Board Result Check', href: '/hsc/board-result' },
   ]
     .map((l) => `<a href="${l.href}">${escapeHtmlText(l.label)}</a>`)
     .join(' · ');
 
   let extraSection = '';
-  if (route.kind === 'hsc_hub' && route.hscHub) {
+  if (route.kind === 'home') {
+    const faqMarkup = HOME_FAQS.map(
+      (f) => `<article><h3>${escapeHtmlText(f.q)}</h3><p>${escapeHtmlText(f.a)}</p></article>`
+    ).join('');
+    extraSection =
+      '<section><h2>Bangladesh NCTB HSC 2026 &amp; 2027 Study Portal (Science, Humanities &amp; Business Studies)</h2>' +
+      '<p>Free HSC chapter notes, physics/chemistry/higher math formulas, offline IndexedDB MCQ practice tests, practical khata guides, GPA calculator rules, and live Bangladesh Education Board result &amp; marksheet verification across Dhaka, Chattogram, Rajshahi, Cumilla, Jashore, Sylhet, Barishal, Dinajpur, Mymensingh, Madrasah, and BTEB.</p>' +
+      `<h2>Frequently Asked Questions</h2>${faqMarkup}</section>`;
+  } else if (route.kind === 'hsc_hub' && route.hscHub) {
     const listItems = route.hscHub.syllabusCoverage
       .map((item) => `<li>${escapeHtmlText(item)}</li>`)
       .join('');
