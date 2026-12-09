@@ -1,0 +1,2 @@
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/web-CiC3cFCj.js","assets/dist-BtfAZAro.js"])))=>i.map(i=>d[i]);
+import{r as e}from"./dist-BtfAZAro.js";import{t}from"./preload-helper-7y9sWmk5.js";var n=e(`App`,{web:()=>t(()=>import(`./web-CiC3cFCj.js`).then(e=>new e.AppWeb),__vite__mapDeps([0,1]))});export{n as App};

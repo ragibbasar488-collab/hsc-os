@@ -922,6 +922,38 @@ export function PublicSeoPortal({
                   )
                 )}
               </div>
+
+              {/* Dedicated 1st & 2nd Paper Directory (Bangla, English, Physics, Chemistry, Biology, Higher Math) */}
+              <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/40 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="font-display text-sm font-bold text-zinc-950 dark:text-zinc-50">
+                    {isBn
+                      ? '১ম ও ২য় পত্র ডেডিকেটেড পাতা (বাংলা, ইংরেজি ও বিজ্ঞান)'
+                      : 'Dedicated 1st & 2nd Paper Hubs (Bangla, English & Science)'}
+                  </h3>
+                  <span className="text-[11px] font-mono text-zinc-600 dark:text-zinc-400">
+                    {isBn ? 'NCTB ১ম ও ২য় পত্র' : 'NCTB Paper-by-Paper'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+                  {PUBLIC_HSC_HUBS.filter((h) => h.path.endsWith('/1st-paper') || h.path.endsWith('/2nd-paper')).map(
+                    (paperHub) => (
+                      <a
+                        key={paperHub.path}
+                        href={paperHub.path}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          navigate(paperHub.path);
+                        }}
+                        className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3 py-2.5 hover:border-violet-500 transition-colors flex items-center justify-between gap-2 text-xs font-medium text-zinc-900 dark:text-zinc-100"
+                      >
+                        <span className="truncate">{isBn ? paperHub.badgeBn : paperHub.badge}</span>
+                        <ArrowRight className="h-3 w-3 shrink-0 text-violet-500" />
+                      </a>
+                    )
+                  )}
+                </div>
+              </div>
             </section>
 
             {/* Public Subject Catalog */}
@@ -1889,6 +1921,36 @@ export function PublicSeoPortal({
               className="hover:text-violet-600"
             >
               {isBn ? 'HSC সিলেবাস' : 'HSC Syllabus'}
+            </a>
+            <a
+              href="/hsc/science"
+              onClick={(e) => {
+                e.preventDefault();
+                navigate('/hsc/science');
+              }}
+              className="hover:text-violet-600"
+            >
+              {isBn ? 'HSC বিজ্ঞান' : 'HSC Science'}
+            </a>
+            <a
+              href="/hsc/bangla/1st-paper"
+              onClick={(e) => {
+                e.preventDefault();
+                navigate('/hsc/bangla/1st-paper');
+              }}
+              className="hover:text-violet-600"
+            >
+              {isBn ? 'বাংলা ১ম ও ২য়' : 'Bangla 1st/2nd'}
+            </a>
+            <a
+              href="/hsc/english/1st-paper"
+              onClick={(e) => {
+                e.preventDefault();
+                navigate('/hsc/english/1st-paper');
+              }}
+              className="hover:text-violet-600"
+            >
+              {isBn ? 'ইংরেজি ১ম ও ২য়' : 'English 1st/2nd'}
             </a>
             <a
               href="/hsc/gpa-calculator"

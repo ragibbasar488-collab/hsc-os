@@ -200,7 +200,12 @@ export default function App() {
     void import('@capacitor/app')
       .then(async ({ App: CapApp }) => {
         const handle = await CapApp.addListener('backButton', ({ canGoBack }) => {
-          if (canGoBack || window.history.length > 1) {
+          const backEvent = new CustomEvent('hsc-os-back', { cancelable: true });
+          window.dispatchEvent(backEvent);
+          if (backEvent.defaultPrevented) {
+            return;
+          }
+          if (canGoBack) {
             window.history.back();
           } else {
             void CapApp.exitApp();

@@ -8,6 +8,7 @@
   "display": "standalone",
   "theme_color": "#7c3aed",
   "background_color": "#09090b",
+  "categories": ["education", "books", "productivity"],
   "icons": [
     {
       "src": "/pwa-192x192.png",
@@ -26,6 +27,36 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "HSC Study Hub",
+      "short_name": "Study Hub",
+      "description": "Open HSC chapter guides, formulas, and offline MCQ practice",
+      "url": "/?tab=hub",
+      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Formula Vault",
+      "short_name": "Formulas",
+      "description": "Access offline Physics, Chemistry, and Higher Math formulas",
+      "url": "/?tab=formulas",
+      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Official Board Results",
+      "short_name": "Results",
+      "description": "Check Bangladesh HSC Education Board results and GPA",
+      "url": "/?tab=results",
+      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Study Feed",
+      "short_name": "Feed",
+      "description": "View batch study notes, notices, and peer discussions",
+      "url": "/?tab=feed",
+      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192", "type": "image/png" }]
     }
   ]
 }

@@ -28,6 +28,18 @@ service firebase.storage {
         && request.auth.token.gender_verified_status == 'verified';
     }
 
+    function isValidOwnerSegment(uid) {
+      return uid.size() >= 1
+        && uid.size() <= 128
+        && uid.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidThreadSegment(threadId) {
+      return threadId.size() >= 3
+        && threadId.size() <= 260
+        && threadId.matches('^[a-zA-Z0-9_\\-]+__[a-zA-Z0-9_\\-]+$');
+    }
+
     function isValidFileName(fileName) {
       return fileName.size() >= 1
         && fileName.size() <= 180
@@ -45,8 +57,9 @@ service firebase.storage {
 
     // Batch chat attachments: approved members or Admins only (never unapproved/pending sign-ins)
     match /student-files/batch/{ownerUid}/{fileName} {
-      allow read: if isApprovedClaim() && isValidFileName(fileName);
+      allow read: if isApprovedClaim() && isValidOwnerSegment(ownerUid) && isValidFileName(fileName);
       allow write: if isApprovedClaim()
+        && isValidOwnerSegment(ownerUid)
         && request.auth.uid == ownerUid
         && isValidFileName(fileName)
         && isAllowedStudentFile();
@@ -55,8 +68,10 @@ service firebase.storage {
     // Gender-segregated group attachments: strictly approved + matching gender + verified claim (or Admin)
     match /student-files/male_group/{ownerUid}/{fileName} {
       allow read: if (isAdminClaim() || hasVerifiedGenderClaim('male'))
+        && isValidOwnerSegment(ownerUid)
         && isValidFileName(fileName);
       allow write: if (isAdminClaim() || hasVerifiedGenderClaim('male'))
+        && isValidOwnerSegment(ownerUid)
         && request.auth.uid == ownerUid
         && isValidFileName(fileName)
         && isAllowedStudentFile();
@@ -64,8 +79,10 @@ service firebase.storage {
 
     match /student-files/female_group/{ownerUid}/{fileName} {
       allow read: if (isAdminClaim() || hasVerifiedGenderClaim('female'))
+        && isValidOwnerSegment(ownerUid)
         && isValidFileName(fileName);
       allow write: if (isAdminClaim() || hasVerifiedGenderClaim('female'))
+        && isValidOwnerSegment(ownerUid)
         && request.auth.uid == ownerUid
         && isValidFileName(fileName)
         && isAllowedStudentFile();
@@ -74,9 +91,11 @@ service firebase.storage {
     // Private owner-only uploads (verification selfies & private docs): owner or Admin only
     match /student-files/private/{ownerUid}/{fileName} {
       allow read: if isSignedIn()
+        && isValidOwnerSegment(ownerUid)
         && isValidFileName(fileName)
         && (request.auth.uid == ownerUid || isAdminClaim());
       allow write: if isSignedIn()
+        && isValidOwnerSegment(ownerUid)
         && request.auth.uid == ownerUid
         && isValidFileName(fileName)
         && isAllowedStudentFile();
@@ -86,7 +105,7 @@ service firebase.storage {
     // (Named Firestore database cross-service lookups are not supported in Storage rules;
     // primary live DM attachment authorization is verified server-side against Firestore via /api/files/*)
     match /student-files/dm/{threadId}/{ownerUid}/{fileName} {
-      allow read: if isValidFileName(fileName) && (
+      allow read: if isValidThreadSegment(threadId) && isValidOwnerSegment(ownerUid) && isValidFileName(fileName) && (
         isAdminClaim() || (
           isApprovedClaim()
           && request.auth.token.dm_threads is list
@@ -94,7 +113,9 @@ service firebase.storage {
           && request.auth.uid in threadId.split('__')
         )
       );
-      allow write: if isValidFileName(fileName)
+      allow write: if isValidThreadSegment(threadId)
+        && isValidOwnerSegment(ownerUid)
+        && isValidFileName(fileName)
         && request.auth.uid == ownerUid
         && isAllowedStudentFile()
         && (

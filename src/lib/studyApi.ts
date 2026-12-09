@@ -72,7 +72,12 @@ async function authedJsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export function fetchStudySummary(): Promise<StudySummaryResponse> {
-  return authedJsonFetch<StudySummaryResponse>('/api/study/summary');
+  const uid = firebaseAuth.currentUser?.uid || 'anon';
+  return authedJsonFetch<StudySummaryResponse>('/api/study/summary', {
+    headers: {
+      'X-HSC-User-Scope': uid,
+    },
+  });
 }
 
 export function toggleSavedFormulaSql(payload: {

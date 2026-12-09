@@ -1,8 +1,8 @@
 /* HSC Ultimate OS Service Worker — Push Alerts + Formula Vault & App Shell Offline Caching */
 
-const SHELL_CACHE = 'hsc-os-shell-v3';
-const FORMULA_CACHE = 'hsc-os-formula-vault-v3';
-const FORMULA_API_CACHE = 'hsc-os-formula-api-v1';
+const SHELL_CACHE = 'hsc-os-shell-v4';
+const FORMULA_CACHE = 'hsc-os-formula-vault-v4';
+const FORMULA_API_CACHE = 'hsc-os-formula-api-v2';
 const ALLOWED_CACHES = new Set([SHELL_CACHE, FORMULA_CACHE, FORMULA_API_CACHE]);
 
 const SHELL_PRECACHE_URLS = ['/', '/manifest.webmanifest', '/hsc-logo.svg', '/pwa-192x192.png'];
@@ -19,7 +19,8 @@ function isBypassPath(pathname) {
     pathname.startsWith('/node_modules/') ||
     pathname.startsWith('/ws/') ||
     pathname.startsWith('/api/ai/') ||
-    pathname.startsWith('/api/push/')
+    pathname.startsWith('/api/push/') ||
+    pathname.startsWith('/api/security/')
   );
 }
 
@@ -200,19 +201,23 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-First for Formula Vault study summary API so saved formulas stay available offline
+  // Network-First for Formula Vault study summary API partitioned strictly per user scope
   if (sameOrigin && url.pathname === '/api/study/summary') {
+    const rawScope = (request.headers.get('X-HSC-User-Scope') || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+    const cacheKey = rawScope ? `/api/study/summary?scope=${rawScope}` : null;
     event.respondWith(
       caches.open(FORMULA_API_CACHE).then(async (cache) => {
         try {
           const networkRes = await fetch(request);
-          if (networkRes && networkRes.ok) {
-            await cache.put('/api/study/summary', networkRes.clone());
+          if (networkRes && networkRes.ok && cacheKey) {
+            await cache.put(cacheKey, networkRes.clone());
           }
           return networkRes;
         } catch {
-          const cached = await cache.match('/api/study/summary');
-          if (cached) return cached;
+          if (cacheKey) {
+            const cached = await cache.match(cacheKey);
+            if (cached) return cached;
+          }
           return new Response(
             JSON.stringify({
               sqlConfigured: false,

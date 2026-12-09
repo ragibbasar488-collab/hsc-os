@@ -45,9 +45,12 @@ import {
   showDeviceNotification,
   type AppPopupNotification,
 } from './components/NotificationCenter';
-import { PublicSeoPortal } from './components/PublicSeoPortal';
 import { ReadingProgressBar } from './components/ReadingProgressBar';
 import { SponsorAdBanner } from './components/SponsorAdBanner';
+
+const PublicSeoPortal = lazy(() =>
+  import('./components/PublicSeoPortal').then((m) => ({ default: m.PublicSeoPortal }))
+);
 import type { BioModelKey, LabModule } from './components/ThreeLabView';
 import { recordHydrationTiming, recordMountTiming } from './lib/perfDiagnostics';
 import { usePWAInstall } from './hooks/usePWAInstall';
@@ -1766,6 +1769,80 @@ export default function AuthenticatedApp({
     [handleMarkNotificationRead, focusMode, openProfile]
   );
 
+  const backHandlerStateRef = useRef({
+    isFullyReady,
+    authScreenMode,
+    spotlightOpen,
+    downloadAppOpen,
+    interstitialOpen,
+    activeTab,
+    dmPeerId,
+    profileUserId,
+    currentUserId: currentUser?.id || null,
+    focusMode,
+  });
+  backHandlerStateRef.current = {
+    isFullyReady,
+    authScreenMode,
+    spotlightOpen,
+    downloadAppOpen,
+    interstitialOpen,
+    activeTab,
+    dmPeerId,
+    profileUserId,
+    currentUserId: currentUser?.id || null,
+    focusMode,
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || backgroundProbeOnly) return;
+    const handleHardwareBack = (event: Event) => {
+      const s = backHandlerStateRef.current;
+      if (!s.isFullyReady) {
+        if (s.authScreenMode) {
+          event.preventDefault();
+          setAuthScreenMode(null);
+          onBackToPublic?.();
+        }
+        return;
+      }
+      if (s.spotlightOpen) {
+        event.preventDefault();
+        setSpotlightOpen(false);
+        return;
+      }
+      if (s.downloadAppOpen) {
+        event.preventDefault();
+        setDownloadAppOpen(false);
+        return;
+      }
+      if (s.interstitialOpen) {
+        event.preventDefault();
+        setInterstitialOpen(false);
+        return;
+      }
+      if (s.activeTab === 'messages' && s.dmPeerId) {
+        event.preventDefault();
+        setDmPeerId(null);
+        return;
+      }
+      if (s.activeTab === 'profile' && s.profileUserId && s.profileUserId !== s.currentUserId) {
+        event.preventDefault();
+        setProfileUserId(null);
+        return;
+      }
+      const homeTab: NavTab = s.focusMode ? 'hub' : 'feed';
+      if (s.activeTab !== homeTab) {
+        event.preventDefault();
+        setActiveTab(homeTab);
+      }
+    };
+    window.addEventListener('hsc-os-back', handleHardwareBack);
+    return () => {
+      window.removeEventListener('hsc-os-back', handleHardwareBack);
+    };
+  }, [backgroundProbeOnly, onBackToPublic]);
+
   if (backgroundProbeOnly) {
     return null;
   }
@@ -1788,11 +1865,13 @@ export default function AuthenticatedApp({
   if (!isFullyReady) {
     if (!currentUser && !authScreenMode) {
       return (
-        <PublicSeoPortal
-          darkMode={darkMode}
-          onToggleDark={toggleDarkMode}
-          onOpenAuth={(nextMode) => setAuthScreenMode(nextMode || 'login')}
-        />
+        <Suspense fallback={<div className="min-h-screen bg-white dark:bg-zinc-950" />}>
+          <PublicSeoPortal
+            darkMode={darkMode}
+            onToggleDark={toggleDarkMode}
+            onOpenAuth={(nextMode) => setAuthScreenMode(nextMode || 'login')}
+          />
+        </Suspense>
       );
     }
     return (

@@ -1,63 +1,60 @@
 # Security Summary
 
-During the initial audit and post-update security review of **HSC ULTIMATE OS**, the following security and privacy protections were implemented across the Express server (`server.ts`), Firestore rules (`firestore.rules`), Firebase Storage rules (`storage.rules`), and client media helpers:
+**Reviewed Files**: 14
+**Issues Resolved / Safeguards Verified**: 10
 
-1. **Firebase Storage Security (`storage.rules` — Needs Follow-Up Deployment)**
-   - **Finding**: Earlier Storage rules permitted any email-verified user (`isSignedIn()`) to read `student-files/batch/*`, `male_group/*`, and `female_group/*` (ignoring account approval and gender verification status), and trusted the `threadId` path parameter alone for `student-files/dm/*`. Note also that Firebase Storage cross-service `firestore.get()` only supports the `(default)` Firestore database and cannot query this app's named Firestore database.
-   - **Fix**: Updated `storage.rules` so:
-     - Global default-deny (`allow read, write: if false;`) remains enforced at the top.
-     - `student-files/batch/{ownerUid}/{fileName}` requires `isApprovedClaim()` (`approved == true` or Admin).
-     - `student-files/male_group/*` and `student-files/female_group/*` require `hasVerifiedGenderClaim(...)` (`approved == true`, matching `gender`, and `gender_verified_status == 'verified'`) or `isAdminClaim()`.
-     - `student-files/private/{ownerUid}/{fileName}` restricts reads strictly to `request.auth.uid == ownerUid || isAdminClaim()`.
-     - `student-files/dm/{threadId}/{ownerUid}/{fileName}` requires `isAdminClaim()` or `isApprovedClaim()` plus a server-issued `dm_threads` list claim matching `threadId`.
-   - **Deployment Status**: **Needs Follow-Up** — `storage.rules` cannot be deployed via the automated AI Studio rules RPC (`DeployRules` only deploys `firestore.rules`). You must deploy `storage.rules` manually via `firebase deploy --only storage` or Firebase Console -> Storage -> Rules before direct Cloud Storage protections take effect in production.
+### Issues Resolved & Local Hardening Summary
+| Area | File | What Was Happening | Impact | Status | How It Was Fixed |
+|---|---|---|---|---|---|
+| HTTP Security Headers & CSP | `server.ts`, `index.html` | Strict CSP, HSTS, `Permissions-Policy`, `Referrer-Policy`, and violation monitoring were missing or incomplete, and Google Fonts used an inline `onload` attribute. | High | Fixed | Added per-request cryptographic nonces on executable `<script>` tags and dynamic Google Tag/AdSense/Maps loaders, removed inline `onload=`, enforced `Content-Security-Policy`, HSTS (`max-age=31536000; includeSubDomains` on HTTPS), `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, minimal `Permissions-Policy`, `frame-ancestors`, and `POST /api/security/csp-report`. |
+| SSRF Protection on Remote Ad Feed | `server.ts` | `/api/ads/remote-feed` checked literal URLs only without resolving DNS targets or validating manual redirect hops. | Medium | Fixed | Added `dns.lookup(..., { all: true })` private/loopback/link-local CIDR validation and hop-validated `redirect: 'manual'` (max 2 hops). |
+| Sanitized Backend Errors | `server.ts` | Certain `500`/`502` JSON error responses forwarded internal error strings to callers. | Low | Fixed | Replaced internal error text on `/api/ads/remote-feed` and `/api/study/*` error responses with generic messages while keeping logs server-side. |
+| Offline Cache Partitioning | `public/sw.js`, `src/lib/studyApi.ts` | `/api/study/summary` Service Worker cache used an unpartitioned URL key. | Medium | Fixed | Partitioned offline cache entries by `X-HSC-User-Scope` (`uid`) and verified cache purge on logout (`clearFormulaVaultApiCache`). |
+| Firebase Security Rules (Local) | `firestore.rules`, `storage.rules` | `posts.likes_count` updates lacked atomic subdocument verification, `study_streaks` & `mock_test_scores` allowed large jumps, `invite_codes` didn't exclude rejected profiles, `pro_passes` lacked strict UTC format validation, and `storage.rules` omitted owner/thread segment regex checks. | Medium | Local Ready (Awaiting User Approval to Deploy) | Tightened locally in `firestore.rules` (atomic `exists`/`existsAfter` on `likes/{uid}`, bounded streak/score steps, non-banned invite check, ISO UTC regex on `pro_passes`) and `storage.rules` (`isValidOwnerSegment`, `isValidThreadSegment`). Passes `npx eslint firestore.rules` with zero errors. |
+| Firebase Storage Access Controls | `storage.rules` | Earlier production Storage rules did not require verified gender claims or server-issued DM thread claims. | High | Needs Follow-Up | Deploy updated `storage.rules` via Firebase CLI (`firebase deploy --only storage`) once approved. |
 
-2. **Strict Gender Group Verification (`server.ts` — Fixed)**
-   - **Finding**: `POST /api/files/upload` and `GET /api/files/:fileId/:safeName` for `male_group` and `female_group` previously checked `genderVerifiedStatus !== 'flagged'`, which allowed unverified or verification-pending accounts to upload or read restricted gender-group attachments.
-   - **Fix**: Updated both upload and download authorization in `server.ts` to require **all three** conditions for non-admin callers: `callerCtx.isApproved === true`, matching `callerCtx.gender` (`'male'` or `'female'`), and `callerCtx.genderVerifiedStatus === 'verified'`. Authorized Admin moderation access is preserved.
-
-3. **Trusted DM Membership Verification (`server.ts` — Fixed)**
-   - **Finding**: DM attachment upload only inspected the client-supplied `threadId` string pattern, and DM attachment download trusted `meta.ownerUid` or `meta.threadId` without verifying active membership in Firestore `dm_threads/{threadId}`.
-   - **Fix**: Added `verifyFirestoreDmThreadMembership(authCtx, threadId)` in `server.ts`, querying Firestore REST (`dm_threads/{threadId}`) with the caller's Bearer token to confirm that the thread exists, contains two valid distinct UIDs matching the canonical sorted `threadId`, and includes `authCtx.uid`. Removed the `ownerUid` bypass on DM downloads; Admins retain explicit moderation access.
-
-4. **Server-Side Admin Verification Consistency (`server.ts` & `firestore.rules` — Fixed)**
-   - **Finding**: `server.ts` previously trusted `admins/{uid}` even if a user's `profiles/{uid}.status` was suspended/banned, or trusted `profiles/{uid}.role == 'admin'` without verifying `admins/{uid}`.
-   - **Fix**: Aligned `fetchCallerFirestoreContext` and `isCallerAdmin` in `server.ts` with `firestore.rules` `isAdmin()`: permanent founder email (`ragibbasar488@gmail.com`) is authorized directly, while all other promoted admins must hold **both** an `admins/{uid}` document and `profiles/{uid}.status === 'approved'`.
-
-5. **Scoped Attachment Access, Magic-Byte Inspection & Push Isolation (`server.ts`, `firestore.rules` — Fixed)**
-   - Enforced binary magic-byte inspection on all uploads, rejected SVG/HTML/JS disguised files, authenticated `/api/files/*` downloads via Bearer headers in `FilePreviewModal` and `downloadCloudMedia`, isolated `push_devices/{deviceId}` reads in `firestore.rules`, and blocked client `author_role` / `sender_role` admin badge spoofing in `firestore.rules`.
+### Safeguards Already Verified & Preserved
+| Area | File | How It's Protected |
+|---|---|---|
+| Verified Authentication & Role Gating | `server.ts`, `firestore.rules` | Enforces email-verified Firebase Bearer ID tokens (`verifyIdToken`) and matches Admin checks against permanent founder email or `admins/{uid}` + `approved` status. |
+| Magic-Byte File Inspection & DM Membership | `server.ts` | Validates upload binary signatures against extensions and verifies live DM thread participant membership in Firestore before upload/download. |
+| Unauthenticated API Protection | `server.ts` | Protected `/api/files/*`, `/api/study/*`, `/api/push/*`, `/api/ai/*`, `/api/ads/remote-feed`, and `/api/security/csp-reports` reject unauthenticated callers with HTTP `401`. |
 
 ---
 
 ## PoC Verification
 
-The security fixes and Lighthouse performance/accessibility/SEO optimizations were verified across live localhost HTTP checks (`http://127.0.0.1:3000`), controlled server authorization regression tests, Firestore rules linting, and production bundling:
+The production Express server (`PORT=3109 NODE_ENV=production npx tsx server.ts`), production Vite build (`vite build`), TypeScript compiler (`tsc --noEmit`), Firestore rules linter (`npx eslint firestore.rules`), and Capacitor Android sync (`npm run cap:sync`) were executed and verified after final edits:
 
-- **Live HTTP Verification (`http://127.0.0.1:3000`)**:
-  - `GET /api/files/f_1700000000000_abcdef012345/notes.pdf` (no auth) -> **HTTP 401** (`Authentication required to access student files.`).
-  - `POST /api/files/upload` (no auth) -> **HTTP 401**.
-  - `POST /api/support/admin/payout` (no auth) -> **HTTP 401**.
-  - `POST /api/push/notify` (no auth) -> **HTTP 401**.
-  - `POST /api/ai/solve` (no auth) -> **HTTP 401**.
-  - `GET /api/ads/remote-feed?url=https://example.com/ads.json` (no auth) -> **HTTP 401**.
-  - `GET /` -> **HTTP 200** with responsive hero WebP `<link rel="preload" ... fetchpriority="high">`, non-blocking Google Fonts (`media="print"`), clean `<title>HSC Ultimate OS — Bangladesh HSC Notes & Board Results</title>`, and no duplicate `hreflang="en"` / `"bn"` tags.
-  - `GET /hsc/board-result` -> **HTTP 200** with the home hero WebP preload stripped.
-  - `HEAD /hsc-students-study-768.webp` & `HEAD /hsc-logo.svg` -> **HTTP 200** with `Cache-Control: public, max-age=2592000, stale-while-revalidate=86400` (30 days).
+### 1. Nonce-Enforced CSP & Secure Headers
+- **Test Scenario**: `GET /` with `X-Forwarded-Proto: https` against Express production server (`http://127.0.0.1:3109/`).
+- **Verified Output**:
+  - HTTP `200 OK`
+  - `Strict-Transport-Security: max-age=31536000; includeSubDomains`
+  - `X-Content-Type-Options: nosniff`
+  - `Referrer-Policy: strict-origin-when-cross-origin`
+  - `Permissions-Policy: camera=(self), microphone=(self), geolocation=(self), payment=(), usb=(), accelerometer=(), gyroscope=(), magnetometer=()`
+  - `Content-Security-Policy` emitted explicit non-wildcard origin allowlists, `'nonce-<base64>'` matching all 3 executable `<script>` tags (`htmlNoncesCount: 3`, `allMatch: true`), `hasInlineOnload: false`, `frame-ancestors 'self' https://aistudio.google.com https://*.ai.studio https://makersuite.google.com`, and `report-uri /api/security/csp-report`.
 
-- **8 Security Regression Scenarios (25 Controlled Authorization Assertions + `storage.rules` Structural Checks)**:
-  1. Unauthenticated file download & upload -> **401** (verified live & in test harness).
-  2. Pending student accessing `batch` / `male_group` files -> **403**.
-  3. Unverified (`unverified`) or verification-pending (`pending`) approved student accessing `male_group` / `female_group` upload & download -> **403**.
-  4. Flagged account (`flagged`) accessing restricted group upload & download -> **403**.
-  5. Verified authorized member (`approved` + matching `gender` + `verified`) accessing their group files -> **200** allowed; cross-gender (`male` -> `female_group`) -> **403**.
-  6. Non-participant accessing DM attachments or fabricating a non-existent `threadId` -> **403**.
-  7. Actual verified DM participant in `dm_threads/{threadId}` uploading/downloading DM attachments -> **200** allowed.
-  8. Ordinary student, tampered `role: 'admin'` profile without `admins/{uid}`, and suspended admin calling admin routes -> **403**; promoted approved admin & permanent founder admin -> **200**.
+### 2. Canonical HTTP 301 Redirects & Dedicated SEO Pages
+- **Test Scenario**: Requests to `/HSC/Bangla/1st-Paper/?utm_source=test` and `/hsc/science/`, plus all 5 newly added Bangla, English, and Science hub URLs.
+- **Verified Output**:
+  - `/HSC/Bangla/1st-Paper/?utm_source=test` -> `HTTP 301` `Location: /hsc/bangla/1st-paper?utm_source=test`
+  - `/hsc/science/` -> `HTTP 301` `Location: /hsc/science`
+  - `/hsc/bangla/1st-paper`, `/hsc/bangla/2nd-paper`, `/hsc/english/1st-paper`, `/hsc/english/2nd-paper`, `/hsc/science` -> `HTTP 200` each with exact canonical `<link>`, unique title, Schema.org JSON-LD, and matching entries in `/sitemap.xml` (`5/5` present).
 
-- **Build, TypeScript & Rules Validation**:
-  - `tsc --noEmit` (`lint_applet`) -> passed (0 errors).
-  - `compile_applet` -> succeeded.
-  - `npx eslint firestore.rules` -> passed (0 errors, 0 warnings).
-  - `npm run build` (`vite build`) -> succeeded; verified `dist/index.html` no longer modulepreloads `jspdf` / `html2canvas` on initial entry.
-  - `npm audit` -> skipped because `package-lock.json` is not present in this workspace.
-  - Firebase Storage Emulator -> not executed locally; `storage.rules` verified by structural rule assertions and awaits `firebase deploy --only storage`.
+### 3. Protected Endpoints, SSRF Blocking & CSP Reporting
+- **Test Scenario**: Unauthenticated requests to `/api/study/summary`, `/api/security/csp-reports`, `/api/ads/remote-feed?url=http://127.0.0.1:3109/api/health`, and `POST /api/security/csp-report`.
+- **Verified Output**:
+  - `GET /api/study/summary` (unauthenticated) -> `HTTP 401`
+  - `GET /api/security/csp-reports` (unauthenticated) -> `HTTP 401`
+  - `GET /api/ads/remote-feed?url=http://127.0.0.1:3109/api/health` (unauthenticated) -> `HTTP 401` (and DNS CIDR/manual-redirect check blocks private targets for authenticated admins)
+  - `POST /api/security/csp-report` -> `HTTP 204`
+
+### 4. Build, Rules Lint, Dependency Audit & Android Sync
+- `compile_applet` -> Build succeeded.
+- `lint_applet` (`tsc --noEmit`) -> Passed (`0` errors).
+- `npx eslint firestore.rules` -> Passed (`0` errors, `0` warnings).
+- `npm run cap:sync` -> Vite built cleanly in `3.20s` and synced Capacitor Android web assets & 3 plugins (`@capacitor/app`, `@capacitor/splash-screen`, `@capacitor/status-bar`).
+- `bun audit` -> Recorded `34` advisories in transitive packages (`@grpc/grpc-js`, `websocket-driver`, `cross-spawn`, `esbuild`, `minimatch`, `tar`), largely within build/CLI tooling (`@capacitor/cli`, `vite`, `eslint`, `drizzle-kit`) and Firebase SDK sub-dependencies; no new advisories introduced.
+- Production Firestore/Storage rules (`firestore.rules`, `storage.rules`) were intentionally kept **local-only** pending explicit user confirmation before deployment.

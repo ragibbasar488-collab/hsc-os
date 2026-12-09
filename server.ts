@@ -9,10 +9,12 @@ import {
 } from '@google/genai';
 import compression from 'compression';
 import crypto from 'crypto';
+import dns from 'dns/promises';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
 import http from 'http';
 import multer from 'multer';
+import net from 'net';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -543,7 +545,12 @@ async function startServer(): Promise<void> {
     })
   );
   app.use('/api/ai', express.json({ limit: '4mb' }));
-  app.use(express.json({ limit: '64kb' }));
+  app.use(
+    express.json({
+      limit: '64kb',
+      type: ['application/json', 'application/csp-report', 'application/reports+json'],
+    })
+  );
 
   const allowedCorsOrigins = new Set<string>([
     'https://localhost',
@@ -557,6 +564,40 @@ async function startServer(): Promise<void> {
       .filter(Boolean),
   ]);
 
+  const cspViolationsLog: Array<{
+    at: string;
+    blockedUri: string;
+    violatedDirective: string;
+    documentUri: string;
+    disposition: string;
+  }> = [];
+
+  const buildCspHeader = (nonce: string, hostHeader: string): string => {
+    const cleanHost = hostHeader.replace(/[^a-zA-Z0-9.:[\]-]/g, '');
+    const wsSelfOrigins =
+      cleanHost && /^(localhost|127\.0\.0\.1|\[::1\]|[a-z0-9.-]+)(:\d+)?$/i.test(cleanHost)
+        ? `ws://${cleanHost} wss://${cleanHost}`
+        : '';
+
+    const directives = [
+      `default-src 'self'`,
+      `base-uri 'self'`,
+      `form-action 'self'`,
+      `object-src 'none'`,
+      `frame-ancestors 'self' https://aistudio.google.com https://*.ai.studio https://makersuite.google.com`,
+      `script-src 'self' 'nonce-${nonce}' https://www.googletagmanager.com https://www.google-analytics.com https://pagead2.googlesyndication.com https://fundingchoicesmessages.google.com https://adservice.google.com https://ep1.adtrafficquality.google https://ep2.adtrafficquality.google https://googleads.g.doubleclick.net https://tpc.googlesyndication.com https://maps.googleapis.com https://maps.gstatic.com https://apis.google.com https://www.gstatic.com https://www.google.com`,
+      `style-src 'self' 'unsafe-inline' https://fonts.googleapis.com`,
+      `font-src 'self' data: https://fonts.gstatic.com`,
+      `img-src 'self' data: blob: https://lh3.googleusercontent.com https://*.googleusercontent.com https://firebasestorage.googleapis.com https://storage.googleapis.com https://maps.gstatic.com https://maps.googleapis.com https://www.google-analytics.com https://www.googletagmanager.com https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net https://tpc.googlesyndication.com https://ep1.adtrafficquality.google https://ep2.adtrafficquality.google https://www.gstatic.com`,
+      `media-src 'self' blob: data: https://firebasestorage.googleapis.com https://storage.googleapis.com https://*.googleusercontent.com`,
+      `connect-src 'self' wss://hsc-os.ai.studio wss://*.run.app ${wsSelfOrigins} https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebaseinstallations.googleapis.com https://firebase.googleapis.com https://firebasestorage.googleapis.com https://storage.googleapis.com https://www.googleapis.com https://maps.googleapis.com https://places.googleapis.com https://routes.googleapis.com https://www.google-analytics.com https://analytics.google.com https://region1.google-analytics.com https://stats.g.doubleclick.net https://www.googletagmanager.com https://pagead2.googlesyndication.com https://ep1.adtrafficquality.google https://ep2.adtrafficquality.google https://googleads.g.doubleclick.net https://csi.gstatic.com https://fonts.googleapis.com https://fonts.gstatic.com`.replace(/\s+/g, ' '),
+      `frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://googleads.g.doubleclick.net https://tpc.googlesyndication.com https://fundingchoicesmessages.google.com https://www.google.com https://ep2.adtrafficquality.google`,
+      `worker-src 'self' blob:`,
+      `report-uri /api/security/csp-report`,
+    ];
+    return directives.join('; ');
+  };
+
   app.use((req, res, next) => {
     const origin = (req.headers.origin || '').trim();
     if (
@@ -568,23 +609,84 @@ async function startServer(): Promise<void> {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Accept');
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Accept, X-HSC-User-Scope');
       res.setHeader('Access-Control-Max-Age', '86400');
       if (req.method === 'OPTIONS') {
         res.status(204).end();
         return;
       }
     }
+
+    const cspNonce = crypto.randomBytes(16).toString('base64');
+    res.locals.cspNonce = cspNonce;
+
+    const isHttpsReq =
+      req.secure ||
+      String(req.headers['x-forwarded-proto'] || '')
+        .split(',')[0]
+        .trim()
+        .toLowerCase() === 'https';
+    if (isHttpsReq) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=(self)');
+    res.setHeader(
+      'Permissions-Policy',
+      'camera=(self), microphone=(self), geolocation=(self), payment=(), usb=(), accelerometer=(), gyroscope=(), magnetometer=()'
+    );
+
+    const cspHeaderName =
+      process.env.CSP_MODE === 'report-only'
+        ? 'Content-Security-Policy-Report-Only'
+        : 'Content-Security-Policy';
+    res.setHeader(cspHeaderName, buildCspHeader(cspNonce, String(req.headers.host || '')));
+
     if (req.path.startsWith('/api/')) {
       res.setHeader('Cache-Control', 'private, no-store');
     } else if (/^\/assets\/.*\.(js|css|woff2?|ttf)$/i.test(req.path)) {
       res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
     } else if (/\.(webp|png|jpe?g|svg|ico|gif|avif)$/i.test(req.path)) {
       res.setHeader('Cache-Control', 'public, max-age=2592000, stale-while-revalidate=86400');
+    }
+    next();
+  });
+
+  // Canonical URL 301 Normalization (trailing slash removal & lowercase paths for public SEO URLs)
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      next();
+      return;
+    }
+    const rawPath = req.path || '/';
+    if (
+      rawPath === '/' ||
+      rawPath.startsWith('/api/') ||
+      rawPath.startsWith('/assets/') ||
+      rawPath.startsWith('/ws/') ||
+      rawPath.startsWith('/@') ||
+      rawPath.startsWith('/__') ||
+      rawPath.startsWith('/src/') ||
+      rawPath.startsWith('/node_modules/') ||
+      rawPath.startsWith('/.well-known/') ||
+      path.extname(rawPath) !== ''
+    ) {
+      next();
+      return;
+    }
+
+    let targetPath = rawPath.toLowerCase();
+    if (targetPath.length > 1 && targetPath.endsWith('/')) {
+      targetPath = targetPath.slice(0, -1);
+    }
+
+    if (targetPath !== rawPath) {
+      const qIdx = req.originalUrl.indexOf('?');
+      const querySuffix = qIdx >= 0 ? req.originalUrl.slice(qIdx) : '';
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.redirect(301, `${targetPath}${querySuffix}`);
+      return;
     }
     next();
   });
@@ -1234,10 +1336,30 @@ async function startServer(): Promise<void> {
     });
   });
 
+  function isPrivateOrReservedIp(ip: string): boolean {
+    const clean = ip.replace(/^::ffff:/i, '').toLowerCase();
+    if (!net.isIP(clean)) return true;
+    if (clean === '::1' || clean === '::') return true;
+    if (/^(fe80|fc|fd)/i.test(clean)) return true;
+    const parts = clean.split('.').map((n) => Number(n));
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+      return false; // valid non-reserved public IPv6
+    }
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+
   function isSafePublicHttpsFeedUrl(raw: string): boolean {
     try {
       const u = new URL(raw);
       if (u.protocol !== 'https:') return false;
+      if (u.username || u.password) return false;
       const host = u.hostname.toLowerCase();
       if (
         !host ||
@@ -1249,13 +1371,46 @@ async function startServer(): Promise<void> {
       ) {
         return false;
       }
-      if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+      if (net.isIP(host)) {
         return false;
       }
       return true;
     } catch {
       return false;
     }
+  }
+
+  async function validateFeedUrlDnsAndFetch(
+    rawUrl: string,
+    signal: AbortSignal,
+    maxRedirects = 2
+  ): Promise<{ response: globalThis.Response; finalHost: string }> {
+    let currentUrl = rawUrl;
+    for (let hop = 0; hop <= maxRedirects; hop += 1) {
+      if (!isSafePublicHttpsFeedUrl(currentUrl)) {
+        throw new Error('Blocked unsafe remote feed destination.');
+      }
+      const parsed = new URL(currentUrl);
+      const records = await dns.lookup(parsed.hostname, { all: true });
+      if (!records.length || records.some((r) => isPrivateOrReservedIp(r.address))) {
+        throw new Error('Blocked private or internal network destination.');
+      }
+      const upstream = await fetch(currentUrl, {
+        signal,
+        redirect: 'manual',
+        headers: { Accept: 'application/json' },
+      });
+      if (upstream.status >= 300 && upstream.status < 400) {
+        const location = upstream.headers.get('location') || '';
+        if (!location || hop === maxRedirects) {
+          throw new Error('Upstream redirect not permitted.');
+        }
+        currentUrl = new URL(location, parsed).toString();
+        continue;
+      }
+      return { response: upstream, finalHost: parsed.hostname };
+    }
+    throw new Error('Exceeded maximum safe redirects.');
   }
 
   let remoteFeedCache: {
@@ -1315,10 +1470,10 @@ async function startServer(): Promise<void> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 5000);
     try {
-      const upstream = await fetch(targetUrl, {
-        signal: controller.signal,
-        headers: { Accept: 'application/json' },
-      });
+      const { response: upstream, finalHost } = await validateFeedUrlDnsAndFetch(
+        targetUrl,
+        controller.signal
+      );
       if (!upstream.ok) {
         res.status(502).json({ error: `Remote ad feed responded with HTTP ${upstream.status}.` });
         return;
@@ -1370,21 +1525,21 @@ async function startServer(): Promise<void> {
         });
       }
 
-      const parsedUrl = new URL(targetUrl);
       remoteFeedCache = {
         url: targetUrl,
         fetchedAt: Date.now(),
         ads: normalized,
-        sourceHost: parsedUrl.hostname,
+        sourceHost: finalHost,
       };
       res.json({
         ads: normalized,
         syncedAt: now,
-        sourceHost: parsedUrl.hostname,
+        sourceHost: finalHost,
       });
     } catch (err) {
+      console.error('Remote ad feed sync error:', err instanceof Error ? err.message : 'unknown');
       res.status(502).json({
-        error: err instanceof Error ? err.message : 'Failed to sync remote ad feed.',
+        error: 'Failed to sync remote ad feed safely.',
       });
     } finally {
       clearTimeout(timeout);
@@ -1471,8 +1626,9 @@ async function startServer(): Promise<void> {
         aiNotes,
       });
     } catch (err) {
+      console.error('SQL study summary read error:', err instanceof Error ? err.message : 'unknown');
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'Unable to load Cloud SQL study data.',
+        error: 'Unable to load Cloud SQL study data.',
       });
     }
   });
@@ -1510,8 +1666,9 @@ async function startServer(): Promise<void> {
       });
       res.json(result);
     } catch (err) {
+      console.error('SQL toggle formula error:', err instanceof Error ? err.message : 'unknown');
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'Failed to toggle saved formula.',
+        error: 'Failed to toggle saved formula.',
       });
     }
   });
@@ -1549,8 +1706,9 @@ async function startServer(): Promise<void> {
       });
       res.json({ record });
     } catch (err) {
+      console.error('SQL exam record error:', err instanceof Error ? err.message : 'unknown');
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'Failed to record mock exam attempt.',
+        error: 'Failed to record mock exam attempt.',
       });
     }
   });
@@ -1584,8 +1742,9 @@ async function startServer(): Promise<void> {
       });
       res.json({ record });
     } catch (err) {
+      console.error('SQL study log error:', err instanceof Error ? err.message : 'unknown');
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'Failed to save study log.',
+        error: 'Failed to save study log.',
       });
     }
   });
@@ -3827,24 +3986,96 @@ Return valid JSON matching the requested schema.`,
     res.status(200).type('application/json; charset=utf-8').send(fs.readFileSync(filePath, 'utf8'));
   });
 
+  const cspReportLimiter = createRateLimiter(60_000, 30);
+
+  app.post('/api/security/csp-report', (req, res) => {
+    const rate = cspReportLimiter(`csp:${clientIp(req)}`);
+    if (!rate.allowed) {
+      res.status(204).end();
+      return;
+    }
+    const body = (req.body || {}) as Record<string, unknown>;
+    const legacy = (body['csp-report'] as Record<string, unknown> | undefined) || body;
+    const blockedUri = cleanPushText(
+      legacy['blocked-uri'] ?? legacy.blockedURL ?? '',
+      'unknown',
+      240
+    );
+    const violatedDirective = cleanPushText(
+      legacy['violated-directive'] ?? legacy['effective-directive'] ?? legacy.effectiveDirective ?? '',
+      'unknown',
+      120
+    );
+    const documentUri = cleanPushText(
+      legacy['document-uri'] ?? legacy.documentURL ?? '',
+      '/',
+      240
+    );
+    const disposition = cleanPushText(legacy.disposition ?? 'enforce', 'enforce', 32);
+    cspViolationsLog.push({
+      at: new Date().toISOString(),
+      blockedUri,
+      violatedDirective,
+      documentUri,
+      disposition,
+    });
+    if (cspViolationsLog.length > 100) {
+      cspViolationsLog.shift();
+    }
+    res.status(204).end();
+  });
+
+  app.get('/api/security/csp-reports', async (req, res) => {
+    const authCtx = await verifyBearerAuth(req);
+    if (!authCtx) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!(await isCallerAdmin(authCtx))) {
+      res.status(403).json({ error: 'Admin privileges required.' });
+      return;
+    }
+    res.status(200).json({
+      count: cspViolationsLog.length,
+      reports: [...cspViolationsLog].reverse(),
+    });
+  });
+
+  const applyNonceToHtmlScripts = (html: string, nonce: string): string => {
+    if (!nonce) return html;
+    return html.replace(/<script\b([^>]*)>/gi, (full, attrs: string) => {
+      if (/type\s*=\s*["']application\/ld\+json["']/i.test(attrs)) {
+        return full;
+      }
+      if (/\bnonce\s*=/i.test(attrs)) {
+        return full;
+      }
+      return `<script nonce="${nonce}"${attrs}>`;
+    });
+  };
+
   const injectSeoIntoHtml = (
     rawHtml: string,
-    pathname: string
+    pathname: string,
+    nonce = ''
   ): { html: string; noindex: boolean; statusCode: number } => {
     const isPrivate = isPrivateNoIndexRoute(pathname);
     const matched = isPrivate ? null : matchPublicSeoRoute(pathname);
     const route = matched || getNotFoundSeoRoute(pathname);
 
     if (isPrivate) {
-      const noindexHtml = rawHtml
-        .replace(/<title>[\s\S]*?<\/title>/i, '<title>HSC Ultimate OS — Private Workspace</title>')
-        .replace(/<link\s+rel="canonical"[\s\S]*?\/>/gi, '')
-        .replace(/<link\s+rel="alternate"\s+hreflang="[^"]*"[\s\S]*?\/>/gi, '')
-        .replace(/<link\s+rel="preload"\s+as="image"[^>]*hsc-students-study[^>]*\/>/gi, '')
-        .replace(
-          /<meta\s+name="robots"\s+content="[^"]*"\s*\/?>/i,
-          '<meta name="robots" content="noindex, nofollow" />'
-        );
+      const noindexHtml = applyNonceToHtmlScripts(
+        rawHtml
+          .replace(/<title>[\s\S]*?<\/title>/i, '<title>HSC Ultimate OS — Private Workspace</title>')
+          .replace(/<link\s+rel="canonical"[\s\S]*?\/>/gi, '')
+          .replace(/<link\s+rel="alternate"\s+hreflang="[^"]*"[\s\S]*?\/>/gi, '')
+          .replace(/<link\s+rel="preload"\s+as="image"[^>]*hsc-students-study[^>]*\/>/gi, '')
+          .replace(
+            /<meta\s+name="robots"\s+content="[^"]*"\s*\/?>/i,
+            '<meta name="robots" content="noindex, nofollow" />'
+          ),
+        nonce
+      );
       return { html: noindexHtml, noindex: true, statusCode: 200 };
     }
 
@@ -3938,6 +4169,7 @@ Return valid JSON matching the requested schema.`,
     }
 
     html = html.replace('<div id="root"></div>', `<div id="root">${noscriptSummary}</div>`);
+    html = applyNonceToHtmlScripts(html, nonce);
 
     return { html, noindex: !matched, statusCode: matched ? 200 : 404 };
   };
@@ -3978,7 +4210,8 @@ Return valid JSON matching the requested schema.`,
       }
       if (fs.existsSync(distIndexFile)) {
         const rawHtml = fs.readFileSync(distIndexFile, 'utf8');
-        const { html, noindex, statusCode } = injectSeoIntoHtml(rawHtml, req.path);
+        const nonce = typeof res.locals.cspNonce === 'string' ? res.locals.cspNonce : '';
+        const { html, noindex, statusCode } = injectSeoIntoHtml(rawHtml, req.path, nonce);
         if (noindex) {
           res.setHeader('X-Robots-Tag', 'noindex, nofollow');
         }
@@ -4014,7 +4247,8 @@ Return valid JSON matching the requested schema.`,
         try {
           const template = fs.readFileSync(rootIndexFile, 'utf8');
           const transformed = await vite.transformIndexHtml(req.originalUrl, template);
-          const { html, noindex, statusCode } = injectSeoIntoHtml(transformed, req.path);
+          const nonce = typeof res.locals.cspNonce === 'string' ? res.locals.cspNonce : '';
+          const { html, noindex, statusCode } = injectSeoIntoHtml(transformed, req.path, nonce);
           if (noindex) {
             res.setHeader('X-Robots-Tag', 'noindex, nofollow');
           }
