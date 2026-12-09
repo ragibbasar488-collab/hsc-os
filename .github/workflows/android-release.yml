@@ -133,25 +133,42 @@ jobs:
           echo "Secret check -> KEYSTORE_B64:$STATUS_B64, ANDROID_KEYSTORE_PASSWORD:$STATUS_STOREPASS, ANDROID_KEY_ALIAS:$STATUS_ALIAS, ANDROID_KEY_PASSWORD:$STATUS_KEYPASS"
 
           KEYSTORE_VALID="false"
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$EFFECTIVE_ALIAS" ] && [ -n "$EFFECTIVE_KEY_PASS" ]; then
-            if echo "$ANDROID_KEYSTORE_BASE64" | tr -d '\n\r []' | base64 --decode > "${{ runner.temp }}/release-keystore.jks" 2>/dev/null \
-              && [ -s "${{ runner.temp }}/release-keystore.jks" ] \
-              && keytool -list -keystore "${{ runner.temp }}/release-keystore.jks" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$EFFECTIVE_ALIAS" >/dev/null 2>&1; then
-              KEYSTORE_VALID="true"
+          JKS_FILE="${{ runner.temp }}/release-keystore.jks"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$EFFECTIVE_KEY_PASS" ]; then
+            if ! printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\n\r\t "'"'"'[]' | base64 --decode > "$JKS_FILE" 2>/dev/null || [ ! -s "$JKS_FILE" ]; then
+              rm -f "$JKS_FILE"
+              echo "::warning::Step 1 failed: Keystore secret is not valid Base64. Save the clean MIIK...== output under Repository secret ANDROID_KEYSTORE_BASE64."
+            elif ! keytool -list -keystore "$JKS_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD" >/tmp/keytool_list.txt 2>/dev/null; then
+              rm -f "$JKS_FILE" /tmp/keytool_list.txt
+              echo "::warning::Step 2 failed: Keystore decoded OK, but ANDROID_KEYSTORE_PASSWORD did not unlock it (or secret is not a valid JKS/PKCS12 file)."
             else
-              rm -f "${{ runner.temp }}/release-keystore.jks"
-              echo "::warning::Keystore secret found, but base64 decode or password/alias check failed. Falling back to debug signing."
+              if ! keytool -list -keystore "$JKS_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$EFFECTIVE_ALIAS" >/dev/null 2>&1; then
+                DETECTED_ALIAS=$(awk -F',' '/PrivateKeyEntry/{gsub(/^[ \t]+|[ \t]+$/, "", $1); print $1; exit}' /tmp/keytool_list.txt || true)
+                if [ -n "$DETECTED_ALIAS" ]; then
+                  echo "::notice::Configured alias '$EFFECTIVE_ALIAS' not found; auto-detected alias '$DETECTED_ALIAS' inside keystore."
+                  EFFECTIVE_ALIAS="$DETECTED_ALIAS"
+                fi
+              fi
+              if keytool -list -keystore "$JKS_FILE" -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$EFFECTIVE_ALIAS" >/dev/null 2>&1; then
+                KEYSTORE_VALID="true"
+              else
+                rm -f "$JKS_FILE"
+                echo "::warning::Step 3 failed: Alias '$EFFECTIVE_ALIAS' not found in keystore."
+              fi
+              rm -f /tmp/keytool_list.txt
             fi
           fi
 
           if [ "$KEYSTORE_VALID" = "true" ]; then
             echo "has_keystore=true" >> "$GITHUB_OUTPUT"
+            echo "effective_alias=$EFFECTIVE_ALIAS" >> "$GITHUB_OUTPUT"
             echo "mode=Custom Release Keystore" >> "$GITHUB_OUTPUT"
             echo "::notice::Using configured release keystore (alias: $EFFECTIVE_ALIAS) for APK signing."
           else
             echo "has_keystore=false" >> "$GITHUB_OUTPUT"
+            echo "effective_alias=hsc_release" >> "$GITHUB_OUTPUT"
             echo "mode=Android Debug Signing (no secrets required)" >> "$GITHUB_OUTPUT"
-            echo "::notice::Using debug signing (KEYSTORE_B64=$STATUS_B64, ANDROID_KEYSTORE_PASSWORD=$STATUS_STOREPASS). Add ANDROID_KEYSTORE_PASSWORD (and ANDROID_KEYSTORE_BASE64) under Repository secrets to enable release signing."
+            echo "::notice::Using debug signing (KEYSTORE_B64=$STATUS_B64, ANDROID_KEYSTORE_PASSWORD=$STATUS_STOREPASS). Release still builds and publishes cleanly."
           fi
 
       - name: Build Android APK
@@ -159,7 +176,7 @@ jobs:
         env:
           ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.has_keystore == 'true' && format('{0}/release-keystore.jks', runner.temp) || '' }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || vars.ANDROID_KEY_ALIAS || 'hsc_release' }}
+          ANDROID_KEY_ALIAS: ${{ steps.signing.outputs.effective_alias || 'hsc_release' }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_VERSION_NAME: ${{ inputs.version_name || '1.0.0' }}
           ANDROID_VERSION_CODE: ${{ inputs.version_code || github.run_number }}
