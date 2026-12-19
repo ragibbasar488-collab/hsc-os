@@ -1,4 +1,6 @@
 import {
+  Atom,
+  BookOpen,
   BookOpenCheck,
   CheckCircle2,
   Clock3,
@@ -32,6 +34,12 @@ import {
   type OfflinePackStore,
   type OfflineQuizAttempt,
 } from '../lib/offlineQuizDb';
+import {
+  findRelatedFormulas,
+  findRelatedResources,
+  navigateToFormula,
+  navigateToResourceSection,
+} from '../lib/mistakeLinks';
 import { cacheAcademicHubOffline } from '../lib/pushClient';
 import { submitMockTestScore } from '../lib/store';
 import type { MockTestSubjectId, User } from '../types';
@@ -396,6 +404,24 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
     setPhase('running');
   };
 
+  const startWrongOnlyQuiz = () => {
+    const wrong = activeQuestions.filter((q) => answers[q.id] !== q.correctIndex);
+    if (wrong.length === 0) return;
+    submittedRunRef.current = false;
+    startedAtMsRef.current = Date.now();
+    const totalSec = wrong.length * 45;
+    setActiveQuestions(wrong);
+    setCurrentIndex(0);
+    setAnswers({});
+    setRevealedIds({});
+    setBudgetSeconds(totalSec);
+    setSecondsLeft(totalSec);
+    setElapsedSeconds(0);
+    setSyncNotice('');
+    setReviewFilter('all');
+    setPhase('running');
+  };
+
   const handleSelectOption = (questionId: string, optionIdx: number) => {
     setAnswers((prev) => ({ ...prev, [questionId]: optionIdx }));
     if (mode === 'practice') {
@@ -491,6 +517,27 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
     }
     return activeQuestions;
   }, [activeQuestions, answers, reviewFilter]);
+
+  const wrongConceptMap = useMemo(() => {
+    if (phase !== 'results') return [];
+    const seen = new Set<string>();
+    const out: Array<{ id: string; title: string; banglaTitle?: string; subject: string }> = [];
+    for (const q of activeQuestions) {
+      if (answers[q.id] === q.correctIndex) continue;
+      const related = findRelatedFormulas({
+        subject: q.subjectId,
+        question: `${q.question} ${q.questionBn}`,
+        explanation: `${q.explanation} ${q.explanationBn}`,
+        limit: 2,
+      });
+      for (const f of related) {
+        if (seen.has(f.id)) continue;
+        seen.add(f.id);
+        out.push({ id: f.id, title: f.title, banglaTitle: f.banglaTitle, subject: f.subject });
+      }
+    }
+    return out.slice(0, 6);
+  }, [activeQuestions, answers, phase]);
 
   return (
     <section className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-4 sm:p-6 space-y-5">
@@ -889,6 +936,51 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
                 <p className="text-zinc-600 dark:text-zinc-300 leading-relaxed">
                   {isBn ? activeQuestion.explanationBn : activeQuestion.explanation}
                 </p>
+                {answers[activeQuestion.id] !== activeQuestion.correctIndex && (() => {
+                  const fLinks = findRelatedFormulas({
+                    subject: activeQuestion.subjectId,
+                    question: `${activeQuestion.question} ${activeQuestion.questionBn}`,
+                    explanation: `${activeQuestion.explanation} ${activeQuestion.explanationBn}`,
+                    limit: 2,
+                  });
+                  const rLinks = findRelatedResources({
+                    subject: activeQuestion.subjectId,
+                    question: `${activeQuestion.question} ${activeQuestion.explanation}`,
+                    limit: 1,
+                  });
+                  if (fLinks.length === 0 && rLinks.length === 0) return null;
+                  return (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-emerald-500/20">
+                      <span className="text-[10px] font-bold uppercase tracking-wide text-violet-600 dark:text-violet-400">
+                        {t('Revise Next:', 'সংশ্লিষ্ট সূত্র ও নোট:')}
+                      </span>
+                      {fLinks.map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => navigateToFormula(f.title)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-violet-500/35 bg-violet-500/10 hover:bg-violet-500/20 px-2 py-1 text-[11px] font-semibold text-violet-700 dark:text-violet-300 cursor-pointer"
+                        >
+                          <Atom className="h-3 w-3 shrink-0" />
+                          <span className="truncate max-w-[180px]">
+                            {isBn && f.banglaTitle ? f.banglaTitle : f.title}
+                          </span>
+                        </button>
+                      ))}
+                      {rLinks.map((r) => (
+                        <button
+                          key={r.id}
+                          type="button"
+                          onClick={() => navigateToResourceSection(r.kind)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 px-2 py-1 text-[11px] font-semibold text-sky-700 dark:text-sky-300 cursor-pointer"
+                        >
+                          <BookOpen className="h-3 w-3 shrink-0" />
+                          <span className="truncate max-w-[180px]">{r.title}</span>
+                        </button>
+                      ))}
+                    </div>
+                  );
+                })()}
               </div>
             )}
           </div>
@@ -1014,11 +1106,24 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
                 </button>
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {activeQuestions.length - correctTotal > 0 && (
+                <button
+                  type="button"
+                  onClick={startWrongOnlyQuiz}
+                  className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 px-3.5 py-2 text-xs font-semibold text-white cursor-pointer"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  {t(
+                    `Retry Wrong (${activeQuestions.length - correctTotal})`,
+                    `ভুলগুলো আবার দিন (${activeQuestions.length - correctTotal})`
+                  )}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={startOfflineQuiz}
-                className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 px-4 py-2 text-xs font-semibold text-white"
+                className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 {t('Retake Offline Quiz', 'পুনরায় দিন')}
@@ -1026,12 +1131,39 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
               <button
                 type="button"
                 onClick={() => setPhase('setup')}
-                className="min-h-[44px] rounded-xl border border-zinc-200 dark:border-zinc-700 px-3.5 py-2 text-xs font-semibold"
+                className="min-h-[44px] rounded-xl border border-zinc-200 dark:border-zinc-700 px-3.5 py-2 text-xs font-semibold cursor-pointer"
               >
                 {t('Change Subject', 'বিষয় পরিবর্তন')}
               </button>
             </div>
           </div>
+
+          {wrongConceptMap.length > 0 && (
+            <div className="rounded-xl border border-violet-500/30 bg-violet-500/5 p-3.5 space-y-2">
+              <p className="text-xs font-bold text-violet-700 dark:text-violet-300 flex items-center gap-1.5">
+                <Atom className="h-3.5 w-3.5" />
+                <span>
+                  {t(
+                    'Weak Concept Links — Jump Straight to Formulas to Revise',
+                    'দুর্বল টপিকের সূত্র — সরাসরি রিভিশন করতে ক্লিক করুন'
+                  )}
+                </span>
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {wrongConceptMap.map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => navigateToFormula(f.title)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/30 bg-white dark:bg-zinc-950 hover:border-violet-500 px-2.5 py-1.5 text-[11px] font-semibold text-zinc-800 dark:text-zinc-100 cursor-pointer"
+                  >
+                    <Atom className="h-3 w-3 text-violet-500 shrink-0" />
+                    <span>{isBn && f.banglaTitle ? f.banglaTitle : f.title}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {reviewQuestions.length === 0 ? (
             <p className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
@@ -1078,6 +1210,51 @@ export function OfflineQuizPanel({ currentUser, appLang = 'en' }: OfflineQuizPan
                     <p className="rounded-lg bg-zinc-50 dark:bg-zinc-900 px-3 py-2 text-zinc-600 dark:text-zinc-300 leading-relaxed">
                       {isBn ? q.explanationBn : q.explanation}
                     </p>
+                    {!isCorrect && (() => {
+                      const fLinks = findRelatedFormulas({
+                        subject: q.subjectId,
+                        question: `${q.question} ${q.questionBn}`,
+                        explanation: `${q.explanation} ${q.explanationBn}`,
+                        limit: 2,
+                      });
+                      const rLinks = findRelatedResources({
+                        subject: q.subjectId,
+                        question: `${q.question} ${q.explanation}`,
+                        limit: 1,
+                      });
+                      if (fLinks.length === 0 && rLinks.length === 0) return null;
+                      return (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          <span className="text-[10px] font-bold uppercase tracking-wide text-violet-600 dark:text-violet-400">
+                            {t('Linked Study Material:', 'সংশ্লিষ্ট সূত্র ও নোট:')}
+                          </span>
+                          {fLinks.map((f) => (
+                            <button
+                              key={f.id}
+                              type="button"
+                              onClick={() => navigateToFormula(f.title)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-violet-500/35 bg-violet-500/10 hover:bg-violet-500/20 px-2 py-1 text-[11px] font-semibold text-violet-700 dark:text-violet-300 cursor-pointer"
+                            >
+                              <Atom className="h-3 w-3 shrink-0" />
+                              <span className="truncate max-w-[180px]">
+                                {isBn && f.banglaTitle ? f.banglaTitle : f.title}
+                              </span>
+                            </button>
+                          ))}
+                          {rLinks.map((r) => (
+                            <button
+                              key={r.id}
+                              type="button"
+                              onClick={() => navigateToResourceSection(r.kind)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 px-2 py-1 text-[11px] font-semibold text-sky-700 dark:text-sky-300 cursor-pointer"
+                            >
+                              <BookOpen className="h-3 w-3 shrink-0" />
+                              <span className="truncate max-w-[180px]">{r.title}</span>
+                            </button>
+                          ))}
+                        </div>
+                      );
+                    })()}
                   </div>
                 );
               })}

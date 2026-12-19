@@ -1,7 +1,9 @@
 import {
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Layers,
   Loader2,
   RotateCcw,
@@ -9,50 +11,256 @@ import {
   Square,
   X,
 } from 'lucide-react';
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { translateFormulaEntry, type AppLanguage } from '../lib/i18n';
 import type { HscFormulaEntry } from '../data/hscFormulas';
+import { formulaStringToLatex } from '../lib/mistakeLinks';
 import { askFormulaAiAssist } from '../lib/studyApi';
+import { RichMathText } from './RichMathText';
 import { VoiceSearchButton } from './VoiceSearchButton';
 
 /**
- * Safe inline renderer for short AI formula responses (bold **text**, bullets, line breaks).
- * Avoids dangerouslySetInnerHTML completely.
+ * KaTeX-powered math & markdown renderer for Formula Vault AI responses.
+ * Splits numbered steps into interactive reveal toggles when 2+ steps exist.
  */
-export function SimpleFormattedText({ text }: { text: string }) {
-  const lines = text.split(/\r?\n/);
+export function SimpleFormattedText({
+  text,
+  interactiveSteps = false,
+  lang = 'en',
+}: {
+  text: string;
+  interactiveSteps?: boolean;
+  lang?: AppLanguage;
+}) {
+  const bn = lang === 'bn';
+  const parsedSteps = useMemo(() => {
+    if (!interactiveSteps) return null;
+    const lines = text.replace(/\r\n/g, '\n').split('\n');
+    const stepRegex = /^\s*(?:\*\*)?(?:Step\s*\d+|ধাপ\s*[০-৯\d]+|\d+[.)]|[০-৯]+[.)])\s*[:.\-–]?\s*(.+)/i;
+    const steps: Array<{ header: string; body: string }> = [];
+    let introLines: string[] = [];
 
-  const renderInlineBold = (line: string, keyPrefix: string) => {
-    const parts = line.split(/(\*\*[^*]+\*\*)/g);
-    return parts.map((part, idx) => {
-      if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-        return (
-          <strong key={`${keyPrefix}_b_${idx}`} className="font-semibold text-zinc-950 dark:text-zinc-50">
-            {part.slice(2, -2)}
-          </strong>
-        );
+    for (const line of lines) {
+      const m = stepRegex.exec(line);
+      if (m) {
+        steps.push({
+          header: line.replace(/^\s*\*\*/, '').split(/[:–-]/)[0].trim().slice(0, 48),
+          body: line.trim(),
+        });
+      } else if (steps.length > 0) {
+        steps[steps.length - 1].body += `\n${line}`;
+      } else {
+        introLines.push(line);
       }
-      return <Fragment key={`${keyPrefix}_t_${idx}`}>{part}</Fragment>;
-    });
-  };
+    }
+
+    if (steps.length < 2) return null;
+    return { intro: introLines.join('\n').trim(), steps };
+  }, [interactiveSteps, text]);
+
+  const [revealedCount, setRevealedCount] = useState(1);
+
+  useEffect(() => {
+    setRevealedCount(1);
+  }, [text]);
+
+  if (!parsedSteps) {
+    return <RichMathText text={text} compact />;
+  }
+
+  const allShown = revealedCount >= parsedSteps.steps.length;
 
   return (
-    <div className="space-y-1 text-xs leading-relaxed text-zinc-700 dark:text-zinc-200">
-      {lines.map((rawLine, idx) => {
-        const line = rawLine.trim();
-        if (!line) return <div key={`sp_${idx}`} className="h-1" />;
-        const isBullet = /^[-*•]\s+/.test(line);
-        const content = isBullet ? line.replace(/^[-*•]\s+/, '') : line;
-        if (isBullet) {
+    <div className="space-y-2">
+      {parsedSteps.intro && <RichMathText text={parsedSteps.intro} compact />}
+      <div className="space-y-1.5">
+        {parsedSteps.steps.map((step, idx) => {
+          const visible = idx < revealedCount;
           return (
-            <div key={`ln_${idx}`} className="flex items-start gap-1.5 pl-1">
-              <span className="mt-1.5 h-1 w-1 rounded-full bg-violet-500 shrink-0" />
-              <span>{renderInlineBold(content, `ln_${idx}`)}</span>
+            <div
+              key={idx}
+              className={`rounded-xl border transition-colors ${
+                visible
+                  ? 'border-violet-500/25 bg-violet-50/40 dark:bg-violet-950/20 p-2.5'
+                  : 'border-dashed border-zinc-300 dark:border-zinc-700 bg-zinc-50/60 dark:bg-zinc-900/40'
+              }`}
+            >
+              {visible ? (
+                <RichMathText text={step.body} compact />
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setRevealedCount(idx + 1)}
+                  className="w-full px-3 py-2 text-left text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 hover:text-violet-600 dark:hover:text-violet-300 flex items-center justify-between cursor-pointer"
+                >
+                  <span>
+                    {bn
+                      ? `ধাপ ${idx + 1} দেখতে ক্লিক করুন`
+                      : `Reveal Step ${idx + 1}`}
+                  </span>
+                  <ChevronDown className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
           );
-        }
-        return <p key={`ln_${idx}`}>{renderInlineBold(content, `ln_${idx}`)}</p>;
-      })}
+        })}
+      </div>
+      <div className="flex items-center gap-2 pt-0.5">
+        {!allShown ? (
+          <button
+            type="button"
+            onClick={() => setRevealedCount(parsedSteps.steps.length)}
+            className="text-[11px] font-semibold text-violet-600 dark:text-violet-400 hover:underline cursor-pointer"
+          >
+            {bn ? 'সব ধাপ একসাথে দেখুন' : 'Show all steps'}
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setRevealedCount(1)}
+            className="text-[11px] font-semibold text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 hover:underline cursor-pointer"
+          >
+            {bn ? 'ধাপগুলো গুছিয়ে রাখুন' : 'Collapse steps'}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Crisp KaTeX equation box + interactive step-by-step derivation toggle for Formula Vault cards.
+ */
+export function FormulaDerivationToggle({
+  entry,
+  lang,
+  onAskAiDerivation,
+}: {
+  entry: HscFormulaEntry;
+  lang: AppLanguage;
+  onAskAiDerivation?: () => void;
+}) {
+  const bn = lang === 'bn';
+  const [open, setOpen] = useState(false);
+  const [revealedStep, setRevealedStep] = useState(1);
+
+  const latexFormula = useMemo(() => {
+    const parts = entry.formula.split(/,\s{2,}/);
+    return parts
+      .map((p) => `$$${formulaStringToLatex(p)}$$`)
+      .join('\n');
+  }, [entry.formula]);
+
+  const t = useMemo(() => translateFormulaEntry(entry, lang), [entry, lang]);
+
+  const steps = useMemo(
+    () => [
+      {
+        label: bn ? 'ধাপ ১: মূল সূত্র (KaTeX)' : 'Step 1: Core Formula (KaTeX)',
+        content: latexFormula,
+      },
+      {
+        label: bn ? 'ধাপ ২: চলক ও রাশি চিহ্নিতকরণ' : 'Step 2: Identify Variables & Meaning',
+        content: t.variables,
+      },
+      {
+        label: bn ? 'ধাপ ৩: একক ও বোর্ড পরীক্ষার কৌশল' : 'Step 3: Units & Exam Application Check',
+        content: `**${bn ? 'একক:' : 'Unit:'}** ${t.siUnit}\n\n**${bn ? 'টিপস:' : 'Exam Tip:'}** ${t.boardTip}`,
+      },
+    ],
+    [bn, latexFormula, t.boardTip, t.siUnit, t.variables]
+  );
+
+  return (
+    <div className="space-y-2">
+      <div className="rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-center overflow-x-auto [&_span]:text-emerald-300 [&_.katex-display]:my-0 [&_.katex-display]:bg-transparent [&_.katex-display]:border-0 [&_.katex-display]:p-0">
+        <RichMathText text={latexFormula} compact className="text-emerald-300" />
+      </div>
+
+      <button
+        type="button"
+        onClick={() => {
+          setOpen((v) => !v);
+          if (!open) setRevealedStep(1);
+        }}
+        className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white/80 dark:bg-zinc-950/70 px-2.5 py-1 text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 hover:border-emerald-500 hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors cursor-pointer"
+      >
+        {open ? (
+          <ChevronUp className="h-3 w-3 text-emerald-500" />
+        ) : (
+          <ChevronDown className="h-3 w-3 text-emerald-500" />
+        )}
+        <span>
+          {open
+            ? bn
+              ? 'ধাপে ধাপে ব্যাখ্যা লুকান'
+              : 'Hide Step-by-Step Guide'
+            : bn
+              ? 'ধাপে ধাপে প্রতিপাদন / গাইড'
+              : 'Step-by-Step Derivation'}
+        </span>
+      </button>
+
+      {open && (
+        <div className="rounded-xl border border-emerald-500/25 bg-emerald-50/40 dark:bg-emerald-950/15 p-3 space-y-2">
+          {steps.map((step, idx) => {
+            const visible = idx < revealedStep;
+            return (
+              <div
+                key={idx}
+                className={`rounded-lg border ${
+                  visible
+                    ? 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-2.5 space-y-1'
+                    : 'border-dashed border-emerald-400/50 bg-transparent'
+                }`}
+              >
+                {visible ? (
+                  <>
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                      {step.label}
+                    </p>
+                    <RichMathText text={step.content} compact />
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setRevealedStep(idx + 1)}
+                    className="w-full px-2.5 py-1.5 text-left text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 flex items-center justify-between cursor-pointer"
+                  >
+                    <span>{step.label}</span>
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px]">
+            {revealedStep < steps.length ? (
+              <button
+                type="button"
+                onClick={() => setRevealedStep(steps.length)}
+                className="font-semibold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
+              >
+                {bn ? 'সব ধাপ দেখুন' : 'Reveal all steps'}
+              </button>
+            ) : (
+              <span className="text-zinc-500">
+                {bn ? 'সব ধাপ দেখানো হয়েছে' : 'All steps revealed'}
+              </span>
+            )}
+            {onAskAiDerivation && (
+              <button
+                type="button"
+                onClick={onAskAiDerivation}
+                className="inline-flex items-center gap-1 font-semibold text-violet-600 dark:text-violet-400 hover:underline cursor-pointer"
+              >
+                <Sparkles className="h-3 w-3" />
+                <span>{bn ? 'AI পূর্ণ প্রতিপাদন' : 'Ask AI Proof & Example'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -191,7 +399,7 @@ export function FormulaAiSolverDrawer({
             <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
               {bn
                 ? 'শুধু ক্লিক করলেই চলবে — ধাপে ধাপে সংক্ষিপ্ত HSC সমাধান ও সঠিক একক পাবেন।'
-                : 'Runs only when you ask — calm, step-by-step HSC derivation with units.'}
+                : 'Runs only when you ask — calm, step-by-step KaTeX derivation with units.'}
             </p>
           </div>
         </div>
@@ -242,10 +450,7 @@ export function FormulaAiSolverDrawer({
             className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 pl-3 pr-11 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-violet-500"
           />
           <div className="absolute right-1.5 top-1/2 -translate-y-1/2">
-            <VoiceSearchButton
-              appLang={lang}
-              onTranscript={(txt) => setQuestion(txt)}
-            />
+            <VoiceSearchButton appLang={lang} onTranscript={(txt) => setQuestion(txt)} />
           </div>
         </div>
 
@@ -313,7 +518,7 @@ export function FormulaAiSolverDrawer({
         <div className="rounded-xl border border-violet-500/20 bg-white dark:bg-zinc-950 p-3.5 space-y-2">
           <div className="flex items-center justify-between gap-2 border-b border-zinc-100 dark:border-zinc-900 pb-1.5">
             <span className="text-[11px] font-semibold text-violet-600 dark:text-violet-400">
-              {bn ? 'AI সমাধান ও ব্যাখ্যা' : 'AI Step-by-Step Solution'}
+              {bn ? 'AI সমাধান ও ব্যাখ্যা (KaTeX)' : 'AI Step-by-Step Solution (KaTeX)'}
             </span>
             {modelUsed && (
               <span className="font-mono text-[10px] text-zinc-400">
@@ -321,7 +526,7 @@ export function FormulaAiSolverDrawer({
               </span>
             )}
           </div>
-          <SimpleFormattedText text={answer} />
+          <SimpleFormattedText text={answer} interactiveSteps lang={lang} />
         </div>
       )}
     </section>
@@ -352,7 +557,6 @@ export function FormulaRevisionDrillModal({
   const deck = useMemo(() => {
     if (!open) return [];
     const copy = [...formulas];
-    // Deterministic Fisher-Yates shuffle keyed by deckSeed
     let s = deckSeed + 17;
     for (let i = copy.length - 1; i > 0; i--) {
       s = (s * 1664525 + 1013904223) % 4294967296;
@@ -537,8 +741,8 @@ export function FormulaRevisionDrillModal({
                 </div>
               ) : (
                 <div className="space-y-2.5">
-                  <div className="rounded-xl bg-zinc-950 text-emerald-300 font-mono text-xs p-3 overflow-x-auto border border-zinc-800">
-                    {entry.formula}
+                  <div className="rounded-xl bg-zinc-950 text-emerald-300 px-3 py-2 overflow-x-auto border border-zinc-800 [&_span]:text-emerald-300 [&_.katex-display]:my-0 [&_.katex-display]:bg-transparent [&_.katex-display]:border-0 [&_.katex-display]:p-0">
+                    <RichMathText text={`$$${formulaStringToLatex(entry.formula)}$$`} compact />
                   </div>
                   <p className="text-xs text-zinc-700 dark:text-zinc-300 leading-relaxed">
                     <strong className="text-zinc-950 dark:text-zinc-50">

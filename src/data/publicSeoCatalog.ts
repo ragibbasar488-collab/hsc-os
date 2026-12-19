@@ -2965,6 +2965,7 @@ const PRIVATE_ROUTE_PREFIXES = [
   '/dashboard',
   '/login',
   '/signup',
+  '/auth',
 ];
 
 export function normalizePathname(rawPathname: string): string {

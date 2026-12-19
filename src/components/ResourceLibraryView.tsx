@@ -20,6 +20,7 @@ import { HSC_PRACTICAL_PDFS } from '../data/hscPracticalPdfs';
 import { formatFileSize, formatRelativeTime, validateSafeExternalUrl } from '../lib/api';
 import { getDeckStats } from '../lib/flashcards';
 import { tLabel, type AppLanguage } from '../lib/i18n';
+import { FOCUS_RESOURCE_KIND_KEY } from '../lib/mistakeLinks';
 import { downloadCloudMedia, getFileTypeBadge, isInlinePreviewableFile } from '../lib/media';
 import {
   subscribeToSharedResourceDocuments,
@@ -112,6 +113,35 @@ export function ResourceLibraryView({
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [pdfGeneratorTrigger, setPdfGeneratorTrigger] = useState(0);
   const [previewDoc, setPreviewDoc] = useState<SharedStudyDocument | null>(null);
+
+  useEffect(() => {
+    const applyKind = (kind?: string | null) => {
+      if (kind === 'pdf_pack') setFilter('PDF Packs');
+      else if (kind === 'practical') setFilter('Practical');
+      else if (kind === 'notes') setFilter('All');
+      try {
+        window.sessionStorage.removeItem(FOCUS_RESOURCE_KIND_KEY);
+      } catch {
+        // ignore storage errors
+      }
+    };
+
+    try {
+      const pending = window.sessionStorage.getItem(FOCUS_RESOURCE_KIND_KEY);
+      if (pending) applyKind(pending);
+    } catch {
+      // ignore storage errors
+    }
+
+    const onOpen = (e: Event) => {
+      const detail = (e as CustomEvent<{ kind?: string }>).detail;
+      applyKind(detail?.kind);
+    };
+    window.addEventListener('hsc-os-open-resources', onOpen);
+    return () => {
+      window.removeEventListener('hsc-os-open-resources', onOpen);
+    };
+  }, []);
 
   useEffect(() => {
     setLoadingDocs(true);

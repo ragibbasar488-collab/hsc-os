@@ -1,8 +1,14 @@
 import { Component, Suspense, lazy, useCallback, useEffect, useState, type ReactNode } from 'react';
 import { PublicSeoPortal } from './components/PublicSeoPortal';
+import {
+  NATIVE_AUTH_CALLBACK_EVENT,
+  isNativeAuthCallbackUrl,
+  savePendingNativeAuthCallbackUrl,
+} from './lib/nativeAuth';
 import { isNativeCapacitor } from './lib/runtimeOrigin';
 
 const AuthenticatedApp = lazy(() => import('./AuthenticatedApp'));
+const NativeAuthHandoff = lazy(() => import('./components/NativeAuthHandoff'));
 
 function detectInitialEntry(): {
   enterAuthImmediately: boolean;
@@ -158,6 +164,11 @@ function AuthLoadingFallback({
 
 export default function App() {
   const [darkMode, setDarkMode] = useState<boolean>(readStoredDarkMode);
+  const [isNativeAuthPage] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || isNativeCapacitor()) return false;
+    const normalized = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+    return normalized === '/auth/native';
+  });
   const [entryState] = useState(() => detectInitialEntry());
   const [authAppActive, setAuthAppActive] = useState<boolean>(entryState.enterAuthImmediately);
   const [requestedAuthMode, setRequestedAuthMode] = useState<'login' | 'register' | null>(
@@ -196,10 +207,18 @@ export default function App() {
       .then(({ SplashScreen }) => SplashScreen.hide())
       .catch(() => {});
 
-    let removeListener: (() => Promise<void>) | undefined;
+    let removeBackListener: (() => Promise<void>) | undefined;
+    let removeUrlListener: (() => Promise<void>) | undefined;
+    const dispatchNativeAuthCallback = (url?: string | null) => {
+      if (!url || !isNativeAuthCallbackUrl(url)) return;
+      savePendingNativeAuthCallbackUrl(url);
+      setAuthAppActive(true);
+      window.dispatchEvent(new CustomEvent(NATIVE_AUTH_CALLBACK_EVENT, { detail: { url } }));
+    };
+
     void import('@capacitor/app')
       .then(async ({ App: CapApp }) => {
-        const handle = await CapApp.addListener('backButton', ({ canGoBack }) => {
+        const backHandle = await CapApp.addListener('backButton', ({ canGoBack }) => {
           const backEvent = new CustomEvent('hsc-os-back', { cancelable: true });
           window.dispatchEvent(backEvent);
           if (backEvent.defaultPrevented) {
@@ -211,13 +230,26 @@ export default function App() {
             void CapApp.exitApp();
           }
         });
-        removeListener = () => handle.remove();
+        removeBackListener = () => backHandle.remove();
+
+        const urlHandle = await CapApp.addListener('appUrlOpen', ({ url }) => {
+          dispatchNativeAuthCallback(url);
+        });
+        removeUrlListener = () => urlHandle.remove();
+
+        const launchUrl = await CapApp.getLaunchUrl().catch(() => null);
+        if (launchUrl?.url) {
+          dispatchNativeAuthCallback(launchUrl.url);
+        }
       })
       .catch(() => {});
 
     return () => {
-      if (removeListener) {
-        void removeListener();
+      if (removeBackListener) {
+        void removeBackListener();
+      }
+      if (removeUrlListener) {
+        void removeUrlListener();
       }
     };
   }, []);
@@ -295,6 +327,18 @@ export default function App() {
     setRequestedAuthMode(null);
     setAuthAppActive(false);
   }, []);
+
+  if (isNativeAuthPage) {
+    return (
+      <Suspense
+        fallback={
+          <AuthLoadingFallback slowLoad={false} onFallbackToPublic={handleBackToPublic} />
+        }
+      >
+        <NativeAuthHandoff />
+      </Suspense>
+    );
+  }
 
   if (authAppActive) {
     return (

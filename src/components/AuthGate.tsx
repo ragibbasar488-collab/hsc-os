@@ -1,4 +1,10 @@
-import { getRedirectResult, signInWithPopup, signInWithRedirect } from 'firebase/auth';
+import {
+  GoogleAuthProvider,
+  getRedirectResult,
+  signInWithCredential,
+  signInWithPopup,
+  signInWithRedirect,
+} from 'firebase/auth';
 import {
   ArrowRight,
   Ban,
@@ -12,7 +18,7 @@ import {
   Sun,
   Upload,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   BATCH_SECTIONS,
   HSC_BATCH_OPTIONS,
@@ -28,6 +34,14 @@ import {
   setAuthPersistence,
 } from '../lib/firebase';
 import { uploadCloudMedia } from '../lib/media';
+import {
+  NATIVE_AUTH_CALLBACK_EVENT,
+  clearPendingNativeAuthState,
+  consumePendingNativeAuthCallbackUrl,
+  exchangeNativeAuthCallback,
+  isNativeAuthCallbackUrl,
+  startNativeBrowserGoogleAuth,
+} from '../lib/nativeAuth';
 import { isNativeCapacitor } from '../lib/runtimeOrigin';
 import { isValidGender } from '../lib/social';
 import {
@@ -91,7 +105,104 @@ export function AuthGate({
   const [error, setError] = useState('');
   const [infoNotice, setInfoNotice] = useState('');
 
+  const [awaitingNativeBrowser, setAwaitingNativeBrowser] = useState(false);
+  const nativeCallbackInFlightRef = useRef(false);
+
   useEffect(() => {
+    if (!isNativeCapacitor()) return;
+    let cancelled = false;
+    let removeBrowserFinished: (() => Promise<void>) | undefined;
+
+    const handleCallbackUrl = async (rawUrl?: string | null) => {
+      if (!rawUrl || !isNativeAuthCallbackUrl(rawUrl) || cancelled) return;
+      nativeCallbackInFlightRef.current = true;
+      setAwaitingNativeBrowser(false);
+      setGoogleLoading(true);
+      setError('');
+      setInfoNotice('Completing Google Sign-In...');
+      try {
+        try {
+          const { Browser } = await import('@capacitor/browser');
+          await Browser.close();
+        } catch {
+          // ignore if browser was already closed
+        }
+        const { googleIdToken, googleAccessToken, pending } =
+          await exchangeNativeAuthCallback(rawUrl);
+        if (cancelled) return;
+        await setAuthPersistence(rememberMe);
+        const oauthCred = GoogleAuthProvider.credential(googleIdToken, googleAccessToken);
+        const cred = await signInWithCredential(firebaseAuth, oauthCred);
+        const verifiedProvider = validatePrimaryIdentityProvider(cred.user);
+        setInfoNotice(
+          `Verified primary identity (${verifiedProvider.providerId}: ${verifiedProvider.email}). Completing workspace check...`
+        );
+        const synced = await syncAuthenticatedUser(
+          cred.user,
+          pending.mode === 'register' ? pending.inviteCode : '',
+          pending.mode === 'register' ? pending.joinGender : undefined
+        );
+        if (!cancelled) {
+          onAuthenticated(synced);
+        }
+      } catch (err: unknown) {
+        if (!cancelled) {
+          const code = (err as { code?: string })?.code;
+          if (code === 'auth/network-request-failed') {
+            setError('Network error while connecting to Google. Please check your internet and try again.');
+          } else if (code === 'auth/invalid-credential') {
+            setError('Google sign-in credential expired or was invalid. Please try again.');
+          } else {
+            setError(
+              err instanceof Error ? err.message : 'Google Sign-In failed in the Android app. Please try again.'
+            );
+          }
+          setInfoNotice('');
+        }
+      } finally {
+        nativeCallbackInFlightRef.current = false;
+        if (!cancelled) {
+          setGoogleLoading(false);
+        }
+      }
+    };
+
+    const pendingUrl = consumePendingNativeAuthCallbackUrl();
+    if (pendingUrl) {
+      void handleCallbackUrl(pendingUrl);
+    }
+
+    const onCallbackEvent = (event: Event) => {
+      const detailUrl = (event as CustomEvent<{ url?: string }>).detail?.url;
+      const urlToUse = consumePendingNativeAuthCallbackUrl() || detailUrl;
+      if (urlToUse) {
+        void handleCallbackUrl(urlToUse);
+      }
+    };
+    window.addEventListener(NATIVE_AUTH_CALLBACK_EVENT, onCallbackEvent);
+
+    void import('@capacitor/browser')
+      .then(async ({ Browser }) => {
+        const handle = await Browser.addListener('browserFinished', () => {
+          if (cancelled || nativeCallbackInFlightRef.current) return;
+          setAwaitingNativeBrowser(false);
+          setGoogleLoading(false);
+        });
+        removeBrowserFinished = () => handle.remove();
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener(NATIVE_AUTH_CALLBACK_EVENT, onCallbackEvent);
+      if (removeBrowserFinished) {
+        void removeBrowserFinished();
+      }
+    };
+  }, [onAuthenticated, rememberMe]);
+
+  useEffect(() => {
+    if (isNativeCapacitor()) return;
     let cancelled = false;
     void (async () => {
       try {
@@ -629,7 +740,13 @@ export function AuthGate({
     try {
       await setAuthPersistence(rememberMe);
       if (isNativeCapacitor()) {
-        await startRedirectAuth();
+        setAwaitingNativeBrowser(true);
+        setInfoNotice('Opening your secure browser for Google Sign-In. Return to HSC Ultimate OS when finished.');
+        await startNativeBrowserGoogleAuth({
+          mode,
+          inviteCode: codeToUse,
+          joinGender: mode === 'register' && isValidGender(joinGender) ? joinGender : undefined,
+        });
         return;
       }
       const cred = await signInWithPopup(firebaseAuth, googleProvider);
@@ -644,7 +761,10 @@ export function AuthGate({
       );
       onAuthenticated(user);
     } catch (err: unknown) {
+      setAwaitingNativeBrowser(false);
+      setGoogleLoading(false);
       const code = (err as { code?: string })?.code;
+      const message = err instanceof Error ? err.message : '';
       const host = typeof window !== 'undefined' ? window.location.hostname : '';
       if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
         try {
@@ -663,11 +783,19 @@ export function AuthGate({
         setError(
           `Domain "${host}" is not authorized yet in Firebase Console -> Authentication -> Settings -> Authorized domains.`
         );
+      } else if (code === 'auth/network-request-failed') {
+        setError('Network error while connecting to Google. Please check your internet connection and try again.');
+      } else if (code === 'auth/web-storage-unsupported') {
+        setError('Browser storage is blocked. Enable cookies/storage and try signing in again.');
+      } else if (message.toLowerCase().includes('disallowed_useragent')) {
+        setError('Google blocked embedded browser sign-in. Please update to the latest HSC Ultimate OS APK to sign in via Chrome.');
       } else {
-        setError(err instanceof Error ? err.message : 'Google Sign-In failed. Please try again.');
+        setError(message || 'Google Sign-In failed. Please try again.');
       }
     } finally {
-      setGoogleLoading(false);
+      if (!isNativeCapacitor()) {
+        setGoogleLoading(false);
+      }
     }
   };
 
@@ -916,6 +1044,21 @@ export function AuthGate({
                   : 'Continue with Google'}
             </span>
           </button>
+
+          {awaitingNativeBrowser && (
+            <button
+              type="button"
+              onClick={() => {
+                clearPendingNativeAuthState();
+                setAwaitingNativeBrowser(false);
+                setGoogleLoading(false);
+                setInfoNotice('');
+              }}
+              className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 px-4 py-2 text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+            >
+              Cancel &amp; Try Again
+            </button>
+          )}
 
           {infoNotice && (
             <p className="text-xs text-violet-700 dark:text-violet-300 bg-violet-50 dark:bg-violet-950/40 border border-violet-200 dark:border-violet-800/60 rounded-xl p-3">

@@ -4107,6 +4107,240 @@ Return valid JSON matching the requested schema.`,
     return null;
   };
 
+  interface NativeAuthHandoffEntry {
+    googleIdToken: string | null;
+    googleAccessToken: string | null;
+    challenge: string;
+    state: string;
+    uid: string;
+    expiresAt: number;
+  }
+
+  const NATIVE_AUTH_TTL_MS = 2 * 60 * 1000;
+  const NATIVE_AUTH_MAX_ENTRIES = 500;
+  const NATIVE_AUTH_STATE_RE = /^[A-Za-z0-9_-]{16,128}$/;
+  const NATIVE_AUTH_CHALLENGE_RE = /^[A-Za-z0-9_-]{43}$/;
+  const NATIVE_AUTH_CODE_RE = /^[A-Za-z0-9_-]{24,64}$/;
+  const NATIVE_AUTH_VERIFIER_RE = /^[A-Za-z0-9_-]{43,128}$/;
+  const nativeAuthHandoffs = new Map<string, NativeAuthHandoffEntry>();
+  const nativeAuthRateBuckets = new Map<string, number[]>();
+
+  const pruneNativeAuthMaps = (now: number) => {
+    for (const [k, v] of nativeAuthHandoffs.entries()) {
+      if (v.expiresAt <= now) nativeAuthHandoffs.delete(k);
+    }
+    if (nativeAuthHandoffs.size > NATIVE_AUTH_MAX_ENTRIES) {
+      const overflow = nativeAuthHandoffs.size - NATIVE_AUTH_MAX_ENTRIES;
+      let removed = 0;
+      for (const k of nativeAuthHandoffs.keys()) {
+        nativeAuthHandoffs.delete(k);
+        removed += 1;
+        if (removed >= overflow) break;
+      }
+    }
+    for (const [ip, hits] of nativeAuthRateBuckets.entries()) {
+      const recent = hits.filter((t) => now - t < 5 * 60 * 1000);
+      if (recent.length === 0) nativeAuthRateBuckets.delete(ip);
+      else nativeAuthRateBuckets.set(ip, recent);
+    }
+  };
+
+  const allowNativeAuthRate = (req: Request, maxHits = 25): boolean => {
+    const now = Date.now();
+    pruneNativeAuthMaps(now);
+    const ip = String(req.ip || req.socket.remoteAddress || 'unknown').slice(0, 80);
+    const recent = (nativeAuthRateBuckets.get(ip) || []).filter((t) => now - t < 5 * 60 * 1000);
+    if (recent.length >= maxHits) return false;
+    recent.push(now);
+    nativeAuthRateBuckets.set(ip, recent);
+    return true;
+  };
+
+  const timingSafeUtf8Equal = (a: string, b: string): boolean => {
+    const bufA = Buffer.from(a, 'utf8');
+    const bufB = Buffer.from(b, 'utf8');
+    if (bufA.length !== bufB.length) return false;
+    return crypto.timingSafeEqual(bufA, bufB);
+  };
+
+  const verifyGoogleTokenOwnership = async (opts: {
+    expectedEmail: string;
+    googleIdToken: string | null;
+    googleAccessToken: string | null;
+  }): Promise<boolean> => {
+    const expectedEmail = opts.expectedEmail.trim().toLowerCase();
+    const expectedAud = String(
+      (firebaseAppletConfig as { oAuthClientId?: string }).oAuthClientId || ''
+    ).trim();
+    if (!expectedEmail) return false;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      if (opts.googleIdToken) {
+        const url = `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(
+          opts.googleIdToken
+        )}`;
+        const resp = await fetch(url, { signal: controller.signal });
+        if (!resp.ok) return false;
+        const info = (await resp.json()) as {
+          email?: string;
+          email_verified?: string | boolean;
+          aud?: string;
+        };
+        const tokenEmail = String(info.email || '').trim().toLowerCase();
+        const verified = info.email_verified === true || info.email_verified === 'true';
+        const audOk = !expectedAud || info.aud === expectedAud;
+        return verified && tokenEmail === expectedEmail && audOk;
+      }
+
+      if (opts.googleAccessToken) {
+        const url = `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(
+          opts.googleAccessToken
+        )}`;
+        const resp = await fetch(url, { signal: controller.signal });
+        if (!resp.ok) return false;
+        const info = (await resp.json()) as {
+          email?: string;
+          email_verified?: string | boolean;
+          aud?: string;
+          azp?: string;
+        };
+        const tokenEmail = String(info.email || '').trim().toLowerCase();
+        const verified = info.email_verified === true || info.email_verified === 'true';
+        const audOk = !expectedAud || info.aud === expectedAud || info.azp === expectedAud;
+        return verified && tokenEmail === expectedEmail && audOk;
+      }
+
+      return false;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  app.post('/api/auth/native-handoff', async (req, res) => {
+    if (!allowNativeAuthRate(req)) {
+      res.status(429).json({ error: 'Too many sign-in attempts. Please wait a minute and try again.' });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      firebaseIdToken?: unknown;
+      googleIdToken?: unknown;
+      googleAccessToken?: unknown;
+      state?: unknown;
+      challenge?: unknown;
+    };
+
+    const firebaseIdToken = typeof body.firebaseIdToken === 'string' ? body.firebaseIdToken.trim() : '';
+    const googleIdToken =
+      typeof body.googleIdToken === 'string' && body.googleIdToken.trim()
+        ? body.googleIdToken.trim()
+        : null;
+    const googleAccessToken =
+      typeof body.googleAccessToken === 'string' && body.googleAccessToken.trim()
+        ? body.googleAccessToken.trim()
+        : null;
+    const state = typeof body.state === 'string' ? body.state.trim() : '';
+    const challenge = typeof body.challenge === 'string' ? body.challenge.trim() : '';
+
+    if (
+      !firebaseIdToken ||
+      !NATIVE_AUTH_STATE_RE.test(state) ||
+      !NATIVE_AUTH_CHALLENGE_RE.test(challenge) ||
+      (!googleIdToken && !googleAccessToken) ||
+      (googleIdToken && googleIdToken.length > 4096) ||
+      (googleAccessToken && googleAccessToken.length > 4096)
+    ) {
+      res.status(400).json({ error: 'Invalid sign-in handoff request.' });
+      return;
+    }
+
+    const verifiedCaller = await verifyRawIdToken(firebaseIdToken);
+    if (!verifiedCaller) {
+      res.status(401).json({ error: 'Firebase identity verification failed.' });
+      return;
+    }
+
+    const ownershipOk = await verifyGoogleTokenOwnership({
+      expectedEmail: verifiedCaller.email,
+      googleIdToken,
+      googleAccessToken,
+    });
+    if (!ownershipOk) {
+      res.status(401).json({ error: 'Google token verification failed.' });
+      return;
+    }
+
+    const code = crypto.randomBytes(24).toString('base64url');
+    nativeAuthHandoffs.set(code, {
+      googleIdToken,
+      googleAccessToken,
+      challenge,
+      state,
+      uid: verifiedCaller.uid,
+      expiresAt: Date.now() + NATIVE_AUTH_TTL_MS,
+    });
+
+    const redirectUrl = `com.ragibbasar.hscultimateos://auth-callback?code=${encodeURIComponent(
+      code
+    )}&state=${encodeURIComponent(state)}`;
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json({ code, state, redirectUrl });
+  });
+
+  app.post('/api/auth/native-exchange', (req, res) => {
+    if (!allowNativeAuthRate(req)) {
+      res.status(429).json({ error: 'Too many sign-in attempts. Please wait a minute and try again.' });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      code?: unknown;
+      codeVerifier?: unknown;
+      state?: unknown;
+    };
+
+    const code = typeof body.code === 'string' ? body.code.trim() : '';
+    const codeVerifier = typeof body.codeVerifier === 'string' ? body.codeVerifier.trim() : '';
+    const state = typeof body.state === 'string' ? body.state.trim() : '';
+
+    if (
+      !NATIVE_AUTH_CODE_RE.test(code) ||
+      !NATIVE_AUTH_VERIFIER_RE.test(codeVerifier) ||
+      !NATIVE_AUTH_STATE_RE.test(state)
+    ) {
+      res.status(400).json({ error: 'Invalid sign-in exchange request.' });
+      return;
+    }
+
+    const entry = nativeAuthHandoffs.get(code);
+    nativeAuthHandoffs.delete(code);
+
+    if (!entry || entry.expiresAt <= Date.now()) {
+      res.status(400).json({ error: 'Sign-in session expired. Please try again.' });
+      return;
+    }
+
+    const computedChallenge = crypto.createHash('sha256').update(codeVerifier).digest('base64url');
+    if (
+      !timingSafeUtf8Equal(computedChallenge, entry.challenge) ||
+      !timingSafeUtf8Equal(state, entry.state)
+    ) {
+      res.status(403).json({ error: 'Invalid sign-in verification code.' });
+      return;
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json({
+      googleIdToken: entry.googleIdToken,
+      googleAccessToken: entry.googleAccessToken,
+    });
+  });
+
   app.get('/api/app/apk-info', async (_req, res) => {
     const localApk = resolveLocalApkFile();
     const localSizeBytes = localApk ? fs.statSync(localApk).size : null;

@@ -60,9 +60,14 @@ import { cacheFormulaVaultOffline } from '../lib/pushClient';
 import type { User } from '../types';
 import {
   FormulaAiSolverDrawer,
+  FormulaDerivationToggle,
   FormulaRevisionDrillModal,
   SimpleFormattedText,
 } from './FormulaVaultHelpers';
+import {
+  findRelatedFormulas,
+  FOCUS_FORMULA_QUERY_KEY,
+} from '../lib/mistakeLinks';
 import { VoiceSearchButton } from './VoiceSearchButton';
 
 interface FormulaVaultViewProps {
@@ -271,6 +276,41 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
   const [aiExplainLoading, setAiExplainLoading] = useState<Record<string, boolean>>({});
   const [aiExplainError, setAiExplainError] = useState<Record<string, string>>({});
   const aiExplainAbortsRef = useRef<Record<string, AbortController>>({});
+
+  // Consume deep-link handoff from quiz mistake links ("Review Related Formula").
+  useEffect(() => {
+    const applyFocusQuery = (rawQuery: string | null | undefined) => {
+      const q = (rawQuery || '').trim();
+      if (!q) return;
+      setActiveTab('formulas');
+      setStreamFilter('All');
+      setSubjectFilter('All');
+      setSavedOnly(false);
+      setSemanticMatches(null);
+      setQueryText(q);
+      try {
+        window.sessionStorage.removeItem(FOCUS_FORMULA_QUERY_KEY);
+      } catch {
+        // ignore storage errors
+      }
+    };
+
+    try {
+      const pending = window.sessionStorage.getItem(FOCUS_FORMULA_QUERY_KEY);
+      if (pending) applyFocusQuery(pending);
+    } catch {
+      // ignore storage errors
+    }
+
+    const onOpenFormula = (e: Event) => {
+      const detail = (e as CustomEvent<{ query?: string }>).detail;
+      applyFocusQuery(detail?.query);
+    };
+    window.addEventListener('hsc-os-open-formula', onOpenFormula);
+    return () => {
+      window.removeEventListener('hsc-os-open-formula', onOpenFormula);
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -1754,9 +1794,15 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
                         </div>
                       </div>
 
-                      <div className="rounded-xl bg-zinc-950 text-emerald-300 font-mono text-xs p-3 overflow-x-auto leading-relaxed border border-zinc-800 select-all">
-                        {entry.formula}
-                      </div>
+                      <FormulaDerivationToggle
+                        entry={entry}
+                        lang={lang}
+                        onAskAiDerivation={() => {
+                          if (!openAiFormulaIds.has(entry.id)) {
+                            toggleFormulaIntuition(entry);
+                          }
+                        }}
+                      />
 
                       <p className="text-xs text-zinc-600 dark:text-zinc-300 leading-relaxed">
                         <strong className="text-zinc-900 dark:text-zinc-100">
@@ -1843,7 +1889,13 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
                                     )}
                                   </div>
                                 )}
-                                {cachedText && <SimpleFormattedText text={cachedText} />}
+                                {cachedText && (
+                                  <SimpleFormattedText
+                                    text={cachedText}
+                                    interactiveSteps
+                                    lang={lang}
+                                  />
+                                )}
                               </div>
                             )}
                           </div>
@@ -3591,10 +3643,48 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
                         })}
                       </div>
                       {mockSubmitted && (
-                        <p className="text-[11px] text-zinc-600 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-900 rounded-xl p-2.5">
-                          <strong>{bn ? 'ব্যাখ্যা:' : 'Explanation:'}</strong>{' '}
-                          {qb.explanation}
-                        </p>
+                        <div className="space-y-2">
+                          <p className="text-[11px] text-zinc-600 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-900 rounded-xl p-2.5">
+                            <strong>{bn ? 'ব্যাখ্যা:' : 'Explanation:'}</strong>{' '}
+                            {qb.explanation}
+                          </p>
+                          {chosen !== q.correctIndex && (() => {
+                            const links = findRelatedFormulas({
+                              subject: q.subject,
+                              question: `${q.question} ${qb.question}`,
+                              explanation: `${q.explanation} ${qb.explanation}`,
+                              limit: 2,
+                            });
+                            if (links.length === 0) return null;
+                            return (
+                              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                <span className="text-[10px] font-bold uppercase tracking-wide text-violet-600 dark:text-violet-400">
+                                  {bn ? 'সংশ্লিষ্ট সূত্র দেখুন:' : 'Review Formula:'}
+                                </span>
+                                {links.map((f) => (
+                                  <button
+                                    key={f.id}
+                                    type="button"
+                                    onClick={() => {
+                                      setActiveTab('formulas');
+                                      setStreamFilter('All');
+                                      setSubjectFilter('All');
+                                      setSavedOnly(false);
+                                      setSemanticMatches(null);
+                                      setQueryText(f.title);
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-violet-500/35 bg-violet-500/10 hover:bg-violet-500/20 px-2.5 py-1 text-[11px] font-semibold text-violet-700 dark:text-violet-300 transition-colors cursor-pointer"
+                                  >
+                                    <Atom className="h-3 w-3 shrink-0" />
+                                    <span className="truncate max-w-[200px]">
+                                      {bn && f.banglaTitle ? f.banglaTitle : f.title}
+                                    </span>
+                                  </button>
+                                ))}
+                              </div>
+                            );
+                          })()}
+                        </div>
                       )}
                     </div>
                   );

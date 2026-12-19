@@ -1,17 +1,23 @@
 import {
+  ArrowRight,
+  Atom,
   BookOpen,
   Check,
   CheckCircle2,
   Circle,
   Clock3,
+  Download,
   GraduationCap,
   Headphones,
+  History,
   Plus,
   RotateCcw,
   Search,
+  Sparkles,
   Target,
   Timer,
   Trash2,
+  Upload,
   Volume2,
   VolumeX,
   X,
@@ -31,6 +37,12 @@ import { HscProMockTest } from './HscProMockTest';
 import { MilestoneBadgesPanel } from './MilestoneBadgesPanel';
 import { OfflineQuizPanel } from './OfflineQuizPanel';
 import { VoiceSearchButton } from './VoiceSearchButton';
+import {
+  parseAcademicBackupJson,
+  readLastStudyActivity,
+  triggerAcademicBackupDownload,
+  type LastStudyActivity,
+} from '../lib/mistakeLinks';
 
 type Chapter = { id: string; subject: string; title: string; done: boolean };
 type StudyTask = { id: string; title: string; done: boolean; createdAt: number };
@@ -66,12 +78,15 @@ export function AcademicHubView({
   appLang = 'en',
   isPro = false,
   onOpenMonetize = () => {},
+  onNavigateTab,
 }: {
   currentUser: User;
   appLang?: AppLanguage;
   isPro?: boolean;
   onOpenMonetize?: () => void;
+  onNavigateTab?: (tab: LastStudyActivity['tab']) => void;
 }) {
+  const bn = appLang === 'bn';
   const normalizedGroup = normalizeAcademicGroup(currentUser.section);
   const track = STREAM_SUBJECTS[normalizedGroup] ? normalizedGroup : 'Science';
   const storageKey = `hsc-ultimate-academic-${currentUser.id}`;
@@ -79,6 +94,13 @@ export function AcademicHubView({
   const [chapters, setChapters] = useState<Chapter[]>([]);
   const [tasks, setTasks] = useState<StudyTask[]>([]);
   const [workspaceLoaded, setWorkspaceLoaded] = useState(false);
+  const [backupNotice, setBackupNotice] = useState('');
+  const [backupError, setBackupError] = useState('');
+  const backupFileRef = useRef<HTMLInputElement | null>(null);
+  const [lastActivity] = useState<LastStudyActivity | null>(() => {
+    const item = readLastStudyActivity();
+    return item && item.tab !== 'hub' ? item : null;
+  });
 
   const [newSubject, setNewSubject] = useState(STREAM_SUBJECTS[track][0]);
   const [newChapter, setNewChapter] = useState('');
@@ -418,6 +440,83 @@ export function AcademicHubView({
         </div>
       </section>
 
+      {/* Personalised Quick Resume Card & Smart Daily Shortcuts */}
+      <section className="rounded-2xl border border-violet-500/25 bg-violet-50/40 dark:bg-violet-950/15 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-start gap-3 min-w-0">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-600 text-white">
+            <History className="h-5 w-5" />
+          </span>
+          <div className="min-w-0">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-violet-600 dark:text-violet-400">
+              {bn ? 'দ্রুত ফিরে যান · স্মার্ট ড্যাশবোর্ড' : 'Quick Resume · Personal Dashboard'}
+            </p>
+            <p className="text-sm font-bold text-zinc-950 dark:text-zinc-50 truncate mt-0.5">
+              {lastActivity
+                ? bn
+                  ? `সর্বশেষ কাজ: ${lastActivity.labelBn}`
+                  : `Last visited: ${lastActivity.labelEn}`
+                : chapters.some((c) => !c.done)
+                  ? bn
+                    ? `পরবর্তী অধ্যায়: ${chapters.find((c) => !c.done)?.title}`
+                    : `Next chapter: ${chapters.find((c) => !c.done)?.title}`
+                  : tasks.some((t) => !t.done)
+                    ? bn
+                      ? `বাকি কাজ: ${tasks.find((t) => !t.done)?.title}`
+                      : `Pending task: ${tasks.find((t) => !t.done)?.title}`
+                    : bn
+                      ? 'আজকের HSC প্রস্তুতি শুরু করুন'
+                      : 'Jump straight into your HSC study flow'}
+            </p>
+            <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+              {bn
+                ? `${chapters.filter((c) => !c.done).length}টি অধ্যায় বাকি · ${tasks.filter((t) => !t.done).length}টি দৈনিক কাজ বাকি`
+                : `${chapters.filter((c) => !c.done).length} chapter(s) pending · ${tasks.filter((t) => !t.done).length} daily task(s) left`}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {lastActivity && onNavigateTab && (
+            <button
+              type="button"
+              onClick={() => onNavigateTab(lastActivity.tab)}
+              className="btn-press inline-flex items-center gap-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 px-3.5 py-2 text-xs font-semibold text-white cursor-pointer"
+            >
+              <span>{bn ? 'চালিয়ে যান' : 'Resume'}</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+          )}
+          {onNavigateTab && (
+            <>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('formulas')}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 hover:border-violet-400 px-3 py-2 text-xs font-semibold text-zinc-700 dark:text-zinc-200 cursor-pointer"
+              >
+                <Atom className="h-3.5 w-3.5 text-violet-500" />
+                <span>{bn ? 'সূত্র ভাণ্ডার' : 'Formulas'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('resources')}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 hover:border-sky-400 px-3 py-2 text-xs font-semibold text-zinc-700 dark:text-zinc-200 cursor-pointer"
+              >
+                <BookOpen className="h-3.5 w-3.5 text-sky-500" />
+                <span>{bn ? 'নোটস ও PDF' : 'Notes & PDF'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('ai-studio')}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 hover:border-emerald-400 px-3 py-2 text-xs font-semibold text-zinc-700 dark:text-zinc-200 cursor-pointer"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-emerald-500" />
+                <span>{bn ? 'AI স্টুডিও' : 'AI Studio'}</span>
+              </button>
+            </>
+          )}
+        </div>
+      </section>
+
       <section className="grid gap-3 sm:grid-cols-3">
         <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4">
           <p className="text-xs text-zinc-500">Chapter progress</p>
@@ -438,12 +537,105 @@ export function AcademicHubView({
           <p className="mt-3 text-[11px] text-zinc-500">Completed in your personal task list</p>
         </div>
 
-        <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4">
-          <p className="text-xs text-zinc-500">Storage mode</p>
-          <p className="mt-1 font-display text-lg font-bold">On this device only</p>
-          <p className="mt-3 text-[11px] text-zinc-500">
-            Saved in browser localStorage (not synced across phones or browsers)
-          </p>
+        <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4 flex flex-col justify-between gap-2.5">
+          <div>
+            <p className="text-xs text-zinc-500">
+              {bn ? 'দ্রুত লোকাল স্টোরেজ ও ব্যাকআপ' : 'Local Storage & Backup'}
+            </p>
+            <p className="mt-1 font-display text-sm font-bold text-zinc-950 dark:text-zinc-50">
+              {bn ? 'ডিভাইসে সংরক্ষিত (দ্রুত গতি)' : 'Fast on-device storage'}
+            </p>
+          </div>
+
+          <input
+            ref={backupFileRef}
+            type="file"
+            accept="application/json,.json"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              if (!file) return;
+              const reader = new FileReader();
+              reader.onload = () => {
+                try {
+                  const parsed = parseAcademicBackupJson(String(reader.result || ''));
+                  setChapters((prev) => {
+                    const seen = new Set(prev.map((c) => `${c.subject}|${c.title.toLowerCase()}`));
+                    const added = parsed.chapters.filter(
+                      (c) => !seen.has(`${c.subject}|${c.title.toLowerCase()}`)
+                    );
+                    return [...added, ...prev];
+                  });
+                  setTasks((prev) => {
+                    const seen = new Set(prev.map((t) => t.title.toLowerCase()));
+                    const added = parsed.tasks.filter((t) => !seen.has(t.title.toLowerCase()));
+                    return [...added, ...prev];
+                  });
+                  setBackupError('');
+                  setBackupNotice(
+                    bn
+                      ? `ব্যাকআপ যুক্ত হয়েছে: ${parsed.chapters.length}টি অধ্যায় ও ${parsed.tasks.length}টি কাজ।`
+                      : `Imported backup: ${parsed.chapters.length} chapter(s) & ${parsed.tasks.length} task(s) merged.`
+                  );
+                } catch (err) {
+                  setBackupNotice('');
+                  setBackupError(
+                    err instanceof Error
+                      ? err.message
+                      : bn
+                        ? 'সঠিক JSON ব্যাকআপ ফাইল নির্বাচন করুন।'
+                        : 'Please select a valid HSC OS backup JSON file.'
+                  );
+                }
+              };
+              reader.readAsText(file);
+            }}
+          />
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setBackupError('');
+                triggerAcademicBackupDownload({
+                  schema: 'hsc_os_academic_backup_v1',
+                  exportedAt: new Date().toISOString(),
+                  userId: currentUser.id,
+                  chapters,
+                  tasks,
+                });
+                setBackupNotice(
+                  bn
+                    ? 'আপনার অধ্যায় ও কাজের ব্যাকআপ ফাইল ডাউনলোড হয়েছে!'
+                    : 'Backup file downloaded (.json). Import it anytime on web or Android APK.'
+                );
+              }}
+              className="inline-flex items-center gap-1 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 px-2.5 py-1.5 text-[11px] font-semibold hover:opacity-90 cursor-pointer"
+            >
+              <Download className="h-3 w-3" />
+              <span>{bn ? 'ব্যাকআপ' : 'Export JSON'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => backupFileRef.current?.click()}
+              className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 px-2.5 py-1.5 text-[11px] font-semibold text-zinc-700 dark:text-zinc-200 hover:border-violet-400 cursor-pointer"
+            >
+              <Upload className="h-3 w-3" />
+              <span>{bn ? 'রিস্টোর' : 'Import'}</span>
+            </button>
+          </div>
+          {(backupNotice || backupError) && (
+            <p
+              className={`text-[10px] leading-snug ${
+                backupError
+                  ? 'text-rose-600 dark:text-rose-400'
+                  : 'text-emerald-600 dark:text-emerald-400'
+              }`}
+            >
+              {backupError || backupNotice}
+            </p>
+          )}
         </div>
       </section>
 
@@ -1138,7 +1330,7 @@ export function AcademicHubView({
       </section>
 
       <p className="rounded-xl bg-amber-500/10 p-3 text-xs leading-5 text-amber-800 dark:text-amber-200">
-        Important note: subject dropdown options and Admin Curated Study Notes/Practice MCQs are educational practice aids and not official NCTB board exam papers. Always verify exact chapter titles and combinations with your education board or college. Chapter tracker and study task data are stored locally on this browser/device only and do not cloud-sync across devices.
+        Important note: subject dropdown options and Admin Curated Study Notes/Practice MCQs are educational practice aids and not official NCTB board exam papers. Always verify exact chapter titles and combinations with your education board or college. Chapter tracker and study task data are stored locally on this device for maximum speed — use Export JSON / Import above to back up or move them across devices.
       </p>
     </div>
   );

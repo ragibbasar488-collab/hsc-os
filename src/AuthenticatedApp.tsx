@@ -13,6 +13,7 @@ import {
   Gamepad2,
   GraduationCap,
   Home,
+  LayoutGrid,
   LogOut,
   MapPin,
   Megaphone,
@@ -53,6 +54,7 @@ const PublicSeoPortal = lazy(() =>
 );
 import type { BioModelKey, LabModule } from './components/ThreeLabView';
 import { recordHydrationTiming, recordMountTiming } from './lib/perfDiagnostics';
+import { recordLastStudyActivity } from './lib/mistakeLinks';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import type { AppLanguage } from './data/hscBanglaTranslations';
 import { useActivityAdPacer } from './lib/adPacer';
@@ -373,6 +375,7 @@ export default function AuthenticatedApp({
   const [profileUserId, setProfileUserId] = useState<string | null>(null);
   const [dmPeerId, setDmPeerId] = useState<string | null>(initialRoute.peerId);
   const [spotlightOpen, setSpotlightOpen] = useState(false);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [focusMode, setFocusMode] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return window.localStorage.getItem('hsc_os_focus_mode') === '1';
@@ -657,10 +660,73 @@ export default function AuthenticatedApp({
   }, []);
 
   useEffect(() => {
-    if (focusMode && (activeTab === 'feed' || activeTab === 'games')) {
+    if (
+      focusMode &&
+      (activeTab === 'feed' ||
+        activeTab === 'games' ||
+        activeTab === 'polls' ||
+        activeTab === 'directory')
+    ) {
       setActiveTab('hub');
     }
   }, [focusMode, activeTab]);
+
+  // Listen for mistake-link jumps from quizzes into Formula Vault or Resources.
+  useEffect(() => {
+    const onOpenFormula = () => {
+      setMobileMoreOpen(false);
+      setActiveTab('formulas');
+    };
+    const onOpenResources = () => {
+      setMobileMoreOpen(false);
+      setActiveTab('resources');
+    };
+    window.addEventListener('hsc-os-open-formula', onOpenFormula);
+    window.addEventListener('hsc-os-open-resources', onOpenResources);
+    return () => {
+      window.removeEventListener('hsc-os-open-formula', onOpenFormula);
+      window.removeEventListener('hsc-os-open-resources', onOpenResources);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!mobileMoreOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMoreOpen(false);
+    };
+    const onBack = () => setMobileMoreOpen(false);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('hsc-os-back', onBack);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('hsc-os-back', onBack);
+    };
+  }, [mobileMoreOpen]);
+
+  // Track last visited study module for the Academic Hub Quick Resume card.
+  useEffect(() => {
+    const meta: Partial<
+      Record<
+        NavTab,
+        { labelEn: string; labelBn: string }
+      >
+    > = {
+      formulas: { labelEn: 'Formula Vault & Mock Lab', labelBn: 'সূত্র ভাণ্ডার ও মক ল্যাব' },
+      resources: { labelEn: 'Resource Library & PDFs', labelBn: 'রিসোর্স লাইব্রেরি ও PDF' },
+      'ai-studio': { labelEn: 'AI Study Studio', labelBn: 'AI স্টাডি স্টুডিও' },
+      lab3d: { labelEn: '3D Science Lab', labelBn: '3D বিজ্ঞান ল্যাব' },
+      results: { labelEn: 'Board Results Portal', labelBn: 'বোর্ড রেজাল্ট পোর্টাল' },
+      'campus-map': { labelEn: 'Campus Map', labelBn: 'ক্যাম্পাস ম্যাপ' },
+    };
+    const entry = meta[activeTab];
+    if (entry) {
+      recordLastStudyActivity({
+        tab: activeTab as 'formulas' | 'resources' | 'ai-studio' | 'lab3d' | 'results' | 'campus-map',
+        labelEn: entry.labelEn,
+        labelBn: entry.labelBn,
+      });
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     if (!currentUser?.id) {
@@ -1965,7 +2031,13 @@ export default function AuthenticatedApp({
   };
 
   const visibleNavItems = focusMode
-    ? navItems.filter((item) => item.id !== 'feed' && item.id !== 'games')
+    ? navItems.filter(
+        (item) =>
+          item.id !== 'feed' &&
+          item.id !== 'games' &&
+          item.id !== 'polls' &&
+          item.id !== 'directory'
+      )
     : navItems;
 
   const groupedNavSections: Array<{ group: NavGroup; label: string; items: typeof visibleNavItems }> = (
@@ -1979,26 +2051,11 @@ export default function AuthenticatedApp({
     .filter((section) => section.items.length > 0);
 
   const mobileTabIds: readonly NavTab[] = focusMode
-    ? ['hub', 'messages', 'formulas', 'ai-studio', 'resources']
-    : ['feed', 'messages', 'hub', 'formulas', 'ai-studio'];
+    ? ['hub', 'formulas', 'ai-studio', 'resources']
+    : ['hub', 'formulas', 'resources', 'messages'];
   const mobileTabs = mobileTabIds
     .map((id) => visibleNavItems.find((n) => n.id === id))
     .filter((item): item is NonNullable<typeof item> => Boolean(item));
-
-  const mobileQuickLinks: Array<{ id: NavTab; label: string; icon: typeof Home }> = [
-    { id: 'results', label: bn ? 'রেজাল্ট' : 'Results', icon: FileCheck2 },
-    { id: 'resources', label: bn ? 'রিসোর্স' : 'Resources', icon: BookOpen },
-    { id: 'lab3d', label: bn ? '3D ল্যাব' : '3D Lab', icon: Box },
-    { id: 'campus-map', label: bn ? 'ম্যাপ' : 'Campus Map', icon: MapPin },
-    { id: 'notices', label: bn ? 'নোটিশ' : 'Notices', icon: Megaphone },
-    { id: 'polls', label: bn ? 'পোলস' : 'Polls', icon: BarChart3 },
-    { id: 'games', label: bn ? 'গেমস' : 'Games', icon: Gamepad2 },
-    { id: 'directory', label: bn ? 'শিক্ষার্থী' : 'Students', icon: Users },
-    { id: 'monetize', label: bn ? 'সাপোর্ট ও আয়' : 'Support & Earn', icon: Crown },
-  ];
-  const visibleMobileQuickLinks = focusMode
-    ? mobileQuickLinks.filter((item) => item.id !== 'games')
-    : mobileQuickLinks;
 
   const requiresBiometricUnlock = Boolean(currentUser && biometricEnrolled && !biometricUnlocked);
 
@@ -2384,42 +2441,6 @@ export default function AuthenticatedApp({
             wideWorkspace ? 'max-w-5xl' : 'max-w-2xl'
           }`}
         >
-          {/* Mobile Scrollable Tool Strip (non-sticky) */}
-          <div className="md:hidden flex items-center gap-1.5 overflow-x-auto px-3 py-2 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/40">
-            {visibleMobileQuickLinks.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onMouseEnter={() => prefetchTab(item.id)}
-                  onFocus={() => prefetchTab(item.id)}
-                  onTouchStart={() => prefetchTab(item.id)}
-                  onClick={() => setActiveTab(item.id)}
-                  className={`btn-press inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-                    isActive
-                      ? 'bg-violet-600 text-white'
-                      : 'bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-zinc-700 dark:text-zinc-300'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5 shrink-0" />
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
-            {!isNativeApp && (
-              <button
-                type="button"
-                onClick={() => setDownloadAppOpen(true)}
-                className="btn-press inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 whitespace-nowrap shrink-0"
-              >
-                <Download className="h-3.5 w-3.5 shrink-0" />
-                <span>{bn ? 'APK অ্যাপ' : 'Get APK'}</span>
-              </button>
-            )}
-          </div>
-
           {/* Desktop Top Contextual Strip */}
           <div className="hidden md:flex items-center justify-between gap-3 px-6 h-14 border-b border-zinc-200 dark:border-zinc-800 sticky top-0 z-20 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md">
             <h1 className="font-display text-sm font-bold truncate">{pageHeadingMap[activeTab]}</h1>
@@ -2522,8 +2543,8 @@ export default function AuthenticatedApp({
               <span className="inline-flex items-center gap-2 font-medium">
                 <BellOff className="h-3.5 w-3.5 shrink-0" />
                 {bn
-                  ? 'ডিপ ফোকাস মোড সক্রিয় — পপআপ নোটিফিকেশন মিউট এবং স্টাডি ফিড ও গেমস ট্যাব লুকানো আছে।'
-                  : 'Deep Focus Mode active — incoming alerts are muted and Study Feed & Break Arena tabs are hidden.'}
+                  ? 'ডিপ ফোকাস মোড সক্রিয় — নোটিফিকেশন মিউট এবং স্টাডি ফিড, পোল, তালিকা ও গেমস ট্যাব লুকানো আছে।'
+                  : 'Deep Focus Mode active — incoming alerts are muted and Study Feed, Polls, Directory & Games are hidden.'}
               </span>
               <button
                 type="button"
@@ -2719,6 +2740,7 @@ export default function AuthenticatedApp({
                   appLang={appLang}
                   isPro={hasProPass || currentUser.role === 'admin'}
                   onOpenMonetize={() => setActiveTab('monetize')}
+                  onNavigateTab={(tab) => setActiveTab(tab)}
                 />
               )}
 
@@ -3051,12 +3073,12 @@ export default function AuthenticatedApp({
         </aside>
       )}
 
-      {/* Mobile Fixed Bottom Navigation Bar */}
+      {/* Mobile Fixed Bottom Navigation Bar (4 Core Daily Items + Organized More Sheet) */}
       <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-zinc-200 dark:border-zinc-800 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md pb-safe">
         <div className="grid grid-cols-5 h-16 items-center">
           {mobileTabs.map((item) => {
             const Icon = item.icon;
-            const isActive = activeTab === item.id;
+            const isActive = activeTab === item.id && !mobileMoreOpen;
             return (
               <button
                 key={item.id}
@@ -3065,10 +3087,11 @@ export default function AuthenticatedApp({
                 onFocus={() => prefetchTab(item.id)}
                 onTouchStart={() => prefetchTab(item.id)}
                 onClick={() => {
+                  setMobileMoreOpen(false);
                   if (item.id === 'messages') setDmPeerId(null);
                   setActiveTab(item.id);
                 }}
-                className={`relative flex flex-col items-center justify-center min-h-[44px] gap-0.5 transition-colors ${
+                className={`relative flex flex-col items-center justify-center min-h-[44px] gap-0.5 transition-colors cursor-pointer ${
                   isActive ? 'text-violet-600 dark:text-violet-400' : 'text-zinc-500 dark:text-zinc-400'
                 }`}
               >
@@ -3086,8 +3109,113 @@ export default function AuthenticatedApp({
               </button>
             );
           })}
+          <button
+            type="button"
+            onClick={() => setMobileMoreOpen((v) => !v)}
+            aria-expanded={mobileMoreOpen}
+            aria-label={bn ? 'আরও মডিউল দেখুন' : 'More modules'}
+            className={`relative flex flex-col items-center justify-center min-h-[44px] gap-0.5 transition-colors cursor-pointer ${
+              mobileMoreOpen || !mobileTabIds.includes(activeTab)
+                ? 'text-violet-600 dark:text-violet-400'
+                : 'text-zinc-500 dark:text-zinc-400'
+            }`}
+          >
+            <LayoutGrid className="h-5 w-5" />
+            <span className="text-[10px] font-medium tracking-tight truncate max-w-full px-1">
+              {bn ? 'আরও' : 'More'}
+            </span>
+          </button>
         </div>
       </nav>
+
+      {/* Mobile Organized Explore / More Bottom Sheet */}
+      {mobileMoreOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end"
+          role="dialog"
+          aria-modal="true"
+          aria-label={bn ? 'সকল মডিউল' : 'Explore Modules'}
+          onClick={() => setMobileMoreOpen(false)}
+        >
+          <div
+            className="w-full max-h-[78vh] overflow-y-auto rounded-t-3xl border-t border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-5 pb-8 space-y-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="font-display text-sm font-bold text-zinc-950 dark:text-zinc-50">
+                  {bn ? 'সব মডিউল ও টুলস' : 'Explore All Modules'}
+                </h2>
+                <p className="text-[11px] text-zinc-500">
+                  {focusMode
+                    ? bn
+                      ? 'ফোকাস মোড চালু — ডিস্ট্র্যাকশন লুকানো আছে'
+                      : 'Focus Mode is active — distractions hidden'
+                    : bn
+                      ? 'একাডেমিক, AI ল্যাব ও কমিউনিটি'
+                      : 'Academic, AI Labs, Community & Account'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileMoreOpen(false)}
+                aria-label={bn ? 'বন্ধ করুন' : 'Close menu'}
+                className="flex h-8 w-8 items-center justify-center rounded-xl bg-zinc-100 dark:bg-zinc-900 text-zinc-600 dark:text-zinc-300"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {groupedNavSections.map((section) => (
+              <div key={section.group} className="space-y-2">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                  {section.label}
+                </p>
+                <div className="grid grid-cols-3 gap-2">
+                  {section.items.map((item) => {
+                    const Icon = item.icon;
+                    const isActive = activeTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          if (item.id === 'profile' && currentUser) setProfileUserId(currentUser.id);
+                          if (item.id === 'messages') setDmPeerId(null);
+                          setActiveTab(item.id);
+                          setMobileMoreOpen(false);
+                        }}
+                        className={`flex flex-col items-center justify-center gap-1.5 rounded-2xl border p-3 text-center transition-colors ${
+                          isActive
+                            ? 'border-violet-500 bg-violet-600/10 text-violet-700 dark:text-violet-300 font-semibold'
+                            : 'border-zinc-200 dark:border-zinc-800 bg-zinc-50/70 dark:bg-zinc-900/50 text-zinc-700 dark:text-zinc-300'
+                        }`}
+                      >
+                        <Icon className="h-4 w-4 shrink-0" />
+                        <span className="text-[11px] leading-tight line-clamp-1">{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+
+            {!isNativeApp && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMoreOpen(false);
+                  setDownloadAppOpen(true);
+                }}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-2xl border border-emerald-500/40 bg-emerald-500/10 py-2.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300"
+              >
+                <Download className="h-4 w-4" />
+                <span>{bn ? 'Android অ্যাপ ডাউনলোড (.apk)' : 'Download Android App (.apk)'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       </div>
 
       <Suspense fallback={null}>
