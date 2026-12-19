@@ -360,6 +360,27 @@ export function searchStudySemantic(payload: {
   });
 }
 
+export function askFormulaAiAssist(
+  payload: {
+    title: string;
+    formula: string;
+    subject: string;
+    chapter?: string;
+    variables?: string;
+    question?: string;
+    mode?: 'explain' | 'solve';
+    language: 'en' | 'bn';
+  },
+  signal?: AbortSignal
+): Promise<{ text: string; modelUsed?: string }> {
+  return authedJsonFetch<{ text: string; modelUsed?: string }>('/api/ai/formula-assist', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    signal,
+  });
+}
+
+
 
 
 

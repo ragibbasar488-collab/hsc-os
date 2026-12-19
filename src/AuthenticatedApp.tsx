@@ -207,6 +207,11 @@ const DownloadAppModal = lazy(() =>
     default: m.DownloadAppModal,
   }))
 );
+const AndroidUpdateModal = lazy(() =>
+  import('./components/AndroidUpdateModal').then((m) => ({
+    default: m.AndroidUpdateModal,
+  }))
+);
 
 type NavTab =
   | 'feed'
@@ -480,6 +485,7 @@ export default function AuthenticatedApp({
   );
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
   const [downloadAppOpen, setDownloadAppOpen] = useState(false);
+  const [androidUpdateCheckTick, setAndroidUpdateCheckTick] = useState(0);
   const isNativeApp = isNativeCapacitor();
   const { canInstall, isInstalled, isIOS, promptInstall } = usePWAInstall();
   const inAppBrowser = useMemo(() => detectInAppBrowser(), []);
@@ -2841,7 +2847,16 @@ export default function AuthenticatedApp({
                     />
                     {(profileUserId === null || profileUserId === currentUser.id) && (
                       <div className="px-6 pb-8 md:hidden space-y-2.5">
-                        {!isNativeApp && (
+                        {isNativeApp ? (
+                          <button
+                            type="button"
+                            onClick={() => setAndroidUpdateCheckTick((n) => n + 1)}
+                            className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-violet-500/40 bg-violet-500/10 py-2.5 text-xs font-semibold text-violet-700 dark:text-violet-300"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            <span>{bn ? 'অ্যাপ আপডেট যাচাই করুন' : 'Check for App Update'}</span>
+                          </button>
+                        ) : (
                           <button
                             type="button"
                             onClick={() => setDownloadAppOpen(true)}
@@ -3126,11 +3141,16 @@ export default function AuthenticatedApp({
             onToggleCam={handleToggleCam}
           />
         )}
-        {!isNativeApp && (
+        {!isNativeApp ? (
           <DownloadAppModal
             open={downloadAppOpen}
             onClose={() => setDownloadAppOpen(false)}
             isBn={bn}
+          />
+        ) : (
+          <AndroidUpdateModal
+            isBn={bn}
+            manualCheckTick={androidUpdateCheckTick}
           />
         )}
       </Suspense>

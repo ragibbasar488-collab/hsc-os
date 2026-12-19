@@ -12,6 +12,7 @@ import {
   Cpu,
   FlaskConical,
   GraduationCap,
+  Layers,
   Loader2,
   Play,
   Plus,
@@ -40,12 +41,14 @@ import {
   HSC_MCQ_BANK,
   HSC_SYLLABUS_CHAPTERS,
   PERIODIC_ELEMENTS,
+  type HscFormulaEntry,
   type HscMcqQuestion,
   type HscStreamFilter,
   type PeriodicElement,
 } from '../data/hscFormulas';
 import {
   addStudyLogSql,
+  askFormulaAiAssist,
   fetchStudySummary,
   recordExamAttemptSql,
   searchStudySemantic,
@@ -55,6 +58,12 @@ import {
 } from '../lib/studyApi';
 import { cacheFormulaVaultOffline } from '../lib/pushClient';
 import type { User } from '../types';
+import {
+  FormulaAiSolverDrawer,
+  FormulaRevisionDrillModal,
+  SimpleFormattedText,
+} from './FormulaVaultHelpers';
+import { VoiceSearchButton } from './VoiceSearchButton';
 
 interface FormulaVaultViewProps {
   currentUser: User;
@@ -242,6 +251,133 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
   const [semanticError, setSemanticError] = useState('');
   const [semanticPhotoLabel, setSemanticPhotoLabel] = useState('');
   const semanticFileRef = useRef<HTMLInputElement | null>(null);
+
+  // Gentle On-Demand Formula AI Intuition (cached locally, AbortController-safe)
+  const [showAiSolver, setShowAiSolver] = useState(false);
+  const [showRevisionDrill, setShowRevisionDrill] = useState(false);
+  const [openAiFormulaIds, setOpenAiFormulaIds] = useState<Set<string>>(() => new Set());
+  const [aiExplainCache, setAiExplainCache] = useState<Record<string, string>>(() => {
+    try {
+      const raw = localStorage.getItem('hsc_os_formula_ai_cache_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, string>;
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return {};
+  });
+  const [aiExplainLoading, setAiExplainLoading] = useState<Record<string, boolean>>({});
+  const [aiExplainError, setAiExplainError] = useState<Record<string, string>>({});
+  const aiExplainAbortsRef = useRef<Record<string, AbortController>>({});
+
+  useEffect(() => {
+    return () => {
+      Object.values(aiExplainAbortsRef.current).forEach((ctrl) => ctrl.abort());
+      aiExplainAbortsRef.current = {};
+    };
+  }, []);
+
+  const fetchFormulaIntuition = useCallback(
+    async (entry: HscFormulaEntry, forceRetry = false) => {
+      const cacheKey = `${entry.id}:${lang}`;
+      if (!forceRetry && aiExplainCache[cacheKey]) return;
+
+      if (isOffline) {
+        setAiExplainError((prev) => ({
+          ...prev,
+          [cacheKey]: bn
+            ? 'অফলাইন অবস্থায় নতুন AI ব্যাখ্যা লোড করা যাচ্ছে না — সূত্রের বিবরণ ও টিপস সবসময় অফলাইনে পাবেন।'
+            : 'Offline right now — new AI explanations will load once back online. Formula details remain available.',
+        }));
+        return;
+      }
+
+      aiExplainAbortsRef.current[cacheKey]?.abort();
+      const controller = new AbortController();
+      aiExplainAbortsRef.current[cacheKey] = controller;
+
+      setAiExplainLoading((prev) => ({ ...prev, [cacheKey]: true }));
+      setAiExplainError((prev) => {
+        const next = { ...prev };
+        delete next[cacheKey];
+        return next;
+      });
+
+      const t = translateFormulaEntry(entry, lang);
+      try {
+        const res = await askFormulaAiAssist(
+          {
+            title: t.title,
+            formula: entry.formula,
+            subject: entry.subject,
+            chapter: t.chapter,
+            variables: t.variables,
+            mode: 'explain',
+            language: lang,
+          },
+          controller.signal
+        );
+        if (aiExplainAbortsRef.current[cacheKey] !== controller) return;
+        setAiExplainCache((prev) => {
+          const next = { ...prev, [cacheKey]: res.text };
+          // Keep cache bounded (last 40 entries) so localStorage stays lightweight.
+          const keys = Object.keys(next);
+          if (keys.length > 40) {
+            for (const oldKey of keys.slice(0, keys.length - 40)) {
+              delete next[oldKey];
+            }
+          }
+          try {
+            localStorage.setItem('hsc_os_formula_ai_cache_v1', JSON.stringify(next));
+          } catch {
+            // ignore quota errors
+          }
+          return next;
+        });
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        const msg = err instanceof Error ? err.message : '';
+        setAiExplainError((prev) => ({
+          ...prev,
+          [cacheKey]: msg.toLowerCase().includes('sign in')
+            ? bn
+              ? 'AI ব্যাখ্যার জন্য আগে সাইন ইন করুন।'
+              : 'Sign in with your student account to load AI intuition.'
+            : bn
+              ? 'AI এই মুহূর্তে একটু ব্যস্ত — পরে আবার চেষ্টা করুন।'
+              : 'AI helper is briefly busy. Feel free to retry in a moment.',
+        }));
+      } finally {
+        if (aiExplainAbortsRef.current[cacheKey] === controller) {
+          delete aiExplainAbortsRef.current[cacheKey];
+          setAiExplainLoading((prev) => ({ ...prev, [cacheKey]: false }));
+        }
+      }
+    },
+    [aiExplainCache, bn, isOffline, lang]
+  );
+
+  const toggleFormulaIntuition = useCallback(
+    (entry: HscFormulaEntry) => {
+      const cacheKey = `${entry.id}:${lang}`;
+      setOpenAiFormulaIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(entry.id)) {
+          next.delete(entry.id);
+          aiExplainAbortsRef.current[cacheKey]?.abort();
+          delete aiExplainAbortsRef.current[cacheKey];
+          setAiExplainLoading((l) => ({ ...l, [cacheKey]: false }));
+        } else {
+          next.add(entry.id);
+          void fetchFormulaIntuition(entry);
+        }
+        return next;
+      });
+    },
+    [fetchFormulaIntuition, lang]
+  );
 
   // Periodic Table state
   const [elementQuery, setElementQuery] = useState('');
@@ -1319,7 +1455,7 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
       {activeTab === 'formulas' && (
         <div className="space-y-5">
           <div className="flex flex-wrap items-center gap-2">
-            <div className="relative flex-1 min-w-[220px]">
+            <div className="relative flex-1 min-w-[240px]">
               <Search className="h-4 w-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
@@ -1335,33 +1471,43 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
                 }}
                 placeholder={
                   bn
-                    ? 'সূত্র খুঁজুন বা প্রশ্ন লিখুন (যেমন: "কৈশিক নলে পানি ওঠে কেন")...'
-                    : 'Search formula or concept (e.g. "projectile height or Carnot efficiency")...'
+                    ? 'সূত্র খুঁজুন বা মাইকে বলুন (যেমন: "কৈশিক নল")...'
+                    : 'Search formula or speak (e.g. "projectile height")...'
                 }
-                className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60 pl-9 pr-8 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-violet-500"
+                className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60 pl-9 pr-24 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-violet-500"
               />
-              {queryText && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setQueryText('');
-                    setSemanticMatches(null);
-                    setSemanticPhotoLabel('');
-                    setSemanticError('');
+              <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                {queryText && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQueryText('');
+                      setSemanticMatches(null);
+                      setSemanticPhotoLabel('');
+                      setSemanticError('');
+                    }}
+                    aria-label={bn ? 'সার্চ মুছুন' : 'Clear search'}
+                    className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                <VoiceSearchButton
+                  appLang={lang}
+                  showLangChip
+                  onTranscript={(txt) => {
+                    setQueryText(txt);
+                    if (semanticMatches) setSemanticMatches(null);
                   }}
-                  aria-label="Clear search"
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              )}
+                />
+              </div>
             </div>
 
             <button
               type="button"
               disabled={semanticLoading || isOffline}
               onClick={() => void runSemanticFormulaFinder()}
-              className="btn-press inline-flex items-center gap-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 px-3 py-2 text-xs font-semibold text-white whitespace-nowrap shrink-0"
+              className="btn-press inline-flex items-center gap-1.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 px-3 py-2 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
             >
               {semanticLoading ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1369,6 +1515,19 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
                 <Sparkles className="h-3.5 w-3.5" />
               )}
               <span>{bn ? 'AI স্মার্ট ম্যাচ' : 'AI Concept Match'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowAiSolver((v) => !v)}
+              className={`btn-press inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                showAiSolver
+                  ? 'border-violet-600 bg-violet-600/10 text-violet-700 dark:text-violet-300'
+                  : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-zinc-700 dark:text-zinc-200 hover:border-violet-500'
+              }`}
+            >
+              <Zap className="h-3.5 w-3.5 text-violet-500" />
+              <span>{bn ? 'AI সমাধান' : 'Quick AI Solver'}</span>
             </button>
 
             <input
@@ -1387,10 +1546,20 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
               disabled={semanticLoading || isOffline}
               onClick={() => semanticFileRef.current?.click()}
               title={bn ? 'অঙ্কের ছবি দিয়ে সূত্র খুঁজুন' : 'Match formula from equation photo'}
-              className="btn-press inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 hover:border-violet-500 disabled:opacity-50 px-3 py-2 text-xs font-semibold text-zinc-700 dark:text-zinc-200 whitespace-nowrap shrink-0"
+              className="btn-press inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 hover:border-violet-500 disabled:opacity-50 px-3 py-2 text-xs font-semibold text-zinc-700 dark:text-zinc-200 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Camera className="h-3.5 w-3.5 text-violet-500" />
               <span className="hidden sm:inline">{bn ? 'ছবি দিয়ে খুঁজুন' : 'Photo Match'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={filteredFormulas.length === 0}
+              onClick={() => setShowRevisionDrill(true)}
+              className="btn-press inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 hover:border-emerald-500 disabled:opacity-45 px-3 py-2 text-xs font-semibold text-zinc-700 dark:text-zinc-200 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Layers className="h-3.5 w-3.5 text-emerald-500" />
+              <span className="hidden sm:inline">{bn ? 'রিভিশন ড্রিল' : 'Flashcard Drill'}</span>
             </button>
 
             <button
@@ -1399,7 +1568,7 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
                 setSemanticMatches(null);
                 setSavedOnly((v) => !v);
               }}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 savedOnly
                   ? 'border-violet-600 bg-violet-600/10 text-violet-600 dark:text-violet-400'
                   : 'border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300'
@@ -1409,6 +1578,14 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
               {bn ? `সংরক্ষিত (${savedFormulaIds.size})` : `Saved (${savedFormulaIds.size})`}
             </button>
           </div>
+
+          <FormulaAiSolverDrawer
+            open={showAiSolver}
+            onClose={() => setShowAiSolver(false)}
+            lang={lang}
+            isOffline={isOffline}
+            defaultSubject={subjectFilter !== 'All' ? subjectFilter : 'Physics'}
+          />
 
           {semanticError && (
             <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-700 dark:text-rose-300">
@@ -1589,23 +1766,102 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
                       </p>
                     </div>
 
-                    <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 space-y-1 text-[11px]">
-                      <p className="text-zinc-500 dark:text-zinc-400">
-                        <strong className="text-zinc-700 dark:text-zinc-300">
-                          {bn ? 'একক / স্কেল:' : 'Unit / Scale:'}
-                        </strong>{' '}
-                        {t.siUnit}
-                      </p>
-                      <p className="text-amber-700 dark:text-amber-300 leading-relaxed">
-                        <strong>{bn ? 'বোর্ড পরীক্ষার টিপস:' : 'Board Exam Tip:'}</strong>{' '}
-                        {t.boardTip}
-                      </p>
+                    <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 space-y-2 text-[11px]">
+                      <div className="space-y-1">
+                        <p className="text-zinc-500 dark:text-zinc-400">
+                          <strong className="text-zinc-700 dark:text-zinc-300">
+                            {bn ? 'একক / স্কেল:' : 'Unit / Scale:'}
+                          </strong>{' '}
+                          {t.siUnit}
+                        </p>
+                        <p className="text-amber-700 dark:text-amber-300 leading-relaxed">
+                          <strong>{bn ? 'বোর্ড পরীক্ষার টিপস:' : 'Board Exam Tip:'}</strong>{' '}
+                          {t.boardTip}
+                        </p>
+                      </div>
+
+                      {(() => {
+                        const cacheKey = `${entry.id}:${lang}`;
+                        const isOpen = openAiFormulaIds.has(entry.id);
+                        const cachedText = aiExplainCache[cacheKey];
+                        const isLoading = Boolean(aiExplainLoading[cacheKey]);
+                        const errText = aiExplainError[cacheKey];
+                        return (
+                          <div className="space-y-2">
+                            <button
+                              type="button"
+                              onClick={() => toggleFormulaIntuition(entry)}
+                              className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+                                isOpen
+                                  ? 'border-violet-500/60 bg-violet-500/10 text-violet-700 dark:text-violet-300'
+                                  : 'border-zinc-200 dark:border-zinc-800 bg-white/80 dark:bg-zinc-950/70 text-zinc-600 dark:text-zinc-300 hover:border-violet-400 hover:text-violet-700 dark:hover:text-violet-300'
+                              }`}
+                            >
+                              {isLoading ? (
+                                <Loader2 className="h-3 w-3 animate-spin text-violet-500" />
+                              ) : (
+                                <Sparkles className="h-3 w-3 text-violet-500" />
+                              )}
+                              <span>
+                                {isOpen
+                                  ? bn
+                                    ? 'AI ব্যাখ্যা লুকান'
+                                    : 'Hide AI Intuition'
+                                  : cachedText
+                                    ? bn
+                                      ? 'AI সহজ ব্যাখ্যা ও উদাহরণ (ক্যাশড)'
+                                      : 'AI Intuition & Example (Saved)'
+                                    : bn
+                                      ? 'AI সহজ ব্যাখ্যা ও উদাহরণ'
+                                      : 'AI Intuition & Example'}
+                              </span>
+                            </button>
+
+                            {isOpen && (
+                              <div className="rounded-xl border border-violet-500/25 bg-white dark:bg-zinc-950 p-3 space-y-2">
+                                {isLoading && !cachedText && (
+                                  <div className="flex items-center gap-2 text-[11px] text-zinc-500">
+                                    <Loader2 className="h-3 w-3 animate-spin text-violet-500" />
+                                    <span>
+                                      {bn
+                                        ? 'সহজ ব্যাখ্যা ও উদাহরণ তৈরি হচ্ছে...'
+                                        : 'Preparing a calm HSC intuition & example...'}
+                                    </span>
+                                  </div>
+                                )}
+                                {errText && !cachedText && (
+                                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-700 dark:text-amber-300">
+                                    <span>{errText}</span>
+                                    {!isOffline && (
+                                      <button
+                                        type="button"
+                                        onClick={() => void fetchFormulaIntuition(entry, true)}
+                                        className="font-semibold underline cursor-pointer"
+                                      >
+                                        {bn ? 'আবার চেষ্টা' : 'Retry'}
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                                {cachedText && <SimpleFormattedText text={cachedText} />}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   </article>
                 );
               })}
             </div>
           )}
+
+          <FormulaRevisionDrillModal
+            open={showRevisionDrill}
+            onClose={() => setShowRevisionDrill(false)}
+            formulas={filteredFormulas}
+            lang={lang}
+          />
 
           {/* Physical & Mathematical Constants Table */}
           <section className="rounded-2xl border border-zinc-200 dark:border-zinc-800 overflow-hidden">

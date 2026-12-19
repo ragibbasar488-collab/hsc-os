@@ -10,6 +10,8 @@ import {
   Globe,
   Layers,
   Paperclip,
+  Search,
+  X,
   Youtube,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -29,6 +31,7 @@ import { FilePreviewModal } from './FilePreviewModal';
 import { FlashcardsTool } from './FlashcardsTool';
 import { PdfPackDownloader } from './PdfPackDownloader';
 import { PracticalPdfLibrary } from './PracticalPdfLibrary';
+import { VoiceSearchButton } from './VoiceSearchButton';
 
 interface EducationResource {
   id: string;
@@ -99,6 +102,7 @@ export function ResourceLibraryView({
   onOpenMonetize = () => {},
 }: ResourceLibraryViewProps) {
   const [filter, setFilter] = useState<ResourceFilter>('All');
+  const [resourceQuery, setResourceQuery] = useState('');
   const [sharedDocs, setSharedDocs] = useState<SharedStudyDocument[]>([]);
   const [loadingDocs, setLoadingDocs] = useState(true);
   const [decks, setDecks] = useState<FlashcardDeck[]>([]);
@@ -145,13 +149,28 @@ export function ResourceLibraryView({
     [decks]
   );
 
+  const normalizedQuery = resourceQuery.trim().toLowerCase();
+
   const safeResources = RAW_RESOURCES.map((item) => ({
     ...item,
     safeUrl: validateSafeExternalUrl(item.url),
-  })).filter(
-    (item): item is EducationResource & { safeUrl: string } =>
-      Boolean(item.safeUrl) && (filter === 'All' || item.category === filter)
-  );
+  })).filter((item): item is EducationResource & { safeUrl: string } => {
+    if (!item.safeUrl) return false;
+    if (filter !== 'All' && item.category !== filter) return false;
+    if (!normalizedQuery) return true;
+    return `${item.title} ${item.detail} ${item.category} ${item.url}`
+      .toLowerCase()
+      .includes(normalizedQuery);
+  });
+
+  const filteredSharedDocs = useMemo(() => {
+    if (!normalizedQuery) return sharedDocs;
+    return sharedDocs.filter((docItem) =>
+      `${docItem.name} ${docItem.sender_name} ${docItem.sender_section || ''} ${docItem.mimeType}`
+        .toLowerCase()
+        .includes(normalizedQuery)
+    );
+  }, [sharedDocs, normalizedQuery]);
 
   const showPractical = filter === 'Practical';
   const showPdfPacks = filter === 'PDF Packs';
@@ -263,6 +282,40 @@ export function ResourceLibraryView({
           ))}
         </div>
       </div>
+
+      {(showCurated || showSharedDocs) && (
+        <div className="relative max-w-lg">
+          <Search className="h-4 w-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={resourceQuery}
+            onChange={(e) => setResourceQuery(e.target.value)}
+            placeholder={tLabel(
+              appLang,
+              'Search study notes, shared PDFs, or portals (voice supported)...',
+              'স্টাডি নোটস, শেয়ারকৃত PDF বা পোর্টাল খুঁজুন (মাইকে বলুন বা লিখুন)...'
+            )}
+            className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60 pl-9 pr-24 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-violet-500"
+          />
+          <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
+            {resourceQuery && (
+              <button
+                type="button"
+                onClick={() => setResourceQuery('')}
+                aria-label={tLabel(appLang, 'Clear search', 'সার্চ মুছুন')}
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+            <VoiceSearchButton
+              appLang={appLang}
+              showLangChip
+              onTranscript={(txt) => setResourceQuery(txt)}
+            />
+          </div>
+        </div>
+      )}
 
       {error && (
         <div className="rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50 dark:bg-red-950/30 px-4 py-2.5 text-xs text-red-700 dark:text-red-300">
@@ -481,23 +534,34 @@ export function ResourceLibraryView({
               </p>
             </div>
             <span className="font-mono text-xs text-zinc-500 tabular-nums">
-              {sharedDocs.length} {sharedDocs.length === 1 ? 'file' : 'files'}
+              {filteredSharedDocs.length}{' '}
+              {filteredSharedDocs.length === 1 ? 'file' : 'files'}
             </span>
           </div>
 
           {loadingDocs ? (
             <p className="text-xs text-zinc-500 py-6 text-center">Loading shared documents...</p>
-          ) : sharedDocs.length === 0 ? (
+          ) : filteredSharedDocs.length === 0 ? (
             <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-8 text-center">
               <Paperclip className="h-5 w-5 text-zinc-400 mx-auto mb-2" />
-              <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">No shared documents yet</p>
+              <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                {normalizedQuery
+                  ? tLabel(appLang, 'No matching documents', 'কোনো মিল পাওয়া যায়নি')
+                  : tLabel(appLang, 'No shared documents yet', 'এখনো কোনো শেয়ারকৃত ডকুমেন্ট নেই')}
+              </p>
               <p className="text-xs text-zinc-500 mt-1">
-                Upload PDF, DOCX, PPTX, XLSX, or TXT files in Group Chat to appear here for bookmarking.
+                {normalizedQuery
+                  ? tLabel(
+                      appLang,
+                      `No shared notes matched "${resourceQuery.trim()}". Try clearing the search.`,
+                      `"${resourceQuery.trim()}" দিয়ে কোনো নোট পাওয়া যায়নি।`
+                    )
+                  : 'Upload PDF, DOCX, PPTX, XLSX, or TXT files in Group Chat to appear here for bookmarking.'}
               </p>
             </div>
           ) : (
             <div className="grid gap-3 sm:grid-cols-2">
-              {sharedDocs.map((docItem) => {
+              {filteredSharedDocs.map((docItem) => {
                 const isSaved = bookmarkedResourceIds.has(docItem.id);
                 const badge = getFileTypeBadge(docItem.mimeType, docItem.name);
                 const canPreview = isInlinePreviewableFile(docItem.mimeType, docItem.name);

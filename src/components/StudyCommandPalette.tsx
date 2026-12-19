@@ -24,6 +24,7 @@ import { HSC_PRACTICAL_PDFS } from '../data/hscPracticalPdfs';
 import { tLabel, type AppLanguage } from '../lib/i18n';
 import { searchStudySemantic, type SemanticSearchMatch } from '../lib/studyApi';
 import type { BioModelKey, LabModule } from './ThreeLabView';
+import { VoiceSearchButton } from './VoiceSearchButton';
 
 export type SpotlightTargetTab =
   | 'feed'
@@ -422,6 +423,16 @@ export function StudyCommandPalette({
               const file = e.target.files?.[0];
               e.target.value = '';
               if (file) void runSemanticQuery(file);
+            }}
+          />
+
+          <VoiceSearchButton
+            appLang={appLang}
+            size="md"
+            showLangChip
+            onTranscript={(txt) => {
+              setQuery(txt);
+              if (semanticMatches) setSemanticMatches(null);
             }}
           />
 

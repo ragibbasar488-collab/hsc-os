@@ -2050,6 +2050,86 @@ CRITICAL RULES:
     });
   });
 
+  app.post('/api/ai/formula-assist', async (req, res) => {
+    const ipLimit = aiLimiter(`ai_formula:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ error: 'AI helper is taking a brief breather. Please retry in a few seconds.' });
+      return;
+    }
+    const authCtx = await verifyBearerAuth(req);
+    if (!authCtx) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const ai = getGeminiClient('v1beta');
+    if (!ai) {
+      res.status(503).json({ error: 'AI service is not configured right now.' });
+      return;
+    }
+
+    const title = cleanPushText(req.body?.title, '', 160);
+    const formula = cleanPushText(req.body?.formula, '', 400);
+    const subject = cleanPushText(req.body?.subject, 'HSC Science', 80);
+    const chapter = cleanPushText(req.body?.chapter, '', 120);
+    const variables = cleanPushText(req.body?.variables, '', 500);
+    const question = cleanPushText(req.body?.question, '', 800);
+    const mode = req.body?.mode === 'solve' ? 'solve' : 'explain';
+    const language = req.body?.language === 'bn' ? 'bn' : 'en';
+
+    if (!title && !formula && !question) {
+      res.status(400).json({ error: 'Please select a formula or enter a numerical question.' });
+      return;
+    }
+
+    const langRule =
+      language === 'bn'
+        ? 'Respond in crisp, friendly Bangla (বাংলা) with clean math symbols and SI units.'
+        : 'Respond in crisp, friendly English suitable for Bangladesh NCTB HSC students.';
+
+    const promptText =
+      mode === 'solve'
+        ? `Subject: ${subject}${chapter ? ` · ${chapter}` : ''}
+Formula Reference: ${title} -> ${formula}
+Variables: ${variables}
+Student's Question / Numbers: ${question}
+
+${langRule}
+Solve the student's question accurately in 3-5 short, easy-to-scan lines:
+1. Given values & unit conversions
+2. Substitution into ${formula || 'the relevant HSC formula'}
+3. Final calculated answer with correct SI unit.`
+        : `Subject: ${subject}${chapter ? ` · ${chapter}` : ''}
+Formula: ${title} -> ${formula}
+Details: ${variables}
+
+${langRule}
+Keep it concise (under 140 words) with 3 crisp sections:
+- **Core Idea:** 1-2 sentences explaining why this formula works intuitively.
+- **Worked Board Example:** 1 tiny realistic HSC numerical problem with given values, substitution, and final answer with unit.
+- **Exam Trap to Avoid:** 1 common unit/sign mistake students make in board MCQs/CQs.`;
+
+    try {
+      const { response, modelUsed } = await generateContentWithFallback(ai, {
+        contents: [{ role: 'user', parts: [{ text: promptText }] }],
+        thinkingLevel: ThinkingLevel.LOW,
+        systemInstruction:
+          'You are a calm, encouraging Bangladesh NCTB HSC tutor helping inside a quick-reference Formula Vault. Be concise, accurate with units and signs, and easy to read on a phone screen. Avoid filler or long walls of text.',
+      });
+      const answerText = (response.text || '').trim();
+      if (!answerText) {
+        res.status(502).json({ error: 'AI helper returned an empty response. Please try again.' });
+        return;
+      }
+      res.json({ text: answerText, modelUsed });
+    } catch (err) {
+      console.error('Formula AI assist failed:', err);
+      res.status(502).json({
+        error: formatFriendlyAiError(err, 'AI helper is busy right now. Please try again shortly.'),
+      });
+    }
+  });
+
   app.post('/api/ai/pro-pack', async (req, res) => {
     const ipLimit = aiLimiter(`ai_pro_pack:${clientIp(req)}`);
     if (!ipLimit.allowed) {
@@ -3929,6 +4009,86 @@ Return valid JSON matching the requested schema.`,
 
   const DEFAULT_GITHUB_APK_URL =
     'https://github.com/ragibbasar488-collab/hsc-os/releases/latest/download/hsc-ultimate-os.apk';
+  const GITHUB_LATEST_RELEASE_API =
+    'https://api.github.com/repos/ragibbasar488-collab/hsc-os/releases/latest';
+
+  interface ReleaseVersionMeta {
+    versionName: string;
+    versionCode: number;
+    publishedAt: string | null;
+    apkSizeBytes: number | null;
+    releaseNotes: string;
+    releasePageUrl: string;
+    fetchedAt: number;
+  }
+
+  let cachedGithubReleaseMeta: ReleaseVersionMeta | null = null;
+
+  const parseGithubReleaseTag = (tag: string, name: string): { versionName: string; versionCode: number } => {
+    const cleanTag = tag.trim().replace(/^v/i, '');
+    const dashMatch = cleanTag.match(/^(\d+\.\d+\.\d+)-(\d+)$/);
+    if (dashMatch) {
+      return { versionName: dashMatch[1], versionCode: Math.max(1, Number(dashMatch[2]) || 1) };
+    }
+    const semverMatch = cleanTag.match(/(\d+\.\d+\.\d+)/);
+    const buildInName = name.match(/Build\s+(\d+)/i);
+    return {
+      versionName: semverMatch ? semverMatch[1] : '1.0.0',
+      versionCode: buildInName ? Math.max(1, Number(buildInName[1]) || 1) : 1,
+    };
+  };
+
+  const fetchLatestReleaseMeta = async (): Promise<ReleaseVersionMeta | null> => {
+    const now = Date.now();
+    if (cachedGithubReleaseMeta && now - cachedGithubReleaseMeta.fetchedAt < 10 * 60_000) {
+      return cachedGithubReleaseMeta;
+    }
+    try {
+      const resp = await fetch(GITHUB_LATEST_RELEASE_API, {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'hsc-ultimate-os-server',
+        },
+        signal: AbortSignal.timeout(2500),
+      });
+      if (!resp.ok) {
+        return cachedGithubReleaseMeta;
+      }
+      const data = (await resp.json()) as {
+        tag_name?: string;
+        name?: string;
+        body?: string;
+        published_at?: string;
+        html_url?: string;
+        assets?: Array<{ name?: string; size?: number }>;
+      };
+      const parsed = parseGithubReleaseTag(data.tag_name || '', data.name || '');
+      const apkAsset = Array.isArray(data.assets)
+        ? data.assets.find((a) => String(a.name || '').toLowerCase().endsWith('.apk'))
+        : undefined;
+      const cleanedNotes = String(data.body || '')
+        .replace(/^Installable Android APK.*$/gim, '')
+        .replace(/^Signing mode:.*$/gim, '')
+        .replace(/^Direct download URL:.*$/gim, '')
+        .trim()
+        .slice(0, 600);
+      cachedGithubReleaseMeta = {
+        versionName: parsed.versionName,
+        versionCode: parsed.versionCode,
+        publishedAt: typeof data.published_at === 'string' ? data.published_at : null,
+        apkSizeBytes: typeof apkAsset?.size === 'number' && apkAsset.size > 0 ? apkAsset.size : null,
+        releaseNotes: cleanedNotes,
+        releasePageUrl:
+          typeof data.html_url === 'string' && /^https?:\/\//i.test(data.html_url)
+            ? data.html_url
+            : 'https://github.com/ragibbasar488-collab/hsc-os/releases/latest',
+        fetchedAt: now,
+      };
+      return cachedGithubReleaseMeta;
+    } catch {
+      return cachedGithubReleaseMeta;
+    }
+  };
 
   const resolveLocalApkFile = (): string | null => {
     const candidates = [
@@ -3947,17 +4107,52 @@ Return valid JSON matching the requested schema.`,
     return null;
   };
 
-  app.get('/api/app/apk-info', (_req, res) => {
+  app.get('/api/app/apk-info', async (_req, res) => {
     const localApk = resolveLocalApkFile();
+    const localSizeBytes = localApk ? fs.statSync(localApk).size : null;
     const envUrl = (process.env.ANDROID_APK_DOWNLOAD_URL || '').trim();
     const directRemoteUrl = /^https?:\/\//i.test(envUrl) ? envUrl : DEFAULT_GITHUB_APK_URL;
+    const remoteMeta = await fetchLatestReleaseMeta();
+
+    const envVersionName = (process.env.ANDROID_LATEST_VERSION_NAME || '').trim();
+    const envVersionCodeRaw = Number.parseInt((process.env.ANDROID_LATEST_VERSION_CODE || '').trim(), 10);
+    const envMinCodeRaw = Number.parseInt((process.env.ANDROID_MIN_VERSION_CODE || '').trim(), 10);
+    const envReleaseNotes = (process.env.ANDROID_RELEASE_NOTES || '').trim();
+    const envReleaseNotesBn = (process.env.ANDROID_RELEASE_NOTES_BN || '').trim();
+    const forceUpdate = (process.env.ANDROID_FORCE_UPDATE || '').trim().toLowerCase() === 'true';
+
+    const latestVersionName = envVersionName || remoteMeta?.versionName || '1.0.0';
+    const latestVersionCode =
+      Number.isFinite(envVersionCodeRaw) && envVersionCodeRaw > 0
+        ? envVersionCodeRaw
+        : remoteMeta?.versionCode || 1;
+    const minVersionCode =
+      Number.isFinite(envMinCodeRaw) && envMinCodeRaw > 0 ? envMinCodeRaw : 1;
+
+    res.setHeader('Cache-Control', 'public, max-age=120');
     res.status(200).json({
       appName: 'HSC Ultimate OS',
       appId: 'com.ragibbasar.hscultimateos',
       hasLocalApk: Boolean(localApk),
-      localSizeBytes: localApk ? fs.statSync(localApk).size : null,
+      localSizeBytes,
+      apkSizeBytes: localSizeBytes ?? remoteMeta?.apkSizeBytes ?? null,
       downloadPath: '/download/android',
       remoteFallbackUrl: directRemoteUrl,
+      latestVersionName,
+      latestVersionCode,
+      minVersionCode,
+      forceUpdate,
+      releaseNotes:
+        envReleaseNotes ||
+        remoteMeta?.releaseNotes ||
+        'Performance improvements, faster AI tools, and smoother HSC study experience.',
+      releaseNotesBn:
+        envReleaseNotesBn ||
+        'দ্রুত পারফরম্যান্স, উন্নত AI স্টাডি টুলস এবং নতুন HSC প্রস্তুতি ফিচার যুক্ত হয়েছে।',
+      publishedAt: remoteMeta?.publishedAt || null,
+      releasePageUrl:
+        remoteMeta?.releasePageUrl ||
+        'https://github.com/ragibbasar488-collab/hsc-os/releases/latest',
     });
   });
 
@@ -4312,8 +4507,9 @@ Return valid JSON matching the requested schema.`,
       if (url.pathname === '/ws/translate') {
         const rawTarget = (url.searchParams.get('targetLang') || 'bn').trim().toLowerCase();
         const targetLang = allowedTranslateLangs.has(rawTarget) ? rawTarget : 'bn';
+        const echoTarget = url.searchParams.get('echoTarget') === '1';
         translateWss.handleUpgrade(req, socket, head, (ws: WebSocket) => {
-          translateWss.emit('connection', ws, req, { authCtx, targetLang });
+          translateWss.emit('connection', ws, req, { authCtx, targetLang, echoTarget });
         });
         return;
       }
@@ -4336,7 +4532,7 @@ Return valid JSON matching the requested schema.`,
     async (
       clientWs: WebSocket,
       _req: http.IncomingMessage,
-      meta: { authCtx: { uid: string; name: string }; targetLang: string }
+      meta: { authCtx: { uid: string; name: string }; targetLang: string; echoTarget?: boolean }
     ) => {
       const ai = getGeminiClient('v1beta');
       if (!ai) {
@@ -4357,74 +4553,116 @@ Return valid JSON matching the requested schema.`,
         }
       }, 20_000);
 
-      try {
-        session = await ai.live.connect({
-          model: 'gemini-4-live-translate',
-          config: {
-            responseModalities: [Modality.AUDIO],
-            inputAudioTranscription: {},
-            outputAudioTranscription: {},
-            translationConfig: {
-              targetLanguageCode: meta.targetLang,
-              echoTargetLanguage: false,
-            },
-          } as unknown as Record<string, unknown>,
-          callbacks: {
-            onmessage: (message: LiveServerMessage) => {
-              if (closed || clientWs.readyState !== 1) return;
-              const content = message.serverContent;
-              if (content?.inputTranscription?.text) {
-                clientWs.send(
-                  JSON.stringify({ inputTranscript: content.inputTranscription.text })
-                );
-              }
-              if (content?.outputTranscription?.text) {
-                clientWs.send(
-                  JSON.stringify({ outputTranscript: content.outputTranscription.text })
-                );
-              }
-              for (const part of content?.modelTurn?.parts ?? []) {
-                if (part.inlineData?.data) {
-                  const mime = part.inlineData.mimeType || '';
-                  const rateMatch = mime.match(/rate=(\d+)/i);
-                  const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
-                  clientWs.send(
-                    JSON.stringify({
-                      audio: part.inlineData.data,
-                      sampleRate: Number.isFinite(sampleRate) && sampleRate >= 8000 ? sampleRate : 24000,
-                    })
-                  );
-                }
-              }
-              if (content?.interrupted) {
-                clientWs.send(JSON.stringify({ interrupted: true }));
-              }
-              if (content?.turnComplete) {
-                clientWs.send(JSON.stringify({ turnComplete: true }));
-              }
-            },
-            onerror: (err: unknown) => {
-              console.error('Gemini Live Translate stream error:', err);
-              if (!closed && clientWs.readyState === 1) {
-                clientWs.send(
-                  JSON.stringify({
-                    error: formatFriendlyAiError(err, 'Live translation stream error.'),
-                  })
-                );
-              }
-            },
-            onclose: () => {
-              clearInterval(keepAliveTimer);
-              if (!closed && clientWs.readyState === 1) {
-                clientWs.close();
-              }
-            },
-          },
-        });
-
-        if (clientWs.readyState === 1) {
-          clientWs.send(JSON.stringify({ ready: true }));
+      const closeUpstreamSession = () => {
+        try {
+          session?.close();
+        } catch {
+          // ignore close errors
         }
+        session = null;
+      };
+
+      clientWs.on('close', () => {
+        closed = true;
+        clearInterval(keepAliveTimer);
+        closeUpstreamSession();
+      });
+
+      const translateCallbacks = {
+        onmessage: (message: LiveServerMessage) => {
+          if (closed || clientWs.readyState !== 1) return;
+          const content = message.serverContent;
+          if (content?.inputTranscription?.text) {
+            clientWs.send(
+              JSON.stringify({ inputTranscript: content.inputTranscription.text })
+            );
+          }
+          if (content?.outputTranscription?.text) {
+            clientWs.send(
+              JSON.stringify({ outputTranscript: content.outputTranscription.text })
+            );
+          }
+          for (const part of content?.modelTurn?.parts ?? []) {
+            if (part.inlineData?.data) {
+              const mime = part.inlineData.mimeType || '';
+              const rateMatch = mime.match(/rate=(\d+)/i);
+              const sampleRate = rateMatch ? Number(rateMatch[1]) : 24000;
+              clientWs.send(
+                JSON.stringify({
+                  audio: part.inlineData.data,
+                  sampleRate: Number.isFinite(sampleRate) && sampleRate >= 8000 ? sampleRate : 24000,
+                })
+              );
+            } else if (part.text && !content?.outputTranscription?.text) {
+              clientWs.send(JSON.stringify({ outputTranscript: part.text }));
+            }
+          }
+          if (content?.interrupted) {
+            clientWs.send(JSON.stringify({ interrupted: true }));
+          }
+          if (content?.turnComplete) {
+            clientWs.send(JSON.stringify({ turnComplete: true }));
+          }
+        },
+        onerror: (err: unknown) => {
+          console.error('Gemini Live Translate stream error:', err);
+          closed = true;
+          clearInterval(keepAliveTimer);
+          closeUpstreamSession();
+          if (clientWs.readyState === 1) {
+            clientWs.send(
+              JSON.stringify({
+                error: formatFriendlyAiError(err, 'Live translation stream was interrupted. Please restart.'),
+              })
+            );
+            clientWs.close();
+          }
+        },
+        onclose: () => {
+          clearInterval(keepAliveTimer);
+          if (!closed && clientWs.readyState === 1) {
+            clientWs.close();
+          }
+        },
+      };
+
+      try {
+        try {
+          session = await ai.live.connect({
+            model: 'gemini-4-live-translate',
+            config: {
+              responseModalities: [Modality.AUDIO],
+              inputAudioTranscription: {},
+              outputAudioTranscription: {},
+              translationConfig: {
+                targetLanguageCode: meta.targetLang,
+                echoTargetLanguage: Boolean(meta.echoTarget),
+              },
+            } as unknown as Record<string, unknown>,
+            callbacks: translateCallbacks,
+          });
+        } catch (primaryErr) {
+          console.warn(
+            'Live Translate primary config failed, retrying minimal config:',
+            formatFriendlyAiError(primaryErr)
+          );
+          session = await ai.live.connect({
+            model: 'gemini-4-live-translate',
+            config: {
+              responseModalities: [Modality.AUDIO],
+              translationConfig: {
+                targetLanguageCode: meta.targetLang,
+              },
+            } as unknown as Record<string, unknown>,
+            callbacks: translateCallbacks,
+          });
+        }
+
+        if (closed || clientWs.readyState !== 1) {
+          closeUpstreamSession();
+          return;
+        }
+        clientWs.send(JSON.stringify({ ready: true }));
       } catch (err) {
         clearInterval(keepAliveTimer);
         console.error('Gemini Live Translate connect failed:', err);
@@ -4445,24 +4683,19 @@ Return valid JSON matching the requested schema.`,
       clientWs.on('message', (raw) => {
         if (!session || closed) return;
         try {
-          const parsed = JSON.parse(raw.toString()) as { audio?: string };
+          const parsed = JSON.parse(raw.toString()) as {
+            audio?: string;
+            audioStreamEnd?: boolean;
+          };
           if (typeof parsed.audio === 'string' && parsed.audio.length > 0) {
             session.sendRealtimeInput({
               audio: { data: parsed.audio, mimeType: 'audio/pcm;rate=16000' },
             });
+          } else if (parsed.audioStreamEnd) {
+            session.sendRealtimeInput({ audioStreamEnd: true });
           }
         } catch {
           // ignore malformed audio frames
-        }
-      });
-
-      clientWs.on('close', () => {
-        closed = true;
-        clearInterval(keepAliveTimer);
-        try {
-          session?.close();
-        } catch {
-          // ignore close errors
         }
       });
     }

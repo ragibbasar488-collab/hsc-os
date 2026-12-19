@@ -16,6 +16,7 @@ interface BoardCountdownStreakWidgetProps {
   onOpenHub?: () => void;
   externalStreaks?: StudyStreak[];
   mockScores?: MockTestScore[];
+  taskStats?: { done: number; total: number };
 }
 
 interface ConfettiSpec {
@@ -70,6 +71,7 @@ export function BoardCountdownStreakWidget({
   onOpenHub,
   externalStreaks,
   mockScores,
+  taskStats,
 }: BoardCountdownStreakWidgetProps) {
   const t = (en: string, bn: string) => tLabel(appLang, en, bn);
   const [internalStreaks, setInternalStreaks] = useState<StudyStreak[]>([]);
@@ -85,11 +87,30 @@ export function BoardCountdownStreakWidget({
   const [savingTarget, setSavingTarget] = useState(false);
   const [feedback, setFeedback] = useState('');
 
+  const [syncedTaskStats, setSyncedTaskStats] = useState<{ done: number; total: number }>(() => {
+    if (typeof window === 'undefined') return { done: 0, total: 0 };
+    try {
+      const raw = window.localStorage.getItem(`hsc-ultimate-academic-${currentUser.id}`);
+      if (!raw) return { done: 0, total: 0 };
+      const parsed = JSON.parse(raw) as { tasks?: Array<{ done?: boolean }> };
+      const list = Array.isArray(parsed.tasks) ? parsed.tasks : [];
+      return {
+        done: list.filter((item) => Boolean(item?.done)).length,
+        total: list.length,
+      };
+    } catch {
+      return { done: 0, total: 0 };
+    }
+  });
+
   const [streakBurstKey, setStreakBurstKey] = useState(0);
   const [streakDelta, setStreakDelta] = useState(0);
   const [isCelebrating, setIsCelebrating] = useState(false);
+  const [ringCompletedGlow, setRingCompletedGlow] = useState(false);
   const prevStreakRef = useRef<number | null>(null);
+  const prevTaskRatioRef = useRef<number | null>(null);
   const celebrateTimerRef = useRef<number | null>(null);
+  const ringGlowTimerRef = useRef<number | null>(null);
 
   const triggerStreakCelebration = useCallback((delta: number) => {
     setStreakDelta(Math.max(1, delta));
@@ -112,15 +133,28 @@ export function BoardCountdownStreakWidget({
             setHasLoadedStreaks(true);
           })
         : () => {};
+    const onTaskEvent = (ev: Event) => {
+      const custom = ev as CustomEvent<{ userId?: string; done?: number; total?: number }>;
+      if (custom.detail?.userId && custom.detail.userId !== currentUser.id) return;
+      if (typeof custom.detail?.done === 'number' && typeof custom.detail?.total === 'number') {
+        setSyncedTaskStats({ done: custom.detail.done, total: custom.detail.total });
+      }
+    };
+    window.addEventListener('hsc-study-tasks-updated', onTaskEvent);
+
     const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => {
       unsub();
+      window.removeEventListener('hsc-study-tasks-updated', onTaskEvent);
       window.clearInterval(timer);
       if (celebrateTimerRef.current !== null) {
         window.clearTimeout(celebrateTimerRef.current);
       }
+      if (ringGlowTimerRef.current !== null) {
+        window.clearTimeout(ringGlowTimerRef.current);
+      }
     };
-  }, [externalStreaks]);
+  }, [externalStreaks, currentUser.id]);
 
   useEffect(() => {
     if (externalStreaks !== undefined && externalStreaks.length > 0) {
@@ -180,6 +214,34 @@ export function BoardCountdownStreakWidget({
   const todayKey = getTodayDhakaKey();
   const checkedToday = myStreak?.last_checkin_date === todayKey;
 
+  const effectiveTasks = taskStats ?? syncedTaskStats;
+  const hasTasks = effectiveTasks.total > 0;
+  const ringProgress = hasTasks
+    ? Math.max(0, Math.min(1, effectiveTasks.done / effectiveTasks.total))
+    : checkedToday
+      ? 1
+      : 0.14;
+  const ringPercent = Math.round(ringProgress * 100);
+  const allTasksComplete = hasTasks && effectiveTasks.done >= effectiveTasks.total;
+
+  useEffect(() => {
+    if (prevTaskRatioRef.current === null) {
+      prevTaskRatioRef.current = ringProgress;
+      return;
+    }
+    if (ringProgress > prevTaskRatioRef.current && allTasksComplete) {
+      setRingCompletedGlow(true);
+      if (ringGlowTimerRef.current !== null) {
+        window.clearTimeout(ringGlowTimerRef.current);
+      }
+      ringGlowTimerRef.current = window.setTimeout(() => {
+        setRingCompletedGlow(false);
+        ringGlowTimerRef.current = null;
+      }, 1300);
+    }
+    prevTaskRatioRef.current = ringProgress;
+  }, [ringProgress, allTasksComplete]);
+
   const handleCheckin = async () => {
     setCheckingIn(true);
     setFeedback('');
@@ -218,10 +280,62 @@ export function BoardCountdownStreakWidget({
   };
 
   const spreadScale = compact ? 0.78 : 1;
+  const ringSize = compact ? 36 : 46;
+  const strokeWidth = compact ? 3.5 : 4;
+  const ringRadius = (ringSize - strokeWidth) / 2;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const ringDashOffset = ringCircumference * (1 - ringProgress);
+  const ringStrokeColor =
+    allTasksComplete || checkedToday ? '#10b981' : '#f59e0b';
 
   const streakCounterNode = (
-    <span className="relative inline-flex items-center gap-1.5 font-mono font-bold tabular-nums text-amber-600 dark:text-amber-400">
-      <span className="relative inline-flex h-5 w-5 items-center justify-center">
+    <span className="relative inline-flex items-center gap-2 font-mono font-bold tabular-nums text-amber-600 dark:text-amber-400">
+      <span
+        className={`relative inline-flex items-center justify-center shrink-0 ${
+          ringCompletedGlow ? 'streak-ring-complete-glow' : ''
+        }`}
+        style={{ width: ringSize, height: ringSize }}
+        title={
+          hasTasks
+            ? t(
+                `Daily task goal: ${effectiveTasks.done}/${effectiveTasks.total} (${ringPercent}%)`,
+                `দৈনিক টাস্ক অগ্রগতি: ${effectiveTasks.done}/${effectiveTasks.total} (${ringPercent}%)`
+              )
+            : checkedToday
+              ? t('Today’s streak goal complete', 'আজকের স্ট্রিক লক্ষ্য সম্পন্ন')
+              : t('Complete tasks or check in today', 'আজকের টাস্ক বা চেক-ইন সম্পন্ন করুন')
+        }
+      >
+        <svg
+          width={ringSize}
+          height={ringSize}
+          viewBox={`0 0 ${ringSize} ${ringSize}`}
+          className="-rotate-90 pointer-events-none"
+          aria-hidden="true"
+        >
+          <circle
+            cx={ringSize / 2}
+            cy={ringSize / 2}
+            r={ringRadius}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={strokeWidth}
+            className="text-zinc-200 dark:text-zinc-800"
+          />
+          <circle
+            cx={ringSize / 2}
+            cy={ringSize / 2}
+            r={ringRadius}
+            fill="none"
+            stroke={ringStrokeColor}
+            strokeWidth={strokeWidth}
+            strokeLinecap="round"
+            strokeDasharray={ringCircumference}
+            strokeDashoffset={ringDashOffset}
+            className="streak-progress-ring"
+          />
+        </svg>
+
         {isCelebrating && (
           <>
             <span
@@ -256,27 +370,35 @@ export function BoardCountdownStreakWidget({
             </span>
           </>
         )}
+
         <span
           key={`flame-${streakBurstKey}`}
-          className={`relative z-10 inline-flex items-center justify-center ${
+          className={`absolute inset-0 z-10 inline-flex items-center justify-center ${
             isCelebrating ? 'streak-flame-pop' : ''
           }`}
         >
-          <Flame className="h-4 w-4 text-amber-500" />
+          <Flame className={compact ? 'h-3.5 w-3.5 text-amber-500' : 'h-4 w-4 text-amber-500'} />
         </span>
       </span>
 
-      <span className="relative inline-flex items-center overflow-hidden leading-none">
-        <span key={currentStreakCount} className="tab-reveal inline-block tabular-nums">
-          {compact ? `${currentStreakCount}d` : currentStreakCount}
+      <span className="flex flex-col leading-tight">
+        <span className="relative inline-flex items-center overflow-hidden">
+          <span key={currentStreakCount} className="tab-reveal inline-block tabular-nums">
+            {compact ? `${currentStreakCount}d` : currentStreakCount}
+          </span>
         </span>
+        {hasTasks && !compact && (
+          <span className="text-[10px] font-medium text-zinc-500 dark:text-zinc-400 tabular-nums">
+            {effectiveTasks.done}/{effectiveTasks.total} · {ringPercent}%
+          </span>
+        )}
       </span>
 
       {isCelebrating && streakDelta > 0 && (
         <span
           key={`delta-${streakBurstKey}`}
           aria-live="polite"
-          className="tab-reveal pointer-events-none absolute -top-5 left-3 z-20 whitespace-nowrap font-mono text-[11px] font-extrabold text-emerald-600 dark:text-emerald-400"
+          className="tab-reveal pointer-events-none absolute -top-5 left-5 z-20 whitespace-nowrap font-mono text-[11px] font-extrabold text-emerald-600 dark:text-emerald-400"
         >
           +{streakDelta}d
         </span>

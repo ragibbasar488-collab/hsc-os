@@ -8,10 +8,15 @@ import {
   Headphones,
   Plus,
   RotateCcw,
+  Search,
   Target,
+  Timer,
   Trash2,
+  Volume2,
+  VolumeX,
+  X,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { normalizeAcademicGroup } from '../lib/api';
 import { tLabel, type AppLanguage } from '../lib/i18n';
 import { cacheAcademicHubOffline } from '../lib/pushClient';
@@ -25,6 +30,7 @@ import { BoardCountdownStreakWidget } from './BoardCountdownStreakWidget';
 import { HscProMockTest } from './HscProMockTest';
 import { MilestoneBadgesPanel } from './MilestoneBadgesPanel';
 import { OfflineQuizPanel } from './OfflineQuizPanel';
+import { VoiceSearchButton } from './VoiceSearchButton';
 
 type Chapter = { id: string; subject: string; title: string; done: boolean };
 type StudyTask = { id: string; title: string; done: boolean; createdAt: number };
@@ -87,7 +93,17 @@ export function AcademicHubView({
   const [mockScores, setMockScores] = useState<MockTestScore[]>([]);
   const [curriculumModules, setCurriculumModules] = useState<CurriculumModule[]>([]);
   const [curriculumTrackFilter, setCurriculumTrackFilter] = useState<string>(track);
+  const [curriculumQuery, setCurriculumQuery] = useState('');
   const [mcqAnswers, setMcqAnswers] = useState<Record<string, number>>({});
+
+  // Customizable MCQ Practice Pacing Countdown Timer
+  const [mcqTotalCount, setMcqTotalCount] = useState(25);
+  const [secPerMcq, setSecPerMcq] = useState(45);
+  const [mcqSecondsLeft, setMcqSecondsLeft] = useState(25 * 45);
+  const [mcqTotalDurationSec, setMcqTotalDurationSec] = useState(25 * 45);
+  const [mcqTimerRunning, setMcqTimerRunning] = useState(false);
+  const [mcqSolvedCount, setMcqSolvedCount] = useState(0);
+  const [mcqChimeEnabled, setMcqChimeEnabled] = useState(true);
 
   useEffect(() => {
     if (soundMode === 'off') {
@@ -185,11 +201,29 @@ export function AcademicHubView({
   }, [mockScores, currentUser.id]);
 
   const visibleCurriculum = useMemo(() => {
-    if (curriculumTrackFilter === 'All') return curriculumModules;
-    return curriculumModules.filter(
-      (m) => m.stream === curriculumTrackFilter || m.stream === 'Common'
-    );
-  }, [curriculumModules, curriculumTrackFilter]);
+    const byTrack =
+      curriculumTrackFilter === 'All'
+        ? curriculumModules
+        : curriculumModules.filter(
+            (m) => m.stream === curriculumTrackFilter || m.stream === 'Common'
+          );
+    const q = curriculumQuery.trim().toLowerCase();
+    if (!q) return byTrack;
+    return byTrack.filter((m) => {
+      const hay = [
+        m.title,
+        m.content,
+        m.subject,
+        m.stream,
+        m.source_label,
+        m.mcq_question || '',
+        ...(m.mcq_options || []),
+      ]
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [curriculumModules, curriculumTrackFilter, curriculumQuery]);
 
   useEffect(() => {
     setWorkspaceLoaded(false);
@@ -218,7 +252,60 @@ export function AcademicHubView({
     } catch {
       // Ignore storage quota / private mode restrictions
     }
-  }, [storageKey, chapters, tasks, workspaceLoaded]);
+    if (typeof window !== 'undefined') {
+      const done = tasks.filter((task) => task.done).length;
+      window.dispatchEvent(
+        new CustomEvent('hsc-study-tasks-updated', {
+          detail: { userId: currentUser.id, done, total: tasks.length },
+        })
+      );
+    }
+  }, [storageKey, chapters, tasks, workspaceLoaded, currentUser.id]);
+
+  const playGentleFinishChime = useCallback(() => {
+    if (!mcqChimeEnabled || typeof window === 'undefined') return;
+    const Ctx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctx) return;
+    try {
+      const ctx = new Ctx();
+      const now = ctx.currentTime;
+      const notes = [523.25, 659.25];
+      notes.forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + idx * 0.14);
+        gain.gain.setValueAtTime(0.001, now + idx * 0.14);
+        gain.gain.exponentialRampToValueAtTime(0.08, now + idx * 0.14 + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.14 + 0.45);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + idx * 0.14);
+        osc.stop(now + idx * 0.14 + 0.5);
+      });
+      window.setTimeout(() => void ctx.close().catch(() => {}), 900);
+    } catch {
+      // ignore autoplay restrictions
+    }
+  }, [mcqChimeEnabled]);
+
+  useEffect(() => {
+    if (!mcqTimerRunning) return;
+    const id = window.setInterval(() => {
+      setMcqSecondsLeft((prev) => {
+        if (prev <= 1) {
+          window.clearInterval(id);
+          setMcqTimerRunning(false);
+          playGentleFinishChime();
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [mcqTimerRunning, playGentleFinishChime]);
 
   useEffect(() => {
     if (!timerRunning) return;
@@ -270,6 +357,40 @@ export function AcademicHubView({
     setTimerRunning(false);
     setFocusSeconds(focusMinutes * 60);
   };
+
+  const applyMcqPreset = (count: number, perSec: number) => {
+    const safeCount = Math.max(1, Math.min(200, Math.round(count) || 25));
+    const safeSec = Math.max(5, Math.min(300, Math.round(perSec) || 45));
+    const total = safeCount * safeSec;
+    setMcqTimerRunning(false);
+    setMcqTotalCount(safeCount);
+    setSecPerMcq(safeSec);
+    setMcqTotalDurationSec(total);
+    setMcqSecondsLeft(total);
+    setMcqSolvedCount(0);
+  };
+
+  const adjustMcqTime = (deltaSeconds: number) => {
+    setMcqSecondsLeft((prev) => {
+      const next = Math.max(0, prev + deltaSeconds);
+      setMcqTotalDurationSec((currTotal) => Math.max(next, currTotal));
+      return next;
+    });
+  };
+
+  const mcqElapsedSec = Math.max(0, mcqTotalDurationSec - mcqSecondsLeft);
+  const targetQuestionNum = Math.min(
+    mcqTotalCount,
+    Math.floor(mcqElapsedSec / Math.max(1, secPerMcq)) + 1
+  );
+  const currentQuestionElapsed = mcqElapsedSec % Math.max(1, secPerMcq);
+  const currentQuestionRemaining = Math.max(0, secPerMcq - currentQuestionElapsed);
+  const mcqRemainingPct =
+    mcqTotalDurationSec > 0 ? Math.round((mcqSecondsLeft / mcqTotalDurationSec) * 100) : 0;
+  const mcqMinsStr = Math.floor(mcqSecondsLeft / 60)
+    .toString()
+    .padStart(2, '0');
+  const mcqSecsStr = (mcqSecondsLeft % 60).toString().padStart(2, '0');
 
   const minutes = Math.floor(focusSeconds / 60)
     .toString()
@@ -331,6 +452,7 @@ export function AcademicHubView({
         appLang={appLang}
         externalStreaks={streaks}
         mockScores={mockScores}
+        taskStats={{ done: tasksDone, total: tasks.length }}
       />
 
       <MilestoneBadgesPanel
@@ -532,62 +654,261 @@ export function AcademicHubView({
         </article>
       </section>
 
-      <section className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4 sm:p-5 space-y-4">
-        <div>
-          <p className="text-xs font-bold uppercase tracking-widest text-violet-500">Daily planning</p>
-          <h2 className="mt-1 font-display text-lg font-bold">My study tasks</h2>
-        </div>
-        <form onSubmit={addTask} className="flex gap-2">
-          <input
-            value={newTask}
-            onChange={(e) => setNewTask(e.target.value)}
-            placeholder="Add a task, e.g. Solve Physics CQ set"
-            className="min-w-0 flex-1 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 px-3 py-2.5 text-xs focus:border-violet-500 focus:outline-none"
-          />
-          <button
-            type="submit"
-            aria-label="Add study task"
-            className="rounded-xl bg-violet-600 px-3 py-2 text-white hover:bg-violet-500"
-          >
-            <Plus className="h-4 w-4" />
-          </button>
-        </form>
-        {sortedTasks.length === 0 ? (
-          <p className="text-center text-xs text-zinc-500 py-4">No tasks planned yet. Add a study task above.</p>
-        ) : (
-          <div className="space-y-2">
-            {sortedTasks.map((task) => (
-              <div
-                key={task.id}
-                className="flex items-center gap-2 rounded-xl bg-zinc-50 dark:bg-zinc-900/70 px-3 py-2.5"
-              >
-                <button
-                  type="button"
-                  onClick={() =>
-                    setTasks((list) =>
-                      list.map((item) => (item.id === task.id ? { ...item, done: !item.done } : item))
-                    )
-                  }
-                  className="text-violet-500"
-                  aria-label={task.done ? 'Reopen task' : 'Complete task'}
+      <section className="grid gap-4 lg:grid-cols-2 items-start">
+        <article className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4 sm:p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-widest text-violet-500">
+                {tLabel(appLang, 'Daily planning', 'দৈনিক পরিকল্পনা')}
+              </p>
+              <h2 className="mt-1 font-display text-lg font-bold">
+                {tLabel(appLang, 'My study tasks', 'আমার স্টাডি টাস্ক')}
+              </h2>
+            </div>
+            {tasks.length > 0 && (
+              <span className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 font-mono text-[11px] font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                {tasksDone}/{tasks.length} ({Math.round((tasksDone / tasks.length) * 100)}%)
+              </span>
+            )}
+          </div>
+          <form onSubmit={addTask} className="flex gap-2">
+            <input
+              value={newTask}
+              onChange={(e) => setNewTask(e.target.value)}
+              placeholder={tLabel(
+                appLang,
+                'Add a task, e.g. Solve Physics CQ set',
+                'একটি টাস্ক যোগ করুন, যেমন: পদার্থবিজ্ঞান CQ সমাধান'
+              )}
+              className="min-w-0 flex-1 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-900 px-3 py-2.5 text-xs focus:border-violet-500 focus:outline-none"
+            />
+            <button
+              type="submit"
+              aria-label="Add study task"
+              className="rounded-xl bg-violet-600 px-3 py-2 text-white hover:bg-violet-500"
+            >
+              <Plus className="h-4 w-4" />
+            </button>
+          </form>
+          {sortedTasks.length === 0 ? (
+            <p className="text-center text-xs text-zinc-500 py-4">
+              {tLabel(
+                appLang,
+                'No tasks planned yet. Complete tasks to fill your daily streak progress ring!',
+                'এখনো কোনো টাস্ক নেই। টাস্ক সম্পন্ন করলে স্ট্রিক প্রগ্রেস রিং পূরণ হবে!'
+              )}
+            </p>
+          ) : (
+            <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+              {sortedTasks.map((task) => (
+                <div
+                  key={task.id}
+                  className="flex items-center gap-2 rounded-xl bg-zinc-50 dark:bg-zinc-900/70 px-3 py-2.5"
                 >
-                  {task.done ? <Check className="h-4 w-4" /> : <Circle className="h-4 w-4" />}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setTasks((list) =>
+                        list.map((item) => (item.id === task.id ? { ...item, done: !item.done } : item))
+                      )
+                    }
+                    className="text-violet-500"
+                    aria-label={task.done ? 'Reopen task' : 'Complete task'}
+                  >
+                    {task.done ? <Check className="h-4 w-4" /> : <Circle className="h-4 w-4" />}
+                  </button>
+                  <span className={`flex-1 text-xs ${task.done ? 'line-through text-zinc-400' : ''}`}>
+                    {task.title}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setTasks((list) => list.filter((item) => item.id !== task.id))}
+                    className="text-zinc-400 hover:text-red-500"
+                    aria-label="Delete task"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </article>
+
+        <article className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4 sm:p-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <p className="text-xs font-bold uppercase tracking-widest text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
+                <Timer className="h-3.5 w-3.5" />
+                <span>{tLabel(appLang, 'MCQ Practice Pacer', 'MCQ অনুশীলন পেসার')}</span>
+              </p>
+              <h2 className="mt-1 font-display text-lg font-bold">
+                {tLabel(appLang, 'Customizable MCQ Countdown', 'কাস্টম MCQ কাউন্টডাউন টাইমার')}
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMcqChimeEnabled((v) => !v)}
+              title={tLabel(appLang, 'Toggle completion chime', 'সমাপ্তি শব্দ চালু/বন্ধ')}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                mcqChimeEnabled
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : 'border-zinc-200 dark:border-zinc-800 text-zinc-500'
+              }`}
+            >
+              {mcqChimeEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+              <span>{tLabel(appLang, mcqChimeEnabled ? 'Chime On' : 'Muted', mcqChimeEnabled ? 'শব্দ চালু' : 'মিউট')}</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {[
+              { q: 10, s: 45, labelEn: '10Q · 7.5m', labelBn: '১০টি · ৭.৫মি' },
+              { q: 25, s: 45, labelEn: '25Q · 18m 45s', labelBn: '২৫টি · ১৮মি ৪৫সে' },
+              { q: 25, s: 60, labelEn: '25Q · 25m (Board)', labelBn: '২৫টি · ২৫মি (বোর্ড)' },
+              { q: 30, s: 60, labelEn: '30Q · 30m', labelBn: '৩০টি · ৩০মি' },
+            ].map((preset) => {
+              const active = mcqTotalCount === preset.q && secPerMcq === preset.s;
+              return (
+                <button
+                  key={`${preset.q}_${preset.s}`}
+                  type="button"
+                  onClick={() => applyMcqPreset(preset.q, preset.s)}
+                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                    active
+                      ? 'border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      : 'border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-300 hover:border-emerald-400'
+                  }`}
+                >
+                  {tLabel(appLang, preset.labelEn, preset.labelBn)}
                 </button>
-                <span className={`flex-1 text-xs ${task.done ? 'line-through text-zinc-400' : ''}`}>
-                  {task.title}
+              );
+            })}
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5 text-xs">
+            <label className="space-y-1">
+              <span className="text-[11px] text-zinc-500">
+                {tLabel(appLang, 'Number of MCQs', 'MCQ সংখ্যা')}
+              </span>
+              <input
+                type="number"
+                min={1}
+                max={200}
+                value={mcqTotalCount}
+                onChange={(e) => applyMcqPreset(Number(e.target.value), secPerMcq)}
+                className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-3 py-1.5 font-mono text-xs tabular-nums"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[11px] text-zinc-500">
+                {tLabel(appLang, 'Seconds per MCQ', 'প্রতি MCQ সময় (সেকেন্ড)')}
+              </span>
+              <input
+                type="number"
+                min={5}
+                max={300}
+                value={secPerMcq}
+                onChange={(e) => applyMcqPreset(mcqTotalCount, Number(e.target.value))}
+                className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 px-3 py-1.5 font-mono text-xs tabular-nums"
+              />
+            </label>
+          </div>
+
+          <div className="rounded-2xl bg-zinc-950 text-white p-4 space-y-3 border border-zinc-800">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <p className="font-mono text-4xl font-extrabold tabular-nums tracking-tight">
+                  {mcqMinsStr}:{mcqSecsStr}
+                </p>
+                <p className="text-[11px] text-zinc-400 font-mono tabular-nums mt-0.5">
+                  {tLabel(
+                    appLang,
+                    `Target Pace: Q${targetQuestionNum}/${mcqTotalCount} · ${currentQuestionRemaining}s left on Q${targetQuestionNum}`,
+                    `টার্গেট পেস: প্রশ্ন ${targetQuestionNum}/${mcqTotalCount} · এই প্রশ্নে ${currentQuestionRemaining}s বাকি`
+                  )}
+                </p>
+              </div>
+              <div className="text-right font-mono tabular-nums">
+                <span className="block text-[10px] uppercase text-zinc-400">
+                  {tLabel(appLang, 'Solved', 'সমাধান')}
                 </span>
+                <span className="text-lg font-bold text-emerald-400">
+                  {mcqSolvedCount}/{mcqTotalCount}
+                </span>
+              </div>
+            </div>
+
+            <div className="h-2 w-full rounded-full bg-zinc-800 overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all duration-500 ${
+                  mcqRemainingPct <= 15
+                    ? 'bg-rose-500'
+                    : mcqRemainingPct <= 35
+                      ? 'bg-amber-400'
+                      : 'bg-emerald-500'
+                }`}
+                style={{ width: `${mcqRemainingPct}%` }}
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setTasks((list) => list.filter((item) => item.id !== task.id))}
-                  className="text-zinc-400 hover:text-red-500"
-                  aria-label="Delete task"
+                  onClick={() => {
+                    if (mcqSecondsLeft === 0) {
+                      setMcqSecondsLeft(mcqTotalDurationSec);
+                      setMcqSolvedCount(0);
+                    }
+                    setMcqTimerRunning((r) => !r);
+                  }}
+                  className="btn-press rounded-xl bg-emerald-600 hover:bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-white"
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
+                  {mcqTimerRunning
+                    ? tLabel(appLang, 'Pause', 'বিরতি')
+                    : mcqSecondsLeft === 0
+                      ? tLabel(appLang, 'Restart', 'আবার শুরু')
+                      : tLabel(appLang, 'Start MCQ Timer', 'টাইমার শুরু')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyMcqPreset(mcqTotalCount, secPerMcq)}
+                  className="rounded-xl border border-white/15 px-3 py-1.5 text-xs hover:bg-white/10"
+                >
+                  <RotateCcw className="inline h-3 w-3 mr-1" />
+                  {tLabel(appLang, 'Reset', 'রিসেট')}
                 </button>
               </div>
-            ))}
+
+              <div className="flex items-center gap-1.5 font-mono text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => adjustMcqTime(60)}
+                  className="rounded-lg border border-white/15 px-2 py-1 hover:bg-white/10"
+                >
+                  +1m
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMcqSolvedCount((c) => Math.min(mcqTotalCount, c + 1))}
+                  className="rounded-lg bg-violet-600/80 hover:bg-violet-500 px-2.5 py-1 font-sans font-semibold text-white"
+                >
+                  +1 {tLabel(appLang, 'Done', 'শেষ')}
+                </button>
+              </div>
+            </div>
           </div>
-        )}
+
+          {mcqSecondsLeft === 0 && (
+            <p className="rounded-xl bg-emerald-500/10 p-2.5 text-center text-xs font-medium text-emerald-700 dark:text-emerald-300">
+              {tLabel(
+                appLang,
+                `Time up! You marked ${mcqSolvedCount} of ${mcqTotalCount} MCQs complete.`,
+                `সময় শেষ! আপনি ${mcqTotalCount}টি MCQ-এর মধ্যে ${mcqSolvedCount}টি সমাধান করেছেন।`
+              )}
+            </p>
+          )}
+        </article>
       </section>
 
       <section className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-4 sm:p-5 space-y-4">
@@ -700,13 +1021,51 @@ export function AcademicHubView({
           </div>
         </div>
 
+        <div className="relative max-w-md">
+          <Search className="h-4 w-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={curriculumQuery}
+            onChange={(e) => setCurriculumQuery(e.target.value)}
+            placeholder={tLabel(
+              appLang,
+              'Search study notes or MCQs by voice or text...',
+              'মাইকে বলে বা লিখে নোটস ও MCQ খুঁজুন...'
+            )}
+            className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60 pl-9 pr-24 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-violet-500"
+          />
+          <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
+            {curriculumQuery && (
+              <button
+                type="button"
+                onClick={() => setCurriculumQuery('')}
+                aria-label={tLabel(appLang, 'Clear notes search', 'সার্চ মুছুন')}
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+            <VoiceSearchButton
+              appLang={appLang}
+              showLangChip
+              onTranscript={(txt) => setCurriculumQuery(txt)}
+            />
+          </div>
+        </div>
+
         {visibleCurriculum.length === 0 ? (
           <p className="text-xs text-zinc-500 dark:text-zinc-400 rounded-xl bg-zinc-50 dark:bg-zinc-900/50 p-4">
-            {tLabel(
-              appLang,
-              'No Admin curated notes or practice MCQs published for this track yet.',
-              'এই বিভাগের জন্য এখনো কোনো অ্যাডমিন কিউরেটেড নোটস বা MCQ প্রকাশ করা হয়নি।'
-            )}
+            {curriculumQuery.trim()
+              ? tLabel(
+                  appLang,
+                  `No study notes or MCQs match "${curriculumQuery.trim()}". Try clearing the search.`,
+                  `"${curriculumQuery.trim()}" দিয়ে কোনো নোটস বা MCQ পাওয়া যায়নি। সার্চ মুছে আবার দেখুন।`
+                )
+              : tLabel(
+                  appLang,
+                  'No Admin curated notes or practice MCQs published for this track yet.',
+                  'এই বিভাগের জন্য এখনো কোনো অ্যাডমিন কিউরেটেড নোটস বা MCQ প্রকাশ করা হয়নি।'
+                )}
           </p>
         ) : (
           <div className="grid gap-3 md:grid-cols-2">
