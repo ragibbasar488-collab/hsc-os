@@ -1,4 +1,5 @@
 import { Mic, MicOff, Square } from 'lucide-react';
+import { useEffect, useRef } from 'react';
 import { useVoiceSearch } from '../hooks/useVoiceSearch';
 import type { AppLanguage } from '../lib/i18n';
 
@@ -6,6 +7,8 @@ interface VoiceSearchButtonProps {
   appLang?: AppLanguage;
   onTranscript: (text: string, isFinal: boolean) => void;
   onFinalTranscript?: (text: string) => void;
+  normalizeMath?: boolean;
+  triggerTick?: number;
   size?: 'sm' | 'md';
   showLangChip?: boolean;
   className?: string;
@@ -15,6 +18,8 @@ export function VoiceSearchButton({
   appLang = 'en',
   onTranscript,
   onFinalTranscript,
+  normalizeMath = false,
+  triggerTick = 0,
   size = 'sm',
   showLangChip = false,
   className = '',
@@ -22,9 +27,18 @@ export function VoiceSearchButton({
   const bn = appLang === 'bn';
   const voice = useVoiceSearch({
     appLang,
+    normalizeMath,
     onTranscript,
     onFinalTranscript,
   });
+  const lastTickRef = useRef(0);
+
+  useEffect(() => {
+    if (triggerTick > 0 && triggerTick !== lastTickRef.current) {
+      lastTickRef.current = triggerTick;
+      voice.toggle();
+    }
+  }, [triggerTick, voice]);
 
   if (!voice.isSupported) {
     return (
@@ -102,7 +116,7 @@ export function VoiceSearchButton({
         <div
           role="status"
           aria-live="polite"
-          className={`pointer-events-none absolute right-0 top-full z-40 mt-1.5 w-max max-w-[230px] rounded-xl border px-2.5 py-1.5 text-[11px] font-medium shadow-lg backdrop-blur-sm ${
+          className={`pointer-events-none absolute right-0 top-full z-40 mt-1.5 w-max max-w-[260px] rounded-xl border px-2.5 py-1.5 text-[11px] font-medium shadow-lg backdrop-blur-sm ${
             voice.error
               ? 'border-amber-300/80 dark:border-amber-700/70 bg-amber-50/95 dark:bg-amber-950/95 text-amber-900 dark:text-amber-100'
               : 'border-rose-300/70 dark:border-rose-800/70 bg-white/95 dark:bg-zinc-950/95 text-zinc-800 dark:text-zinc-100'
@@ -111,8 +125,12 @@ export function VoiceSearchButton({
           {voice.error ? (
             <span>{voice.error}</span>
           ) : (
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-1.5 w-1.5 rounded-full bg-rose-500 animate-pulse shrink-0" />
+            <span className="inline-flex items-center gap-2">
+              <span className="inline-flex items-end gap-0.5 h-3 shrink-0" aria-hidden="true">
+                <span className="w-0.5 h-1.5 rounded-full bg-rose-500 animate-pulse" />
+                <span className="w-0.5 h-3 rounded-full bg-rose-500 animate-pulse [animation-delay:120ms]" />
+                <span className="w-0.5 h-2 rounded-full bg-rose-500 animate-pulse [animation-delay:240ms]" />
+              </span>
               <span className="truncate">
                 {voice.interimText
                   ? `“${voice.interimText}”`

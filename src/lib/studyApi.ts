@@ -360,6 +360,21 @@ export function searchStudySemantic(payload: {
   });
 }
 
+export interface FormulaDerivationStep {
+  stepNumber: number;
+  title: string;
+  equationLatex: string;
+  explanation: string;
+}
+
+export interface FormulaAiAssistResponse {
+  text: string;
+  summary?: string;
+  keyCondition?: string;
+  steps?: FormulaDerivationStep[];
+  modelUsed?: string;
+}
+
 export function askFormulaAiAssist(
   payload: {
     title: string;
@@ -368,12 +383,12 @@ export function askFormulaAiAssist(
     chapter?: string;
     variables?: string;
     question?: string;
-    mode?: 'explain' | 'solve';
+    mode?: 'explain' | 'solve' | 'derive';
     language: 'en' | 'bn';
   },
   signal?: AbortSignal
-): Promise<{ text: string; modelUsed?: string }> {
-  return authedJsonFetch<{ text: string; modelUsed?: string }>('/api/ai/formula-assist', {
+): Promise<FormulaAiAssistResponse> {
+  return authedJsonFetch<FormulaAiAssistResponse>('/api/ai/formula-assist', {
     method: 'POST',
     body: JSON.stringify(payload),
     signal,

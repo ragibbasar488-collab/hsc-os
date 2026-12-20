@@ -2074,7 +2074,12 @@ CRITICAL RULES:
     const chapter = cleanPushText(req.body?.chapter, '', 120);
     const variables = cleanPushText(req.body?.variables, '', 500);
     const question = cleanPushText(req.body?.question, '', 800);
-    const mode = req.body?.mode === 'solve' ? 'solve' : 'explain';
+    const mode: 'explain' | 'solve' | 'derive' =
+      req.body?.mode === 'solve'
+        ? 'solve'
+        : req.body?.mode === 'derive'
+          ? 'derive'
+          : 'explain';
     const language = req.body?.language === 'bn' ? 'bn' : 'en';
 
     if (!title && !formula && !question) {
@@ -2086,6 +2091,136 @@ CRITICAL RULES:
       language === 'bn'
         ? 'Respond in crisp, friendly Bangla (বাংলা) with clean math symbols and SI units.'
         : 'Respond in crisp, friendly English suitable for Bangladesh NCTB HSC students.';
+
+    if (mode === 'derive') {
+      const derivePrompt = `Subject: ${subject}${chapter ? ` · ${chapter}` : ''}
+Formula to Derive: ${title} -> ${formula}
+Variables & Context: ${variables}
+
+${langRule}
+Produce a rigorous, crystal-clear step-by-step mathematical derivation/proof (3 to 6 steps) suitable for a Bangladesh NCTB HSC Board CQ answer.
+Rules:
+- Start from the fundamental definition, physical law, or standard geometric/algebraic identity.
+- Each step must have:
+  - stepNumber (1, 2, 3, ...)
+  - title (short label, 2-6 words, in ${language === 'bn' ? 'Bangla' : 'English'})
+  - equationLatex (clean pure LaTeX WITHOUT surrounding $$ or $ delimiters, e.g. "\\frac{dv}{dt} = a")
+  - explanation (1-2 short sentences explaining why this transition works in ${language === 'bn' ? 'Bangla' : 'English'})
+- Include a concise keyCondition summarizing assumptions, validity domain, or sign convention (e.g. constant acceleration, ideal gas, small angle).
+- Double-check every sign, constant, factor of 1/2, and derivative/integral limit.`;
+
+      const deriveSchema = {
+        type: Type.OBJECT,
+        properties: {
+          summary: { type: Type.STRING },
+          keyCondition: { type: Type.STRING },
+          steps: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                stepNumber: { type: Type.INTEGER },
+                title: { type: Type.STRING },
+                equationLatex: { type: Type.STRING },
+                explanation: { type: Type.STRING },
+              },
+              required: ['stepNumber', 'title', 'equationLatex', 'explanation'],
+            },
+          },
+        },
+        required: ['steps'],
+      };
+
+      try {
+        const { response, modelUsed } = await generateContentWithFallback(ai, {
+          contents: [{ role: 'user', parts: [{ text: derivePrompt }] }],
+          thinkingLevel: ThinkingLevel.LOW,
+          responseMimeType: 'application/json',
+          responseSchema: deriveSchema,
+          systemInstruction:
+            'You are a precise Bangladesh NCTB HSC physics, chemistry, math, and economics professor. Return valid JSON only with clean, KaTeX-compatible LaTeX equations (no surrounding $ delimiters). Verify every algebraic step.',
+        });
+        const rawText = (response.text || '').trim();
+        if (!rawText) {
+          res.status(502).json({ error: 'AI helper returned an empty derivation. Please try again.' });
+          return;
+        }
+        let parsed: {
+          summary?: string;
+          keyCondition?: string;
+          steps?: Array<{
+            stepNumber?: number;
+            title?: string;
+            equationLatex?: string;
+            explanation?: string;
+          }>;
+        } | null = null;
+        try {
+          parsed = JSON.parse(rawText);
+        } catch {
+          const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+          if (jsonMatch) {
+            try {
+              parsed = JSON.parse(jsonMatch[0]);
+            } catch {
+              parsed = null;
+            }
+          }
+        }
+        const safeSteps = Array.isArray(parsed?.steps)
+          ? parsed!.steps
+              .slice(0, 8)
+              .map((s, idx) => ({
+                stepNumber:
+                  typeof s?.stepNumber === 'number' && Number.isFinite(s.stepNumber)
+                    ? s.stepNumber
+                    : idx + 1,
+                title: String(s?.title || `Step ${idx + 1}`).trim().slice(0, 120),
+                equationLatex: String(s?.equationLatex || '')
+                  .trim()
+                  .replace(/^\$\$|\$\$$/g, '')
+                  .replace(/^\$|\$$/g, '')
+                  .slice(0, 500),
+                explanation: String(s?.explanation || '').trim().slice(0, 500),
+              }))
+              .filter((s) => s.title || s.equationLatex || s.explanation)
+          : [];
+
+        if (safeSteps.length === 0) {
+          res.json({
+            text: rawText,
+            steps: [],
+            keyCondition: '',
+            modelUsed,
+          });
+          return;
+        }
+
+        const formattedText = safeSteps
+          .map(
+            (s) =>
+              `**${language === 'bn' ? 'ধাপ' : 'Step'} ${s.stepNumber}: ${s.title}**\n${
+                s.equationLatex ? `$$${s.equationLatex}$$\n` : ''
+              }${s.explanation}`
+          )
+          .join('\n\n');
+
+        res.json({
+          text: formattedText,
+          summary: typeof parsed?.summary === 'string' ? parsed.summary.trim().slice(0, 280) : '',
+          keyCondition:
+            typeof parsed?.keyCondition === 'string' ? parsed.keyCondition.trim().slice(0, 280) : '',
+          steps: safeSteps,
+          modelUsed,
+        });
+      } catch (err) {
+        console.error('Formula AI derivation failed:', err);
+        res.status(502).json({
+          error: formatFriendlyAiError(err, 'AI derivation helper is busy right now. Please try again shortly.'),
+        });
+      }
+      return;
+    }
 
     const promptText =
       mode === 'solve'

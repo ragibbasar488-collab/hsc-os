@@ -62,8 +62,29 @@ export function cleanVoiceTranscript(raw: string): string {
     .trim();
 }
 
+export function normalizeSpokenFormulaQuery(raw: string): string {
+  let text = cleanVoiceTranscript(raw);
+  if (!text) return '';
+  text = text
+    .replace(/^(?:please\s+)?(?:search\s+for|find\s+(?:the\s+)?formula\s+for|show\s+(?:me\s+)?(?:the\s+)?formula\s+for|show\s+me|lookup|find)\s+/i, '')
+    .replace(/\s+(?:formula|equation)$/i, '')
+    .replace(/^(?:আমাকে\s+)?(?:খুঁজে\s+দাও|দেখাও)\s+/u, '')
+    .replace(/\s+(?:সূত্রটি|সূত্রটা|সূত্র\s+দেখাও|খুঁজে\s+দাও)$/u, '')
+    .replace(/\bequals\b/gi, '=')
+    .replace(/\bis\s+equal\s+to\b/gi, '=')
+    .replace(/\bsquared\b/gi, '²')
+    .replace(/\bcubed\b/gi, '³')
+    .replace(/\bohms?\s+law\b/gi, 'ohm')
+    .replace(/\bnewtons?\s+(?:second|2nd)\s+law\b/gi, 'newton')
+    .replace(/\bnewtons?\s+(?:first|1st)\s+law\b/gi, 'newton')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return text || cleanVoiceTranscript(raw);
+}
+
 export interface UseVoiceSearchOptions {
   appLang?: AppLanguage;
+  normalizeMath?: boolean;
   onTranscript: (text: string, isFinal: boolean) => void;
   onFinalTranscript?: (text: string) => void;
 }
@@ -84,6 +105,7 @@ export interface UseVoiceSearchResult {
 
 export function useVoiceSearch({
   appLang = 'en',
+  normalizeMath = false,
   onTranscript,
   onFinalTranscript,
 }: UseVoiceSearchOptions): UseVoiceSearchResult {
@@ -101,6 +123,7 @@ export function useVoiceSearch({
   const onTranscriptRef = useRef(onTranscript);
   const onFinalTranscriptRef = useRef(onFinalTranscript);
   const bnRef = useRef(bn);
+  const normalizeMathRef = useRef(normalizeMath);
 
   useEffect(() => {
     onTranscriptRef.current = onTranscript;
@@ -113,6 +136,10 @@ export function useVoiceSearch({
   useEffect(() => {
     bnRef.current = bn;
   }, [bn]);
+
+  useEffect(() => {
+    normalizeMathRef.current = normalizeMath;
+  }, [normalizeMath]);
 
   useEffect(() => {
     setSpeechLang(appLang === 'bn' ? 'bn-BD' : 'en-US');
@@ -222,13 +249,17 @@ export function useVoiceSearch({
             interimChunk += `${text} `;
           }
         }
-        const combined = cleanVoiceTranscript(`${finalChunk} ${interimChunk}`);
-        const cleanedFinal = cleanVoiceTranscript(finalChunk);
+        const transform = normalizeMathRef.current
+          ? normalizeSpokenFormulaQuery
+          : cleanVoiceTranscript;
+        const combined = transform(`${finalChunk} ${interimChunk}`);
+        const cleanedFinal = transform(finalChunk);
+        const isFinalTurn = Boolean(cleanedFinal && !interimChunk.trim());
         setInterimText(combined);
         if (combined) {
-          onTranscriptRef.current(combined, Boolean(cleanedFinal && !interimChunk.trim()));
+          onTranscriptRef.current(combined, isFinalTurn);
         }
-        if (cleanedFinal && !interimChunk.trim()) {
+        if (isFinalTurn) {
           onFinalTranscriptRef.current?.(cleanedFinal);
         }
       };

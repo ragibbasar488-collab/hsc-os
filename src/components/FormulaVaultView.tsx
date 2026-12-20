@@ -63,6 +63,7 @@ import {
   FormulaDerivationToggle,
   FormulaRevisionDrillModal,
   SimpleFormattedText,
+  type CachedFormulaDerivation,
 } from './FormulaVaultHelpers';
 import {
   findRelatedFormulas,
@@ -277,6 +278,28 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
   const [aiExplainError, setAiExplainError] = useState<Record<string, string>>({});
   const aiExplainAbortsRef = useRef<Record<string, AbortController>>({});
 
+  // Structured AI Step-by-Step Equation Derivation Cache (cached offline, AbortController-safe)
+  const [aiDerivationCache, setAiDerivationCache] = useState<Record<string, CachedFormulaDerivation>>(() => {
+    try {
+      const raw = localStorage.getItem('hsc_os_formula_derivation_cache_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, CachedFormulaDerivation>;
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return {};
+  });
+  const [aiDerivationLoading, setAiDerivationLoading] = useState<Record<string, boolean>>({});
+  const [aiDerivationError, setAiDerivationError] = useState<Record<string, string>>({});
+  const aiDerivationAbortsRef = useRef<Record<string, AbortController>>({});
+
+  // Instant Voice Search state & Alt+V keyboard trigger
+  const [voiceTriggerTick, setVoiceTriggerTick] = useState(0);
+  const [lastVoiceNotice, setLastVoiceNotice] = useState('');
+  const voiceNoticeTimerRef = useRef<number | null>(null);
+
   // Consume deep-link handoff from quiz mistake links ("Review Related Formula").
   useEffect(() => {
     const applyFocusQuery = (rawQuery: string | null | undefined) => {
@@ -316,8 +339,131 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
     return () => {
       Object.values(aiExplainAbortsRef.current).forEach((ctrl) => ctrl.abort());
       aiExplainAbortsRef.current = {};
+      Object.values(aiDerivationAbortsRef.current).forEach((ctrl) => ctrl.abort());
+      aiDerivationAbortsRef.current = {};
+      if (voiceNoticeTimerRef.current !== null) {
+        window.clearTimeout(voiceNoticeTimerRef.current);
+      }
     };
   }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (activeTab !== 'formulas') return;
+      if (e.altKey && (e.key === 'v' || e.key === 'V')) {
+        e.preventDefault();
+        setVoiceTriggerTick((t) => t + 1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeTab]);
+
+  const showVoiceNotice = useCallback((msg: string) => {
+    setLastVoiceNotice(msg);
+    if (voiceNoticeTimerRef.current !== null) {
+      window.clearTimeout(voiceNoticeTimerRef.current);
+    }
+    voiceNoticeTimerRef.current = window.setTimeout(() => {
+      setLastVoiceNotice('');
+      voiceNoticeTimerRef.current = null;
+    }, 4500);
+  }, []);
+
+  const fetchFormulaDerivation = useCallback(
+    async (entry: HscFormulaEntry, forceRetry = false) => {
+      const cacheKey = `${entry.id}:${lang}`;
+      if (!forceRetry && aiDerivationCache[cacheKey]) return;
+
+      if (isOffline) {
+        setAiDerivationError((prev) => ({
+          ...prev,
+          [cacheKey]: bn
+            ? 'অফলাইন অবস্থায় নতুন AI প্রতিপাদন তৈরি করা যাচ্ছে না — আগের সংরক্ষিত প্রতিপাদন ও গাইড দেখতে পারবেন।'
+            : 'Offline right now — new AI derivations will load once back online. Saved derivations remain viewable.',
+        }));
+        return;
+      }
+
+      aiDerivationAbortsRef.current[cacheKey]?.abort();
+      const controller = new AbortController();
+      aiDerivationAbortsRef.current[cacheKey] = controller;
+
+      setAiDerivationLoading((prev) => ({ ...prev, [cacheKey]: true }));
+      setAiDerivationError((prev) => {
+        const next = { ...prev };
+        delete next[cacheKey];
+        return next;
+      });
+
+      const t = translateFormulaEntry(entry, lang);
+      try {
+        const res = await askFormulaAiAssist(
+          {
+            title: t.title,
+            formula: entry.formula,
+            subject: entry.subject,
+            chapter: t.chapter,
+            variables: t.variables,
+            mode: 'derive',
+            language: lang,
+          },
+          controller.signal
+        );
+        if (aiDerivationAbortsRef.current[cacheKey] !== controller) return;
+        const record: CachedFormulaDerivation = {
+          summary: res.summary || '',
+          keyCondition: res.keyCondition || '',
+          steps: Array.isArray(res.steps) ? res.steps : [],
+          text: res.text || '',
+        };
+        setAiDerivationCache((prev) => {
+          const next = { ...prev, [cacheKey]: record };
+          const keys = Object.keys(next);
+          if (keys.length > 40) {
+            for (const oldKey of keys.slice(0, keys.length - 40)) {
+              delete next[oldKey];
+            }
+          }
+          try {
+            localStorage.setItem('hsc_os_formula_derivation_cache_v1', JSON.stringify(next));
+          } catch {
+            // ignore quota errors
+          }
+          return next;
+        });
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        const msg = err instanceof Error ? err.message : '';
+        setAiDerivationError((prev) => ({
+          ...prev,
+          [cacheKey]: msg.toLowerCase().includes('sign in')
+            ? bn
+              ? 'AI প্রতিপাদনের জন্য আগে সাইন ইন করুন।'
+              : 'Sign in with your student account to generate AI derivations.'
+            : bn
+              ? 'AI প্রতিপাদন এখন একটু ব্যস্ত — পরে আবার চেষ্টা করুন।'
+              : 'AI derivation helper is briefly busy. Please retry in a moment.',
+        }));
+      } finally {
+        if (aiDerivationAbortsRef.current[cacheKey] === controller) {
+          delete aiDerivationAbortsRef.current[cacheKey];
+          setAiDerivationLoading((prev) => ({ ...prev, [cacheKey]: false }));
+        }
+      }
+    },
+    [aiDerivationCache, bn, isOffline, lang]
+  );
+
+  const cancelFormulaDerivation = useCallback(
+    (entryId: string) => {
+      const cacheKey = `${entryId}:${lang}`;
+      aiDerivationAbortsRef.current[cacheKey]?.abort();
+      delete aiDerivationAbortsRef.current[cacheKey];
+      setAiDerivationLoading((prev) => ({ ...prev, [cacheKey]: false }));
+    },
+    [lang]
+  );
 
   const fetchFormulaIntuition = useCallback(
     async (entry: HscFormulaEntry, forceRetry = false) => {
@@ -653,8 +799,8 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
     }
   };
 
-  const runSemanticFormulaFinder = async (file?: File) => {
-    const trimmed = queryText.trim();
+  const runSemanticFormulaFinder = async (file?: File, overrideQuery?: string) => {
+    const trimmed = (overrideQuery ?? queryText).trim();
     if (!trimmed && !file) {
       setSemanticError(
         bn
@@ -1511,10 +1657,10 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
                 }}
                 placeholder={
                   bn
-                    ? 'সূত্র খুঁজুন বা মাইকে বলুন (যেমন: "কৈশিক নল")...'
-                    : 'Search formula or speak (e.g. "projectile height")...'
+                    ? 'সূত্র খুঁজুন বা মাইকে বলুন (Alt+V) — যেমন: "কৈশিক নল"...'
+                    : 'Search formula or speak (Alt+V) — e.g. "projectile height"...'
                 }
-                className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60 pl-9 pr-24 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-violet-500"
+                className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60 pl-9 pr-28 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-violet-500"
               />
               <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
                 {queryText && (
@@ -1525,6 +1671,7 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
                       setSemanticMatches(null);
                       setSemanticPhotoLabel('');
                       setSemanticError('');
+                      setLastVoiceNotice('');
                     }}
                     aria-label={bn ? 'সার্চ মুছুন' : 'Clear search'}
                     className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
@@ -1535,9 +1682,52 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
                 <VoiceSearchButton
                   appLang={lang}
                   showLangChip
+                  normalizeMath
+                  triggerTick={voiceTriggerTick}
                   onTranscript={(txt) => {
                     setQueryText(txt);
                     if (semanticMatches) setSemanticMatches(null);
+                  }}
+                  onFinalTranscript={(spoken) => {
+                    setQueryText(spoken);
+                    const q = spoken.trim().toLowerCase();
+                    if (!q) return;
+                    const localHits = HSC_FORMULAS.filter((item) => {
+                      if (streamFilter !== 'All' && item.stream !== streamFilter) return false;
+                      if (!matchesSubjectChip(item.subject, subjectFilter)) return false;
+                      const bnMeta = translateFormulaEntry(item, 'bn');
+                      return (
+                        item.title.toLowerCase().includes(q) ||
+                        item.subject.toLowerCase().includes(q) ||
+                        item.chapter.toLowerCase().includes(q) ||
+                        item.formula.toLowerCase().includes(q) ||
+                        item.variables.toLowerCase().includes(q) ||
+                        (item.banglaTitle || '').toLowerCase().includes(q) ||
+                        bnMeta.subject.toLowerCase().includes(q) ||
+                        bnMeta.chapter.toLowerCase().includes(q) ||
+                        bnMeta.variables.toLowerCase().includes(q)
+                      );
+                    });
+                    if (localHits.length > 0) {
+                      showVoiceNotice(
+                        bn
+                          ? `ভয়েস সার্চ “${spoken}” — ${localHits.length}টি সূত্র সাথে সাথে পাওয়া গেছে।`
+                          : `Voice matched ${localHits.length} formula${localHits.length === 1 ? '' : 's'} for “${spoken}”.`
+                      );
+                    } else if (!isOffline && spoken.trim().length > 2) {
+                      showVoiceNotice(
+                        bn
+                          ? `“${spoken}”-এর সরাসরি মিল নেই — AI স্মার্ট ম্যাচ চলছে...`
+                          : `No exact hit for “${spoken}” — running AI Concept Match...`
+                      );
+                      void runSemanticFormulaFinder(undefined, spoken);
+                    } else {
+                      showVoiceNotice(
+                        bn
+                          ? `“${spoken}” খুঁজে পাওয়া যায়নি। অন্য শব্দে চেষ্টা করুন।`
+                          : `No formula found for “${spoken}”. Try another term.`
+                      );
+                    }
                   }}
                 />
               </div>
@@ -1626,6 +1816,20 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
             isOffline={isOffline}
             defaultSubject={subjectFilter !== 'All' ? subjectFilter : 'Physics'}
           />
+
+          {lastVoiceNotice && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-950/25 px-3.5 py-1.5 text-[11px] font-medium text-emerald-800 dark:text-emerald-200">
+              <span>{lastVoiceNotice}</span>
+              <button
+                type="button"
+                onClick={() => setLastVoiceNotice('')}
+                aria-label={bn ? 'বন্ধ করুন' : 'Dismiss'}
+                className="text-emerald-700/70 hover:text-emerald-900 dark:text-emerald-300 cursor-pointer"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          )}
 
           {semanticError && (
             <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-700 dark:text-rose-300">
@@ -1794,15 +1998,23 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
                         </div>
                       </div>
 
-                      <FormulaDerivationToggle
-                        entry={entry}
-                        lang={lang}
-                        onAskAiDerivation={() => {
-                          if (!openAiFormulaIds.has(entry.id)) {
-                            toggleFormulaIntuition(entry);
-                          }
-                        }}
-                      />
+                      {(() => {
+                        const derivKey = `${entry.id}:${lang}`;
+                        return (
+                          <FormulaDerivationToggle
+                            entry={entry}
+                            lang={lang}
+                            isOffline={isOffline}
+                            aiDerivation={aiDerivationCache[derivKey]}
+                            aiDerivationLoading={Boolean(aiDerivationLoading[derivKey])}
+                            aiDerivationError={aiDerivationError[derivKey] || ''}
+                            onRequestAiDerivation={(forceRetry) =>
+                              void fetchFormulaDerivation(entry, forceRetry)
+                            }
+                            onCancelAiDerivation={() => cancelFormulaDerivation(entry.id)}
+                          />
+                        );
+                      })()}
 
                       <p className="text-xs text-zinc-600 dark:text-zinc-300 leading-relaxed">
                         <strong className="text-zinc-900 dark:text-zinc-100">
@@ -3045,11 +3257,27 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
                 onChange={(e) => setElementQuery(e.target.value)}
                 placeholder={
                   bn
-                    ? 'মৌলের নাম, প্রতীক (যেমন Fe) বা পারমাণবিক সংখ্যা দিয়ে খুঁজুন...'
-                    : 'Search element name, symbol (e.g. Fe), or atomic number...'
+                    ? 'মৌলের নাম, প্রতীক (Fe) বা সংখ্যা বলুন বা লিখুন...'
+                    : 'Search or speak element name, symbol (Fe), or Z...'
                 }
-                className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60 pl-9 pr-3 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-violet-500"
+                className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900/60 pl-9 pr-20 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-violet-500"
               />
+              <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                {elementQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setElementQuery('')}
+                    aria-label={bn ? 'মুছুন' : 'Clear'}
+                    className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                <VoiceSearchButton
+                  appLang={lang}
+                  onTranscript={(txt) => setElementQuery(txt)}
+                />
+              </div>
             </div>
 
             {/* Selected Element Inspector */}

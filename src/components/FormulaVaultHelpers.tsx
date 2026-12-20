@@ -1,11 +1,15 @@
 import {
+  BookOpen,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Copy,
   Layers,
   Loader2,
+  RefreshCw,
   RotateCcw,
   Sparkles,
   Square,
@@ -15,13 +19,20 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { translateFormulaEntry, type AppLanguage } from '../lib/i18n';
 import type { HscFormulaEntry } from '../data/hscFormulas';
 import { formulaStringToLatex } from '../lib/mistakeLinks';
-import { askFormulaAiAssist } from '../lib/studyApi';
+import { askFormulaAiAssist, type FormulaDerivationStep } from '../lib/studyApi';
 import { RichMathText } from './RichMathText';
 import { VoiceSearchButton } from './VoiceSearchButton';
 
+export interface CachedFormulaDerivation {
+  summary?: string;
+  keyCondition?: string;
+  steps: FormulaDerivationStep[];
+  text: string;
+}
+
 /**
  * KaTeX-powered math & markdown renderer for Formula Vault AI responses.
- * Splits numbered steps into interactive reveal toggles when 2+ steps exist.
+ * Splits numbered steps OR bold titled sections into interactive reveal toggles when 2+ exist.
  */
 export function SimpleFormattedText({
   text,
@@ -37,15 +48,22 @@ export function SimpleFormattedText({
     if (!interactiveSteps) return null;
     const lines = text.replace(/\r\n/g, '\n').split('\n');
     const stepRegex = /^\s*(?:\*\*)?(?:Step\s*\d+|ধাপ\s*[০-৯\d]+|\d+[.)]|[০-৯]+[.)])\s*[:.\-–]?\s*(.+)/i;
+    const boldSectionRegex = /^\s*(?:[-*•]\s*)?\*\*([^*]{2,48}):\*\*\s*(.*)$/;
     const steps: Array<{ header: string; body: string }> = [];
-    let introLines: string[] = [];
+    const introLines: string[] = [];
 
     for (const line of lines) {
       const m = stepRegex.exec(line);
+      const b = !m ? boldSectionRegex.exec(line) : null;
       if (m) {
         steps.push({
-          header: line.replace(/^\s*\*\*/, '').split(/[:–-]/)[0].trim().slice(0, 48),
+          header: line.replace(/^\s*\*\*/, '').replace(/\*\*/g, '').split(/[:–-]/)[0].trim().slice(0, 56),
           body: line.trim(),
+        });
+      } else if (b) {
+        steps.push({
+          header: b[1].trim().slice(0, 56),
+          body: b[2]?.trim() ? `**${b[1].trim()}:** ${b[2].trim()}` : `**${b[1].trim()}**`,
         });
       } else if (steps.length > 0) {
         steps[steps.length - 1].body += `\n${line}`;
@@ -69,80 +87,130 @@ export function SimpleFormattedText({
   }
 
   const allShown = revealedCount >= parsedSteps.steps.length;
+  const pct = Math.round((Math.min(revealedCount, parsedSteps.steps.length) / parsedSteps.steps.length) * 100);
 
   return (
     <div className="space-y-2">
       {parsedSteps.intro && <RichMathText text={parsedSteps.intro} compact />}
+      <div className="h-1 w-full rounded-full bg-violet-100 dark:bg-violet-950/60 overflow-hidden">
+        <div
+          className="h-full rounded-full bg-violet-500 transition-all duration-300 ease-out"
+          style={{ width: `${pct}%` }}
+        />
+      </div>
       <div className="space-y-1.5">
         {parsedSteps.steps.map((step, idx) => {
           const visible = idx < revealedCount;
           return (
             <div
               key={idx}
-              className={`rounded-xl border transition-colors ${
+              className={`rounded-xl border transition-all duration-200 ${
                 visible
-                  ? 'border-violet-500/25 bg-violet-50/40 dark:bg-violet-950/20 p-2.5'
+                  ? 'border-violet-500/25 bg-violet-50/40 dark:bg-violet-950/20'
                   : 'border-dashed border-zinc-300 dark:border-zinc-700 bg-zinc-50/60 dark:bg-zinc-900/40'
               }`}
             >
-              {visible ? (
-                <RichMathText text={step.body} compact />
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setRevealedCount(idx + 1)}
-                  className="w-full px-3 py-2 text-left text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 hover:text-violet-600 dark:hover:text-violet-300 flex items-center justify-between cursor-pointer"
-                >
-                  <span>
-                    {bn
-                      ? `ধাপ ${idx + 1} দেখতে ক্লিক করুন`
-                      : `Reveal Step ${idx + 1}`}
-                  </span>
-                  <ChevronDown className="h-3.5 w-3.5" />
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setRevealedCount(visible && idx === revealedCount - 1 && idx > 0 ? idx : idx + 1)}
+                className="w-full px-3 py-2 text-left text-[11px] font-semibold text-zinc-700 dark:text-zinc-200 hover:text-violet-600 dark:hover:text-violet-300 flex items-center justify-between gap-2 cursor-pointer"
+              >
+                <span className="truncate">
+                  {visible
+                    ? step.header
+                    : bn
+                      ? `ধাপ ${idx + 1}: ${step.header}`
+                      : `Reveal Step ${idx + 1}: ${step.header}`}
+                </span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 shrink-0 transition-transform duration-200 ${
+                    visible ? 'rotate-180 text-violet-500' : 'text-zinc-400'
+                  }`}
+                />
+              </button>
+              <div
+                className={`grid transition-all duration-300 ease-out ${
+                  visible ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
+                }`}
+              >
+                <div className="overflow-hidden">
+                  <div className="px-3 pb-2.5 pt-0.5">
+                    <RichMathText text={step.body} compact />
+                  </div>
+                </div>
+              </div>
             </div>
           );
         })}
       </div>
-      <div className="flex items-center gap-2 pt-0.5">
-        {!allShown ? (
-          <button
-            type="button"
-            onClick={() => setRevealedCount(parsedSteps.steps.length)}
-            className="text-[11px] font-semibold text-violet-600 dark:text-violet-400 hover:underline cursor-pointer"
-          >
-            {bn ? 'সব ধাপ একসাথে দেখুন' : 'Show all steps'}
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setRevealedCount(1)}
-            className="text-[11px] font-semibold text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 hover:underline cursor-pointer"
-          >
-            {bn ? 'ধাপগুলো গুছিয়ে রাখুন' : 'Collapse steps'}
-          </button>
-        )}
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px]">
+        <span className="font-mono text-[10px] text-zinc-500 tabular-nums">
+          {bn
+            ? `খোলা: ${Math.min(revealedCount, parsedSteps.steps.length)}/${parsedSteps.steps.length}`
+            : `Step ${Math.min(revealedCount, parsedSteps.steps.length)} of ${parsedSteps.steps.length}`}
+        </span>
+        <div className="flex items-center gap-3">
+          {!allShown ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setRevealedCount((c) => Math.min(parsedSteps.steps.length, c + 1))}
+                className="font-semibold text-violet-600 dark:text-violet-400 hover:underline cursor-pointer"
+              >
+                {bn ? 'পরবর্তী ধাপ' : 'Next step'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setRevealedCount(parsedSteps.steps.length)}
+                className="font-semibold text-zinc-600 dark:text-zinc-300 hover:underline cursor-pointer"
+              >
+                {bn ? 'সব দেখুন' : 'Show all'}
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setRevealedCount(1)}
+              className="font-semibold text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 hover:underline cursor-pointer"
+            >
+              {bn ? 'গুছিয়ে রাখুন' : 'Collapse steps'}
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );
 }
 
 /**
- * Crisp KaTeX equation box + interactive step-by-step derivation toggle for Formula Vault cards.
+ * Crisp KaTeX equation box + interactive step-by-step Quick Guide & AI Equation Derivation toggle.
  */
 export function FormulaDerivationToggle({
   entry,
   lang,
-  onAskAiDerivation,
+  isOffline = false,
+  aiDerivation,
+  aiDerivationLoading = false,
+  aiDerivationError = '',
+  onRequestAiDerivation,
+  onCancelAiDerivation,
 }: {
   entry: HscFormulaEntry;
   lang: AppLanguage;
-  onAskAiDerivation?: () => void;
+  isOffline?: boolean;
+  aiDerivation?: CachedFormulaDerivation | null;
+  aiDerivationLoading?: boolean;
+  aiDerivationError?: string;
+  onRequestAiDerivation?: (forceRetry?: boolean) => void;
+  onCancelAiDerivation?: () => void;
 }) {
   const bn = lang === 'bn';
   const [open, setOpen] = useState(false);
-  const [revealedStep, setRevealedStep] = useState(1);
+  const [panelTab, setPanelTab] = useState<'guide' | 'ai'>('guide');
+  const [revealedGuideStep, setRevealedGuideStep] = useState(1);
+  const [openAiStepIndices, setOpenAiStepIndices] = useState<Set<number>>(() => new Set([0]));
+  const [copiedLatex, setCopiedLatex] = useState(false);
+  const [copiedProof, setCopiedProof] = useState(false);
 
   const latexFormula = useMemo(() => {
     const parts = entry.formula.split(/,\s{2,}/);
@@ -151,9 +219,14 @@ export function FormulaDerivationToggle({
       .join('\n');
   }, [entry.formula]);
 
+  const rawLatex = useMemo(() => {
+    const parts = entry.formula.split(/,\s{2,}/);
+    return parts.map((p) => formulaStringToLatex(p)).join(' ; ');
+  }, [entry.formula]);
+
   const t = useMemo(() => translateFormulaEntry(entry, lang), [entry, lang]);
 
-  const steps = useMemo(
+  const guideSteps = useMemo(
     () => [
       {
         label: bn ? 'ধাপ ১: মূল সূত্র (KaTeX)' : 'Step 1: Core Formula (KaTeX)',
@@ -171,96 +244,426 @@ export function FormulaDerivationToggle({
     [bn, latexFormula, t.boardTip, t.siUnit, t.variables]
   );
 
+  const aiSteps = aiDerivation?.steps || [];
+
+  useEffect(() => {
+    if (aiSteps.length > 0) {
+      setOpenAiStepIndices(new Set([0]));
+    }
+  }, [aiSteps.length, entry.id, lang]);
+
+  const openAiDerivationTab = (forceRetry = false) => {
+    setOpen(true);
+    setPanelTab('ai');
+    if (onRequestAiDerivation) {
+      onRequestAiDerivation(forceRetry);
+    }
+  };
+
+  const toggleAiStep = (idx: number) => {
+    setOpenAiStepIndices((prev) => {
+      const next = new Set(prev);
+      if (next.has(idx)) next.delete(idx);
+      else next.add(idx);
+      return next;
+    });
+  };
+
+  const revealNextAiStep = () => {
+    const nextHidden = aiSteps.findIndex((_, idx) => !openAiStepIndices.has(idx));
+    if (nextHidden >= 0) {
+      setOpenAiStepIndices((prev) => new Set(prev).add(nextHidden));
+    }
+  };
+
+  const allAiStepsOpen = aiSteps.length > 0 && openAiStepIndices.size >= aiSteps.length;
+  const aiProgressPct =
+    aiSteps.length > 0
+      ? Math.round((Math.min(openAiStepIndices.size, aiSteps.length) / aiSteps.length) * 100)
+      : 0;
+
+  const handleCopyLatex = async () => {
+    try {
+      await navigator.clipboard.writeText(rawLatex);
+      setCopiedLatex(true);
+      window.setTimeout(() => setCopiedLatex(false), 1600);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleCopyFullProof = async () => {
+    if (!aiDerivation?.text) return;
+    try {
+      await navigator.clipboard.writeText(aiDerivation.text);
+      setCopiedProof(true);
+      window.setTimeout(() => setCopiedProof(false), 1600);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
   return (
     <div className="space-y-2">
-      <div className="rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-center overflow-x-auto [&_span]:text-emerald-300 [&_.katex-display]:my-0 [&_.katex-display]:bg-transparent [&_.katex-display]:border-0 [&_.katex-display]:p-0">
+      <div className="group relative rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2.5 text-center overflow-x-auto [&_span]:text-emerald-300 [&_.katex-display]:my-0 [&_.katex-display]:bg-transparent [&_.katex-display]:border-0 [&_.katex-display]:p-0">
         <RichMathText text={latexFormula} compact className="text-emerald-300" />
+        <button
+          type="button"
+          onClick={() => void handleCopyLatex()}
+          title={bn ? 'LaTeX কপি করুন' : 'Copy LaTeX'}
+          aria-label={bn ? 'LaTeX কপি করুন' : 'Copy LaTeX'}
+          className="absolute right-1.5 top-1.5 inline-flex h-6 items-center gap-1 rounded-md border border-zinc-700/80 bg-zinc-900/90 px-1.5 text-[10px] font-mono text-zinc-400 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-emerald-300 transition-opacity cursor-pointer"
+        >
+          {copiedLatex ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+          <span className="hidden sm:inline">{copiedLatex ? 'Copied' : 'TeX'}</span>
+        </button>
       </div>
 
-      <button
-        type="button"
-        onClick={() => {
-          setOpen((v) => !v);
-          if (!open) setRevealedStep(1);
-        }}
-        className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white/80 dark:bg-zinc-950/70 px-2.5 py-1 text-[11px] font-semibold text-zinc-600 dark:text-zinc-300 hover:border-emerald-500 hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors cursor-pointer"
-      >
-        {open ? (
-          <ChevronUp className="h-3 w-3 text-emerald-500" />
-        ) : (
-          <ChevronDown className="h-3 w-3 text-emerald-500" />
-        )}
-        <span>
-          {open
-            ? bn
-              ? 'ধাপে ধাপে ব্যাখ্যা লুকান'
-              : 'Hide Step-by-Step Guide'
-            : bn
-              ? 'ধাপে ধাপে প্রতিপাদন / গাইড'
-              : 'Step-by-Step Derivation'}
-        </span>
-      </button>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => {
+            if (open && panelTab === 'guide') {
+              setOpen(false);
+            } else {
+              setOpen(true);
+              setPanelTab('guide');
+            }
+          }}
+          className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+            open && panelTab === 'guide'
+              ? 'border-emerald-500/70 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+              : 'border-zinc-200 dark:border-zinc-800 bg-white/80 dark:bg-zinc-950/70 text-zinc-600 dark:text-zinc-300 hover:border-emerald-500 hover:text-emerald-700 dark:hover:text-emerald-300'
+          }`}
+        >
+          {open && panelTab === 'guide' ? (
+            <ChevronUp className="h-3 w-3 text-emerald-500" />
+          ) : (
+            <BookOpen className="h-3 w-3 text-emerald-500" />
+          )}
+          <span>{bn ? 'গাইড ও চলক' : 'Step Guide'}</span>
+        </button>
 
-      {open && (
-        <div className="rounded-xl border border-emerald-500/25 bg-emerald-50/40 dark:bg-emerald-950/15 p-3 space-y-2">
-          {steps.map((step, idx) => {
-            const visible = idx < revealedStep;
-            return (
-              <div
-                key={idx}
-                className={`rounded-lg border ${
-                  visible
-                    ? 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-2.5 space-y-1'
-                    : 'border-dashed border-emerald-400/50 bg-transparent'
-                }`}
-              >
-                {visible ? (
-                  <>
-                    <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
-                      {step.label}
-                    </p>
-                    <RichMathText text={step.content} compact />
-                  </>
-                ) : (
+        {onRequestAiDerivation && (
+          <button
+            type="button"
+            onClick={() => {
+              if (open && panelTab === 'ai') {
+                setOpen(false);
+                onCancelAiDerivation?.();
+              } else {
+                openAiDerivationTab(false);
+              }
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+              open && panelTab === 'ai'
+                ? 'border-violet-500/70 bg-violet-500/15 text-violet-700 dark:text-violet-300'
+                : aiDerivation
+                  ? 'border-violet-400/50 bg-violet-50/70 dark:bg-violet-950/30 text-violet-700 dark:text-violet-300 hover:border-violet-500'
+                  : 'border-zinc-200 dark:border-zinc-800 bg-white/80 dark:bg-zinc-950/70 text-zinc-600 dark:text-zinc-300 hover:border-violet-500 hover:text-violet-700 dark:hover:text-violet-300'
+            }`}
+          >
+            {aiDerivationLoading ? (
+              <Loader2 className="h-3 w-3 animate-spin text-violet-500" />
+            ) : (
+              <Sparkles className="h-3 w-3 text-violet-500" />
+            )}
+            <span>
+              {open && panelTab === 'ai'
+                ? bn
+                  ? 'AI প্রমাণ লুকান'
+                  : 'Hide AI Derivation'
+                : aiDerivation
+                  ? bn
+                    ? `AI ধাপে ধাপে প্রমাণ (${aiSteps.length || '✓'})`
+                    : `AI Derivation (${aiSteps.length || 'Saved'})`
+                  : bn
+                    ? 'AI ধাপে ধাপে প্রতিপাদন'
+                    : 'AI Step-by-Step Derivation'}
+            </span>
+          </button>
+        )}
+      </div>
+
+      <div
+        className={`grid transition-all duration-300 ease-out ${
+          open ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
+        }`}
+      >
+        <div className="overflow-hidden">
+          {open && panelTab === 'guide' && (
+            <div className="rounded-xl border border-emerald-500/25 bg-emerald-50/40 dark:bg-emerald-950/15 p-3 space-y-2">
+              <div className="h-1 w-full rounded-full bg-emerald-100 dark:bg-emerald-950/70 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-emerald-500 transition-all duration-300 ease-out"
+                  style={{ width: `${Math.round((revealedGuideStep / guideSteps.length) * 100)}%` }}
+                />
+              </div>
+              {guideSteps.map((step, idx) => {
+                const visible = idx < revealedGuideStep;
+                return (
+                  <div
+                    key={idx}
+                    className={`rounded-lg border transition-colors ${
+                      visible
+                        ? 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950'
+                        : 'border-dashed border-emerald-400/50 bg-transparent'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRevealedGuideStep(visible && idx === revealedGuideStep - 1 && idx > 0 ? idx : idx + 1)
+                      }
+                      className="w-full px-2.5 py-2 text-left text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span>{step.label}</span>
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 shrink-0 transition-transform duration-200 ${
+                          visible ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+                    <div
+                      className={`grid transition-all duration-300 ease-out ${
+                        visible ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
+                      }`}
+                    >
+                      <div className="overflow-hidden">
+                        <div className="px-2.5 pb-2.5">
+                          <RichMathText text={step.content} compact />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px]">
+                {revealedGuideStep < guideSteps.length ? (
                   <button
                     type="button"
-                    onClick={() => setRevealedStep(idx + 1)}
-                    className="w-full px-2.5 py-1.5 text-left text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 flex items-center justify-between cursor-pointer"
+                    onClick={() => setRevealedGuideStep(guideSteps.length)}
+                    className="font-semibold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
                   >
-                    <span>{step.label}</span>
-                    <ChevronDown className="h-3.5 w-3.5" />
+                    {bn ? 'সব ধাপ দেখুন' : 'Reveal all steps'}
+                  </button>
+                ) : (
+                  <span className="text-zinc-500">
+                    {bn ? 'সব ধাপ দেখানো হয়েছে' : 'All steps revealed'}
+                  </span>
+                )}
+                {onRequestAiDerivation && (
+                  <button
+                    type="button"
+                    onClick={() => openAiDerivationTab(false)}
+                    className="inline-flex items-center gap-1 font-semibold text-violet-600 dark:text-violet-400 hover:underline cursor-pointer"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    <span>{bn ? 'AI পূর্ণ প্রতিপাদন দেখুন' : 'Open AI Derivation'}</span>
                   </button>
                 )}
               </div>
-            );
-          })}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px]">
-            {revealedStep < steps.length ? (
-              <button
-                type="button"
-                onClick={() => setRevealedStep(steps.length)}
-                className="font-semibold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
-              >
-                {bn ? 'সব ধাপ দেখুন' : 'Reveal all steps'}
-              </button>
-            ) : (
-              <span className="text-zinc-500">
-                {bn ? 'সব ধাপ দেখানো হয়েছে' : 'All steps revealed'}
-              </span>
-            )}
-            {onAskAiDerivation && (
-              <button
-                type="button"
-                onClick={onAskAiDerivation}
-                className="inline-flex items-center gap-1 font-semibold text-violet-600 dark:text-violet-400 hover:underline cursor-pointer"
-              >
-                <Sparkles className="h-3 w-3" />
-                <span>{bn ? 'AI পূর্ণ প্রতিপাদন' : 'Ask AI Proof & Example'}</span>
-              </button>
-            )}
-          </div>
+            </div>
+          )}
+
+          {open && panelTab === 'ai' && (
+            <div className="rounded-xl border border-violet-500/30 bg-violet-50/45 dark:bg-violet-950/20 p-3 space-y-2.5">
+              {aiDerivationLoading && !aiDerivation && (
+                <div className="flex items-center justify-between gap-2 py-1 text-[11px] text-zinc-600 dark:text-zinc-300">
+                  <span className="inline-flex items-center gap-2">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-violet-500 shrink-0" />
+                    <span>
+                      {bn
+                        ? 'ধাপে ধাপে KaTeX প্রতিপাদন তৈরি হচ্ছে...'
+                        : 'Generating step-by-step KaTeX derivation...'}
+                    </span>
+                  </span>
+                  {onCancelAiDerivation && (
+                    <button
+                      type="button"
+                      onClick={onCancelAiDerivation}
+                      className="font-semibold text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                    >
+                      {bn ? 'থামান' : 'Cancel'}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {aiDerivationError && !aiDerivation && !aiDerivationLoading && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300/70 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 px-2.5 py-2 text-[11px] text-amber-800 dark:text-amber-200">
+                  <span>{aiDerivationError}</span>
+                  {!isOffline && onRequestAiDerivation && (
+                    <button
+                      type="button"
+                      onClick={() => onRequestAiDerivation(true)}
+                      className="font-semibold underline cursor-pointer"
+                    >
+                      {bn ? 'আবার চেষ্টা' : 'Retry'}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {aiDerivation && aiSteps.length > 0 && (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-violet-700 dark:text-violet-300 tabular-nums">
+                      {bn
+                        ? `প্রতিপাদন ধাপ: ${openAiStepIndices.size}/${aiSteps.length} খোলা`
+                        : `AI Proof: ${openAiStepIndices.size}/${aiSteps.length} steps open`}
+                    </span>
+                    <div className="flex items-center gap-2 text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyFullProof()}
+                        className="inline-flex items-center gap-1 font-semibold text-zinc-600 dark:text-zinc-300 hover:text-violet-600 dark:hover:text-violet-300 cursor-pointer"
+                      >
+                        {copiedProof ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+                        <span>{copiedProof ? (bn ? 'কপিড' : 'Copied') : bn ? 'কপি' : 'Copy'}</span>
+                      </button>
+                      {!isOffline && onRequestAiDerivation && (
+                        <button
+                          type="button"
+                          onClick={() => onRequestAiDerivation(true)}
+                          disabled={aiDerivationLoading}
+                          title={bn ? 'নতুন করে প্রতিপাদন তৈরি করুন' : 'Regenerate derivation'}
+                          className="inline-flex items-center gap-1 font-semibold text-zinc-600 dark:text-zinc-300 hover:text-violet-600 dark:hover:text-violet-300 disabled:opacity-40 cursor-pointer"
+                        >
+                          <RefreshCw className={`h-3 w-3 ${aiDerivationLoading ? 'animate-spin' : ''}`} />
+                          <span>{bn ? 'রিফ্রেশ' : 'Redo'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="h-1.5 w-full rounded-full bg-violet-100 dark:bg-violet-950/70 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-violet-600 transition-all duration-300 ease-out"
+                      style={{ width: `${aiProgressPct}%` }}
+                    />
+                  </div>
+
+                  {aiDerivation.summary && (
+                    <p className="text-[11px] text-zinc-600 dark:text-zinc-300 leading-relaxed">
+                      {aiDerivation.summary}
+                    </p>
+                  )}
+
+                  <div className="space-y-1.5">
+                    {aiSteps.map((step, idx) => {
+                      const isOpen = openAiStepIndices.has(idx);
+                      return (
+                        <div
+                          key={`${entry.id}_step_${idx}`}
+                          className={`rounded-xl border transition-all duration-200 ${
+                            isOpen
+                              ? 'border-violet-500/35 bg-white dark:bg-zinc-950 shadow-sm'
+                              : 'border-dashed border-violet-300/70 dark:border-violet-800/70 bg-white/50 dark:bg-zinc-950/40'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => toggleAiStep(idx)}
+                            aria-expanded={isOpen}
+                            className="w-full px-3 py-2 text-left flex items-center justify-between gap-2 cursor-pointer"
+                          >
+                            <span className="flex items-center gap-2 min-w-0">
+                              <span
+                                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md font-mono text-[10px] font-bold transition-colors ${
+                                  isOpen
+                                    ? 'bg-violet-600 text-white'
+                                    : 'bg-violet-100 dark:bg-violet-950 text-violet-700 dark:text-violet-300'
+                                }`}
+                              >
+                                {step.stepNumber || idx + 1}
+                              </span>
+                              <span className="text-[11px] font-semibold text-zinc-800 dark:text-zinc-100 truncate">
+                                {step.title}
+                              </span>
+                            </span>
+                            <ChevronDown
+                              className={`h-3.5 w-3.5 shrink-0 text-violet-500 transition-transform duration-200 ${
+                                isOpen ? 'rotate-180' : ''
+                              }`}
+                            />
+                          </button>
+
+                          <div
+                            className={`grid transition-all duration-300 ease-out ${
+                              isOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
+                            }`}
+                          >
+                            <div className="overflow-hidden">
+                              <div className="px-3 pb-3 pt-0.5 space-y-2 border-t border-zinc-100 dark:border-zinc-900">
+                                {step.equationLatex && (
+                                  <div className="rounded-lg bg-zinc-950 border border-zinc-800 px-2.5 py-2 overflow-x-auto text-center [&_span]:text-emerald-300 [&_.katex-display]:my-0 [&_.katex-display]:bg-transparent [&_.katex-display]:border-0 [&_.katex-display]:p-0">
+                                    <RichMathText text={`$$${step.equationLatex}$$`} compact />
+                                  </div>
+                                )}
+                                {step.explanation && (
+                                  <div className="text-[11px] text-zinc-600 dark:text-zinc-300 leading-relaxed">
+                                    <RichMathText text={step.explanation} compact />
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {aiDerivation.keyCondition && (
+                    <div className="rounded-lg border border-amber-300/60 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/25 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-200">
+                      <strong>{bn ? 'শর্ত / অনুমান:' : 'Key Condition:'}</strong>{' '}
+                      {aiDerivation.keyCondition}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px]">
+                    <div className="flex items-center gap-3">
+                      {!allAiStepsOpen ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={revealNextAiStep}
+                            className="font-semibold text-violet-700 dark:text-violet-300 hover:underline cursor-pointer"
+                          >
+                            {bn ? 'পরবর্তী ধাপ খুলুন' : 'Next step'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setOpenAiStepIndices(new Set(aiSteps.map((_, i) => i)))}
+                            className="font-semibold text-zinc-600 dark:text-zinc-300 hover:underline cursor-pointer"
+                          >
+                            {bn ? 'সব ধাপ দেখুন' : 'Expand all'}
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setOpenAiStepIndices(new Set([0]))}
+                          className="font-semibold text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 hover:underline cursor-pointer"
+                        >
+                          {bn ? 'ধাপগুলো গুছিয়ে রাখুন' : 'Collapse steps'}
+                        </button>
+                      )}
+                    </div>
+                    <span className="font-mono text-[10px] text-zinc-400">
+                      {bn ? 'অফলাইনেও সংরক্ষিত' : 'Saved offline'}
+                    </span>
+                  </div>
+                </>
+              )}
+
+              {aiDerivation && aiSteps.length === 0 && aiDerivation.text && (
+                <SimpleFormattedText text={aiDerivation.text} interactiveSteps lang={lang} />
+              )}
+            </div>
+          )}
         </div>
-      )}
+      </div>
     </div>
   );
 }
@@ -299,6 +702,7 @@ export function FormulaAiSolverDrawer({
   const [modelUsed, setModelUsed] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [autoSolveVoice, setAutoSolveVoice] = useState(true);
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -450,7 +854,17 @@ export function FormulaAiSolverDrawer({
             className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 pl-3 pr-11 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-violet-500"
           />
           <div className="absolute right-1.5 top-1/2 -translate-y-1/2">
-            <VoiceSearchButton appLang={lang} onTranscript={(txt) => setQuestion(txt)} />
+            <VoiceSearchButton
+              appLang={lang}
+              showLangChip
+              onTranscript={(txt) => setQuestion(txt)}
+              onFinalTranscript={(txt) => {
+                setQuestion(txt);
+                if (autoSolveVoice && txt.trim().length >= 6 && !isOffline) {
+                  void handleSolve(txt);
+                }
+              }}
+            />
           </div>
         </div>
 
@@ -476,20 +890,31 @@ export function FormulaAiSolverDrawer({
         )}
       </div>
 
-      <div className="flex flex-wrap items-center gap-1.5">
-        {examples.map((ex, i) => (
-          <button
-            key={i}
-            type="button"
-            onClick={() => {
-              setQuestion(ex);
-              void handleSolve(ex);
-            }}
-            className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white/80 dark:bg-zinc-950/80 px-2.5 py-1 text-[11px] text-zinc-600 dark:text-zinc-300 hover:border-violet-400 hover:text-violet-700 dark:hover:text-violet-300 transition-colors cursor-pointer text-left"
-          >
-            {ex}
-          </button>
-        ))}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {examples.map((ex, i) => (
+            <button
+              key={i}
+              type="button"
+              onClick={() => {
+                setQuestion(ex);
+                void handleSolve(ex);
+              }}
+              className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white/80 dark:bg-zinc-950/80 px-2.5 py-1 text-[11px] text-zinc-600 dark:text-zinc-300 hover:border-violet-400 hover:text-violet-700 dark:hover:text-violet-300 transition-colors cursor-pointer text-left"
+            >
+              {ex}
+            </button>
+          ))}
+        </div>
+        <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400 cursor-pointer select-none whitespace-nowrap">
+          <input
+            type="checkbox"
+            checked={autoSolveVoice}
+            onChange={(e) => setAutoSolveVoice(e.target.checked)}
+            className="h-3.5 w-3.5 rounded accent-violet-600"
+          />
+          <span>{bn ? 'মাইকে বললেই অটো-সমাধান' : 'Auto-solve after voice'}</span>
+        </label>
       </div>
 
       {loading && (
