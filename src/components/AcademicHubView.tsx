@@ -38,6 +38,11 @@ import {
   type ChapterLaunchRequest,
 } from './ChapterPracticeCenter';
 import { DailyReviewQueueCard } from './DailyReviewQueueCard';
+import { DailyCountdownStudyPlanCard } from './DailyCountdownStudyPlanCard';
+import {
+  CreativeCqWritingLab,
+  type CqWritingLaunchRequest,
+} from './CreativeCqWritingLab';
 import { HscProMockTest } from './HscProMockTest';
 import { MilestoneBadgesPanel } from './MilestoneBadgesPanel';
 import { OfflineQuizPanel } from './OfflineQuizPanel';
@@ -107,6 +112,7 @@ export function AcademicHubView({
     return item && item.tab !== 'hub' ? item : null;
   });
   const [chapterLaunchRequest, setChapterLaunchRequest] = useState<ChapterLaunchRequest | null>(null);
+  const [cqLabLaunchRequest, setCqLabLaunchRequest] = useState<CqWritingLaunchRequest | null>(null);
 
   const [newSubject, setNewSubject] = useState(STREAM_SUBJECTS[track][0]);
   const [newChapter, setNewChapter] = useState('');
@@ -645,6 +651,27 @@ export function AcademicHubView({
         </div>
       </section>
 
+      <DailyCountdownStudyPlanCard
+        currentUser={currentUser}
+        appLang={appLang}
+        streaks={streaks}
+        onLaunchAction={(action) => {
+          if (action === 'mcq') {
+            setChapterLaunchRequest({
+              mode: 'focus_tab',
+              tab: 'practice',
+              tick: Date.now(),
+            });
+            document.getElementById('hsc-chapter-practice')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          } else if (action === 'cq' || action === 'writing') {
+            setCqLabLaunchRequest({ tab: action, tick: Date.now() });
+            document.getElementById('hsc-cq-writing-lab')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          } else if (action === 'formulas') {
+            onNavigateTab?.('formulas');
+          }
+        }}
+      />
+
       <DailyReviewQueueCard
         currentUser={currentUser}
         appLang={appLang}
@@ -665,10 +692,17 @@ export function AcademicHubView({
         onOpenFormulas={onNavigateTab ? () => onNavigateTab('formulas') : undefined}
       />
 
-      <ChapterPracticeCenter
-        currentUser={currentUser}
+      <div id="hsc-chapter-practice">
+        <ChapterPracticeCenter
+          currentUser={currentUser}
+          appLang={appLang}
+          launchRequest={chapterLaunchRequest}
+        />
+      </div>
+
+      <CreativeCqWritingLab
         appLang={appLang}
-        launchRequest={chapterLaunchRequest}
+        launchRequest={cqLabLaunchRequest}
       />
 
       <BoardCountdownStreakWidget

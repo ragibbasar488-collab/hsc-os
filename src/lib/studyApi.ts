@@ -456,6 +456,168 @@ export function generateChapterAiMcqs(
   });
 }
 
+async function consumeSseStream(
+  url: string,
+  body: Record<string, unknown>,
+  onDelta: (delta: string) => void,
+  signal?: AbortSignal
+): Promise<{ modelUsed?: string }> {
+  const token = await getFreshIdToken();
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(body),
+    signal,
+  });
+
+  if (!res.ok) {
+    const errData = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errData.error || `Request failed (${res.status})`);
+  }
+
+  const reader = res.body?.getReader();
+  if (!reader) {
+    throw new Error('Streaming is not supported in this browser.');
+  }
+
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let modelUsed: string | undefined;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const frames = buffer.split('\n\n');
+    buffer = frames.pop() || '';
+    for (const frame of frames) {
+      const line = frame.trim();
+      if (!line.startsWith('data:')) continue;
+      const jsonText = line.slice(5).trim();
+      if (!jsonText) continue;
+      let parsed: { delta?: string; done?: boolean; error?: string; modelUsed?: string };
+      try {
+        parsed = JSON.parse(jsonText) as typeof parsed;
+      } catch {
+        continue;
+      }
+      if (parsed.error) {
+        throw new Error(parsed.error);
+      }
+      if (parsed.delta) {
+        onDelta(parsed.delta);
+      }
+      if (parsed.modelUsed) {
+        modelUsed = parsed.modelUsed;
+      }
+    }
+  }
+  return { modelUsed };
+}
+
+export function solveAiStream(
+  payload: {
+    prompt: string;
+    subject: string;
+    language: 'en' | 'bn' | 'bi';
+    mode?: 'cq' | 'mcq' | 'similar' | 'essay' | 'formula';
+  },
+  onDelta: (delta: string) => void,
+  signal?: AbortSignal
+): Promise<{ modelUsed?: string }> {
+  return consumeSseStream('/api/ai/solve-stream', payload, onDelta, signal);
+}
+
+export interface CreativeCqQuestion {
+  id: string;
+  subject: string;
+  paper: string;
+  chapterName: string;
+  boardTag?: string;
+  title: string;
+  stem: string;
+  partK: string;
+  partKh: string;
+  partG: string;
+  partGh: string;
+  formulaHint?: string;
+  keyAnswerG?: string;
+  keyAnswerGh?: string;
+}
+
+export interface CqPartGrade {
+  part: string;
+  score: number;
+  max: number;
+  feedback: string;
+  missingPoints?: string;
+  modelAnswer: string;
+}
+
+export interface CqGradeResult {
+  totalScore: number;
+  maxScore: number;
+  verdict: string;
+  overallTip?: string;
+  parts: CqPartGrade[];
+}
+
+export function generateCreativeCq(
+  payload: {
+    subject: string;
+    paper: string;
+    chapterName: string;
+    language: 'en' | 'bn';
+    difficulty?: 'board' | 'hard';
+  },
+  signal?: AbortSignal
+): Promise<{ cq: CreativeCqQuestion; modelUsed?: string }> {
+  return authedJsonFetch('/api/ai/cq-generate', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    signal,
+  });
+}
+
+export function gradeCreativeCq(
+  payload: {
+    subject: string;
+    stem: string;
+    partK: string;
+    partKh: string;
+    partG: string;
+    partGh: string;
+    ansK: string;
+    ansKh: string;
+    ansG: string;
+    ansGh: string;
+    language: 'en' | 'bn';
+  },
+  signal?: AbortSignal
+): Promise<{ grade: CqGradeResult; modelUsed?: string }> {
+  return authedJsonFetch('/api/ai/cq-grade', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    signal,
+  });
+}
+
+export function streamWritingCheck(
+  payload: {
+    writingType: string;
+    topic: string;
+    text: string;
+    language: 'en' | 'bn';
+  },
+  onDelta: (delta: string) => void,
+  signal?: AbortSignal
+): Promise<{ modelUsed?: string }> {
+  return consumeSseStream('/api/ai/writing-check-stream', payload, onDelta, signal);
+}
+
 
 
 

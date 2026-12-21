@@ -2728,6 +2728,467 @@ Rules:
     }
   });
 
+  // Word-by-word SSE streaming AI Solver (near-instant first token via gemini-helium)
+  app.post('/api/ai/solve-stream', async (req, res) => {
+    const ipLimit = aiLimiter(`ai_solve_stream:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ error: 'AI rate limit reached. Please wait a moment.' });
+      return;
+    }
+    const authCtx = await verifyBearerAuth(req);
+    if (!authCtx) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const ai = getGeminiClient('v1beta');
+    if (!ai) {
+      res.status(503).json({ error: 'AI service is not configured right now.' });
+      return;
+    }
+
+    const prompt = String(req.body?.prompt || '').trim().slice(0, 3500);
+    const subject = cleanPushText(req.body?.subject, 'Physics', 80);
+    const language: 'en' | 'bn' | 'bi' =
+      req.body?.language === 'bn' ? 'bn' : req.body?.language === 'bi' ? 'bi' : 'en';
+    const mode = ['cq', 'mcq', 'similar', 'essay', 'formula'].includes(String(req.body?.mode))
+      ? String(req.body?.mode)
+      : 'formula';
+
+    if (!prompt) {
+      res.status(400).json({ error: 'Please enter a question to solve.' });
+      return;
+    }
+
+    const langDirective =
+      language === 'bn'
+        ? 'Respond in crisp, friendly Bangla (বাংলা) with clean LaTeX math ($...$ / $$...$$).'
+        : language === 'bi'
+          ? 'Respond in clear English with concise Bangla (বাংলা) board tip.'
+          : 'Respond in crisp, friendly English suitable for Bangladesh NCTB HSC students with clean LaTeX math ($...$ / $$...$$).';
+
+    const modeRule =
+      mode === 'mcq'
+        ? 'Give the fastest MCQ shortcut formula, plug in numbers, state the final answer with unit, and add a 1-line check.'
+        : mode === 'cq'
+          ? 'Write a clean NCTB CQ-style solution: 1. Given, 2. Formula, 3. Step-by-step derivation, 4. Final Answer with SI unit, 5. Quick Board Tip.'
+          : 'Solve clearly in 3-5 short lines: Given & unit conversions, substitution into the right formula, final answer with unit, and 1 short exam tip.';
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    let closed = false;
+    req.on('close', () => {
+      closed = true;
+    });
+
+    const writeEvent = (payload: Record<string, unknown>) => {
+      if (closed || res.writableEnded) return;
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    try {
+      const stream = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: `Subject: ${subject}\n${langDirective}\n${modeRule}\n\nQuestion:\n${prompt}`,
+        system_instruction:
+          'You are a calm, accurate Bangladesh NCTB HSC tutor. Double-check every sign, constant, and SI unit. Keep formatting clean and scannable on mobile.',
+        generation_config: { thinking_level: 'minimal' },
+        stream: true,
+        store: false,
+      });
+
+      let totalChars = 0;
+      for await (const event of stream) {
+        if (closed) break;
+        if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
+          totalChars += event.delta.text.length;
+          writeEvent({ delta: event.delta.text });
+        }
+      }
+
+      if (totalChars === 0 && !closed) {
+        writeEvent({ error: 'AI returned an empty answer. Please try again.' });
+      } else {
+        writeEvent({ done: true, modelUsed: 'gemini-helium' });
+      }
+    } catch (err) {
+      console.error('Streaming AI solve failed:', err);
+      writeEvent({
+        error: formatFriendlyAiError(err, 'Streaming helper is busy right now. Please try again.'),
+      });
+    } finally {
+      if (!res.writableEnded) {
+        res.end();
+      }
+    }
+  });
+
+  // Creative CQ (সৃজনশীল) Question Generator (ক:1, খ:2, গ:3, ঘ:4)
+  app.post('/api/ai/cq-generate', async (req, res) => {
+    const ipLimit = aiLimiter(`ai_cq_gen:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ error: 'CQ generator is taking a brief breather. Please retry shortly.' });
+      return;
+    }
+    const authCtx = await verifyBearerAuth(req);
+    if (!authCtx) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const ai = getGeminiClient('v1beta');
+    if (!ai) {
+      res.status(503).json({ error: 'AI service is not configured right now.' });
+      return;
+    }
+
+    const subject = cleanPushText(req.body?.subject, 'Physics', 80);
+    const paper = cleanPushText(req.body?.paper, '1st Paper', 40);
+    const chapterName = cleanPushText(req.body?.chapterName, '', 160);
+    const language: 'en' | 'bn' = req.body?.language === 'bn' ? 'bn' : 'en';
+    const difficulty = req.body?.difficulty === 'hard' ? 'hard' : 'board';
+
+    if (!chapterName) {
+      res.status(400).json({ error: 'Please choose a chapter for the Creative CQ.' });
+      return;
+    }
+
+    const langRule =
+      language === 'bn'
+        ? 'Write the stem (উদ্দীপক), all 4 questions (ক, খ, গ, ঘ), and key points in natural Bangladesh NCTB HSC Bangla (বাংলা). Keep math clean in LaTeX ($...$).'
+        : 'Write the stem, all 4 parts (a, b, c, d), and key points in clear Bangladesh NCTB HSC English. Keep math clean in LaTeX ($...$).';
+
+    const prompt = `Create ONE authentic Bangladesh NCTB HSC Creative Question (সৃজনশীল প্রশ্ন — Total 10 marks) for:
+Subject: ${subject} (${paper})
+Chapter: ${chapterName}
+Level: ${difficulty === 'hard' ? 'Challenging Board / Admission conceptual depth' : 'Official HSC Board standard'}
+
+${langRule}
+
+Structure strictly:
+- title: Short descriptive title (4-8 words)
+- stem: Realistic উদ্দীপক / scenario with clear given values (for Science/Commerce/Math) or concise passage/case (for Humanities/ICT/Bangla)
+- partK: 1-mark knowledge question (ক — জ্ঞানমূলক)
+- partKh: 2-mark comprehension question (খ — অনুধাবনমূলক)
+- partG: 3-mark application question based on stem (গ — প্রয়োগমূলক)
+- partGh: 4-mark higher-order analysis/decision question based on stem (ঘ — উচ্চতর দক্ষতামূলক)
+- formulaHint: Concise key formula or concept tag (e.g. "R = u^2 sin(2θ) / g" or "Break-even point")
+- keyAnswerG: Short 2-line worked numerical / key-point answer for গ
+- keyAnswerGh: Short 2-line conclusion / evaluation answer for ঘ`;
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: prompt,
+        system_instruction:
+          'You are a senior Bangladesh NCTB HSC board paper setter. Double-check every number, unit, and scenario so all 4 CQ parts are fully solvable and realistic.',
+        generation_config: { thinking_level: 'low' },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              stem: { type: 'string' },
+              partK: { type: 'string' },
+              partKh: { type: 'string' },
+              partG: { type: 'string' },
+              partGh: { type: 'string' },
+              formulaHint: { type: 'string' },
+              keyAnswerG: { type: 'string' },
+              keyAnswerGh: { type: 'string' },
+            },
+            required: ['title', 'stem', 'partK', 'partKh', 'partG', 'partGh'],
+          },
+        },
+        store: false,
+      });
+
+      const rawText = (interaction.output_text || '').trim();
+      const parsed = JSON.parse(rawText) as Record<string, unknown>;
+      res.json({
+        cq: {
+          id: `cq_ai_${Date.now().toString(36)}`,
+          subject,
+          paper,
+          chapterName,
+          boardTag: language === 'bn' ? 'AI বোর্ড স্ট্যান্ডার্ড' : 'AI Board Standard',
+          title: String(parsed.title || chapterName).slice(0, 140),
+          stem: String(parsed.stem || '').slice(0, 1400),
+          partK: String(parsed.partK || '').slice(0, 400),
+          partKh: String(parsed.partKh || '').slice(0, 400),
+          partG: String(parsed.partG || '').slice(0, 500),
+          partGh: String(parsed.partGh || '').slice(0, 500),
+          formulaHint: String(parsed.formulaHint || '').slice(0, 200),
+          keyAnswerG: String(parsed.keyAnswerG || '').slice(0, 600),
+          keyAnswerGh: String(parsed.keyAnswerGh || '').slice(0, 600),
+        },
+        modelUsed: 'gemini-helium',
+      });
+    } catch (err) {
+      console.error('CQ generate failed:', err);
+      res.status(502).json({
+        error: formatFriendlyAiError(err, 'Creative CQ generator is briefly busy. Please try again.'),
+      });
+    }
+  });
+
+  // Creative CQ AI Marking (strict NCTB rubric: ক=1, খ=2, গ=3, ঘ=4 → Total/10)
+  app.post('/api/ai/cq-grade', async (req, res) => {
+    const ipLimit = aiLimiter(`ai_cq_grade:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ error: 'AI examiner is briefly busy. Please retry in a few seconds.' });
+      return;
+    }
+    const authCtx = await verifyBearerAuth(req);
+    if (!authCtx) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const ai = getGeminiClient('v1beta');
+    if (!ai) {
+      res.status(503).json({ error: 'AI service is not configured right now.' });
+      return;
+    }
+
+    const subject = cleanPushText(req.body?.subject, 'Physics', 80);
+    const stem = cleanPushText(req.body?.stem, '', 1600);
+    const partK = cleanPushText(req.body?.partK, '', 400);
+    const partKh = cleanPushText(req.body?.partKh, '', 400);
+    const partG = cleanPushText(req.body?.partG, '', 500);
+    const partGh = cleanPushText(req.body?.partGh, '', 500);
+    const ansK = String(req.body?.ansK || '').trim().slice(0, 800);
+    const ansKh = String(req.body?.ansKh || '').trim().slice(0, 1200);
+    const ansG = String(req.body?.ansG || '').trim().slice(0, 2000);
+    const ansGh = String(req.body?.ansGh || '').trim().slice(0, 2400);
+    const language: 'en' | 'bn' = req.body?.language === 'bn' ? 'bn' : 'en';
+
+    if (!ansK && !ansKh && !ansG && !ansGh) {
+      res.status(400).json({ error: 'Write at least one part answer (ক, খ, গ, or ঘ) before grading.' });
+      return;
+    }
+
+    const langRule =
+      language === 'bn'
+        ? 'Give all feedback, strengths, missing points, and model answers in clear Bangla (বাংলা).'
+        : 'Give all feedback, strengths, missing points, and model answers in crisp English.';
+
+    const prompt = `Grade this Bangladesh NCTB HSC Creative Question (সৃজনশীল) strictly and fairly using the official 10-mark rubric (ক=1, খ=2, গ=3, ঘ=4).
+Subject: ${subject}
+Stem (উদ্দীপক): ${stem}
+
+Questions:
+- ক (1 mark): ${partK}
+- খ (2 marks): ${partKh}
+- গ (3 marks): ${partG}
+- ঘ (4 marks): ${partGh}
+
+Student Answers (if blank, score 0 for that part and show concise model hint):
+- Student ক: ${ansK || '[Not attempted]'}
+- Student খ: ${ansKh || '[Not attempted]'}
+- Student গ: ${ansG || '[Not attempted]'}
+- Student ঘ: ${ansGh || '[Not attempted]'}
+
+${langRule}
+Be encouraging but accurate like a real board examiner. Penalize missing units, wrong formulas, or skipped conclusions.`;
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: prompt,
+        system_instruction:
+          'You are an experienced, fair Bangladesh NCTB HSC Board CQ head examiner. Return strictly valid JSON matching the schema.',
+        generation_config: { thinking_level: 'low' },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              totalScore: { type: 'integer' },
+              maxScore: { type: 'integer' },
+              verdict: { type: 'string' },
+              parts: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    part: { type: 'string' },
+                    score: { type: 'integer' },
+                    max: { type: 'integer' },
+                    feedback: { type: 'string' },
+                    missingPoints: { type: 'string' },
+                    modelAnswer: { type: 'string' },
+                  },
+                  required: ['part', 'score', 'max', 'feedback', 'modelAnswer'],
+                },
+              },
+              overallTip: { type: 'string' },
+            },
+            required: ['totalScore', 'maxScore', 'verdict', 'parts'],
+          },
+        },
+        store: false,
+      });
+
+      const parsed = JSON.parse((interaction.output_text || '').trim()) as Record<string, unknown>;
+      const rawParts = Array.isArray(parsed.parts) ? parsed.parts : [];
+      const safeParts = rawParts.slice(0, 4).map((p, idx) => {
+        const obj = (p || {}) as Record<string, unknown>;
+        const defaults = [
+          { label: language === 'bn' ? 'ক (জ্ঞানমূলক)' : 'a (Knowledge)', max: 1 },
+          { label: language === 'bn' ? 'খ (অনুধাবন)' : 'b (Comprehension)', max: 2 },
+          { label: language === 'bn' ? 'গ (প্রয়োগ)' : 'c (Application)', max: 3 },
+          { label: language === 'bn' ? 'ঘ (উচ্চতর দক্ষতা)' : 'd (Higher-Order)', max: 4 },
+        ][idx] || { label: String(obj.part || `Part ${idx + 1}`), max: 1 };
+        const max = typeof obj.max === 'number' && obj.max > 0 ? Math.min(4, Math.round(obj.max)) : defaults.max;
+        const score =
+          typeof obj.score === 'number'
+            ? Math.max(0, Math.min(max, Math.round(obj.score)))
+            : 0;
+        return {
+          part: String(obj.part || defaults.label).slice(0, 40),
+          score,
+          max,
+          feedback: String(obj.feedback || '').slice(0, 500),
+          missingPoints: String(obj.missingPoints || '').slice(0, 400),
+          modelAnswer: String(obj.modelAnswer || '').slice(0, 900),
+        };
+      });
+
+      const computedTotal = safeParts.reduce((sum, p) => sum + p.score, 0);
+      res.json({
+        grade: {
+          totalScore: computedTotal,
+          maxScore: 10,
+          verdict: String(parsed.verdict || '').slice(0, 200),
+          overallTip: String(parsed.overallTip || '').slice(0, 400),
+          parts: safeParts,
+        },
+        modelUsed: 'gemini-helium',
+      });
+    } catch (err) {
+      console.error('CQ grading failed:', err);
+      res.status(502).json({
+        error: formatFriendlyAiError(err, 'AI examiner is briefly busy. Please try again.'),
+      });
+    }
+  });
+
+  // Streaming AI Writing Checker for Bangla & English Essays / Paragraphs / Applications / Reports
+  app.post('/api/ai/writing-check-stream', async (req, res) => {
+    const ipLimit = aiLimiter(`ai_writing:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ error: 'Writing checker is taking a brief breather. Please retry.' });
+      return;
+    }
+    const authCtx = await verifyBearerAuth(req);
+    if (!authCtx) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const ai = getGeminiClient('v1beta');
+    if (!ai) {
+      res.status(503).json({ error: 'AI service is not configured right now.' });
+      return;
+    }
+
+    const writingType = cleanPushText(req.body?.writingType, 'Paragraph', 80);
+    const topic = cleanPushText(req.body?.topic, '', 200);
+    const writingLang: 'en' | 'bn' = req.body?.language === 'bn' ? 'bn' : 'en';
+    const text = String(req.body?.text || '').trim().slice(0, 7000);
+
+    if (text.length < 15) {
+      res.status(400).json({ error: 'Please write or paste at least a couple of sentences to check.' });
+      return;
+    }
+
+    const feedbackRule =
+      writingLang === 'bn'
+        ? 'Provide ALL feedback, scores, spelling/grammar corrections, vocabulary upgrades, and improved model text in crisp, accurate Bangladesh NCTB Bangla (বাংলা).'
+        : 'Provide ALL feedback, scores, grammar corrections, vocabulary upgrades, and improved model text in crisp Bangladesh NCTB HSC English.';
+
+    const prompt = `Evaluate this Bangladesh NCTB HSC student writing submission.
+Task Type: ${writingType}
+Topic / Title: ${topic || '(Auto-detect from text)'}
+
+Student Draft:
+"""
+${text}
+"""
+
+${feedbackRule}
+
+Format clearly with these short Markdown headings:
+### 1. Estimated Board Score: X / 10
+Break down: Content & Structure, Grammar & Spelling, Vocabulary & Tone.
+### 2. Specific Corrections (Original → Better)
+Bullet 3 to 6 concrete fixes found in the student's text.
+### 3. Vocabulary & Expression Upgrades
+Suggest 3 to 5 higher-scoring HSC board words/phrases.
+### 4. Upgraded Model Version
+Write a crisp, full-mark upgraded version preserving the student's core ideas.`;
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    let closed = false;
+    req.on('close', () => {
+      closed = true;
+    });
+
+    const writeEvent = (payload: Record<string, unknown>) => {
+      if (closed || res.writableEnded) return;
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    try {
+      const stream = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: prompt,
+        system_instruction:
+          'You are an expert Bangladesh NCTB HSC Bangla & English board examiner. Give actionable, encouraging, easy-to-scan feedback with accurate grammar and spelling fixes.',
+        generation_config: { thinking_level: 'minimal' },
+        stream: true,
+        store: false,
+      });
+
+      let totalChars = 0;
+      for await (const event of stream) {
+        if (closed) break;
+        if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
+          totalChars += event.delta.text.length;
+          writeEvent({ delta: event.delta.text });
+        }
+      }
+
+      if (totalChars === 0 && !closed) {
+        writeEvent({ error: 'Checker returned empty feedback. Please try again.' });
+      } else {
+        writeEvent({ done: true, modelUsed: 'gemini-helium' });
+      }
+    } catch (err) {
+      console.error('Writing check stream failed:', err);
+      writeEvent({
+        error: formatFriendlyAiError(err, 'Writing checker is briefly busy. Please try again.'),
+      });
+    } finally {
+      if (!res.writableEnded) {
+        res.end();
+      }
+    }
+  });
+
   app.post('/api/ai/pro-pack', async (req, res) => {
     const ipLimit = aiLimiter(`ai_pro_pack:${clientIp(req)}`);
     if (!ipLimit.allowed) {

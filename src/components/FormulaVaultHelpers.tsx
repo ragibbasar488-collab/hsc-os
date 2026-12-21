@@ -23,6 +23,7 @@ import type { HscFormulaEntry } from '../data/hscFormulas';
 import { formulaStringToLatex } from '../lib/mistakeLinks';
 import {
   askFormulaAiAssist,
+  solveAiStream,
   type FormulaDerivationStep,
   type GeneratedFormulaPayload,
 } from '../lib/studyApi';
@@ -839,20 +840,22 @@ export function FormulaAiSolverDrawer({
     setAnswer('');
 
     try {
-      const res = await askFormulaAiAssist(
+      const res = await solveAiStream(
         {
-          title: bn ? 'দ্রুত সূত্র সমস্যা সমাধান' : 'Quick Formula Problem Solver',
-          formula: 'Auto-select best HSC formula',
+          prompt: q,
           subject,
-          question: q,
-          mode: 'solve',
           language: lang,
+          mode: 'formula',
+        },
+        (delta) => {
+          if (abortRef.current === controller) {
+            setAnswer((prev) => prev + delta);
+          }
         },
         controller.signal
       );
-      if (abortRef.current === controller) {
-        setAnswer(res.text);
-        setModelUsed(res.modelUsed || '');
+      if (abortRef.current === controller && res.modelUsed) {
+        setModelUsed(res.modelUsed);
       }
     } catch (err) {
       if (controller.signal.aborted) return;
