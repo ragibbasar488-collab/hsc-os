@@ -367,12 +367,36 @@ export interface FormulaDerivationStep {
   explanation: string;
 }
 
+export interface GeneratedFormulaVariable {
+  symbol: string;
+  meaning: string;
+  unit?: string;
+}
+
+export interface GeneratedFormulaPayload {
+  title: string;
+  banglaTitle?: string;
+  subject: string;
+  chapter: string;
+  formulaLatex: string;
+  formulaPlain: string;
+  siUnit: string;
+  coreIdea: string;
+  boardTip?: string;
+  exampleQuestion?: string;
+  exampleSolutionLatex?: string;
+  variables: GeneratedFormulaVariable[];
+  derivationSteps: FormulaDerivationStep[];
+}
+
 export interface FormulaAiAssistResponse {
   text: string;
   summary?: string;
   keyCondition?: string;
   steps?: FormulaDerivationStep[];
+  generatedFormula?: GeneratedFormulaPayload;
   modelUsed?: string;
+  cached?: boolean;
 }
 
 export function askFormulaAiAssist(
@@ -383,12 +407,49 @@ export function askFormulaAiAssist(
     chapter?: string;
     variables?: string;
     question?: string;
-    mode?: 'explain' | 'solve' | 'derive';
+    mode?: 'explain' | 'solve' | 'derive' | 'generate';
     language: 'en' | 'bn';
   },
   signal?: AbortSignal
 ): Promise<FormulaAiAssistResponse> {
   return authedJsonFetch<FormulaAiAssistResponse>('/api/ai/formula-assist', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    signal,
+  });
+}
+
+export interface GeneratedChapterMcqItem {
+  id: string;
+  question: string;
+  options: [string, string, string, string];
+  correctIndex: 0 | 1 | 2 | 3;
+  explanation: string;
+  formulaHint?: string;
+}
+
+export interface GeneratedChapterMcqResponse {
+  subject: string;
+  paper: string;
+  chapterName: string;
+  difficulty: 'easy' | 'board' | 'admission';
+  language: 'en' | 'bn' | 'bi';
+  questions: GeneratedChapterMcqItem[];
+  modelUsed?: string;
+}
+
+export function generateChapterAiMcqs(
+  payload: {
+    subject: string;
+    paper: string;
+    chapterName: string;
+    count: number;
+    difficulty: 'easy' | 'board' | 'admission';
+    language: 'en' | 'bn' | 'bi';
+  },
+  signal?: AbortSignal
+): Promise<GeneratedChapterMcqResponse> {
+  return authedJsonFetch<GeneratedChapterMcqResponse>('/api/ai/chapter-mcq', {
     method: 'POST',
     body: JSON.stringify(payload),
     signal,

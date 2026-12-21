@@ -202,6 +202,94 @@
   animation: hscStreakRingGlow 1200ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+@keyframes hscDerivationPanelEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes hscDerivationStepEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes hscDerivationHighlightViolet {
+  0% {
+    box-shadow: 0 0 0 0 rgba(124, 58, 237, 0.48), 0 0 0 1px rgba(139, 92, 246, 0.65);
+    background-color: rgba(139, 92, 246, 0.14);
+  }
+  45% {
+    box-shadow: 0 0 0 5px rgba(124, 58, 237, 0.16), 0 0 18px rgba(124, 58, 237, 0.18);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(124, 58, 237, 0);
+  }
+}
+
+@keyframes hscDerivationHighlightEmerald {
+  0% {
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.46), 0 0 0 1px rgba(16, 185, 129, 0.65);
+    background-color: rgba(16, 185, 129, 0.12);
+  }
+  45% {
+    box-shadow: 0 0 0 5px rgba(16, 185, 129, 0.15), 0 0 18px rgba(16, 185, 129, 0.16);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0);
+  }
+}
+
+@keyframes hscDerivationEqReveal {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.derivation-panel-enter {
+  animation: hscDerivationPanelEnter 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.derivation-step-enter {
+  animation: hscDerivationStepEnter 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.step-stagger-0 { animation-delay: 0ms; }
+.step-stagger-1 { animation-delay: 45ms; }
+.step-stagger-2 { animation-delay: 90ms; }
+.step-stagger-3 { animation-delay: 135ms; }
+.step-stagger-4 { animation-delay: 180ms; }
+.step-stagger-5 { animation-delay: 225ms; }
+.step-stagger-6 { animation-delay: 270ms; }
+.step-stagger-7 { animation-delay: 315ms; }
+
+.derivation-step-highlight {
+  animation: hscDerivationHighlightViolet 900ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.derivation-step-highlight-emerald {
+  animation: hscDerivationHighlightEmerald 900ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.derivation-eq-reveal {
+  animation: hscDerivationEqReveal 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .panel-enter,
   .tab-reveal,
@@ -209,7 +297,12 @@
   .streak-pulse-ring-delayed,
   .streak-flame-pop,
   .streak-confetti-piece,
-  .streak-ring-complete-glow {
+  .streak-ring-complete-glow,
+  .derivation-panel-enter,
+  .derivation-step-enter,
+  .derivation-step-highlight,
+  .derivation-step-highlight-emerald,
+  .derivation-eq-reveal {
     animation: none;
   }
   .streak-progress-ring,
@@ -233,4 +326,35 @@ textarea:focus-visible,
   outline-offset: 2px;
 }
 
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 14mm;
+  }
 
+  body {
+    background: #ffffff !important;
+    color: #09090b !important;
+  }
+
+  body * {
+    visibility: hidden;
+  }
+
+  .hsc-report-printable,
+  .hsc-report-printable * {
+    visibility: visible;
+  }
+
+  .hsc-report-printable {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    border: 1px solid #d4d4d8 !important;
+    background: #ffffff !important;
+    color: #09090b !important;
+    box-shadow: none !important;
+    padding: 20px !important;
+  }
+}

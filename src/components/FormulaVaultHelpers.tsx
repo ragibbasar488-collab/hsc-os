@@ -1,4 +1,5 @@
 import {
+  Bookmark,
   BookOpen,
   Check,
   CheckCircle2,
@@ -13,13 +14,18 @@ import {
   RotateCcw,
   Sparkles,
   Square,
+  Trash2,
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { translateFormulaEntry, type AppLanguage } from '../lib/i18n';
 import type { HscFormulaEntry } from '../data/hscFormulas';
 import { formulaStringToLatex } from '../lib/mistakeLinks';
-import { askFormulaAiAssist, type FormulaDerivationStep } from '../lib/studyApi';
+import {
+  askFormulaAiAssist,
+  type FormulaDerivationStep,
+  type GeneratedFormulaPayload,
+} from '../lib/studyApi';
 import { RichMathText } from './RichMathText';
 import { VoiceSearchButton } from './VoiceSearchButton';
 
@@ -77,10 +83,25 @@ export function SimpleFormattedText({
   }, [interactiveSteps, text]);
 
   const [revealedCount, setRevealedCount] = useState(1);
+  const [highlightedIdx, setHighlightedIdx] = useState<number | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setRevealedCount(1);
+    setHighlightedIdx(null);
   }, [text]);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
+    };
+  }, []);
+
+  const flashStep = (idx: number) => {
+    setHighlightedIdx(idx);
+    if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = window.setTimeout(() => setHighlightedIdx(null), 950);
+  };
 
   if (!parsedSteps) {
     return <RichMathText text={text} compact />;
@@ -90,30 +111,37 @@ export function SimpleFormattedText({
   const pct = Math.round((Math.min(revealedCount, parsedSteps.steps.length) / parsedSteps.steps.length) * 100);
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-2 derivation-panel-enter">
       {parsedSteps.intro && <RichMathText text={parsedSteps.intro} compact />}
       <div className="h-1 w-full rounded-full bg-violet-100 dark:bg-violet-950/60 overflow-hidden">
         <div
-          className="h-full rounded-full bg-violet-500 transition-all duration-300 ease-out"
+          className="h-full rounded-full bg-violet-500 transition-all duration-500 ease-out"
           style={{ width: `${pct}%` }}
         />
       </div>
       <div className="space-y-1.5">
         {parsedSteps.steps.map((step, idx) => {
           const visible = idx < revealedCount;
+          const isHighlighted = highlightedIdx === idx;
+          const staggerClass = `step-stagger-${Math.min(idx, 7)}`;
           return (
             <div
               key={idx}
-              className={`rounded-xl border transition-all duration-200 ${
+              className={`derivation-step-enter ${staggerClass} rounded-xl border transition-all duration-300 ${
                 visible
-                  ? 'border-violet-500/25 bg-violet-50/40 dark:bg-violet-950/20'
-                  : 'border-dashed border-zinc-300 dark:border-zinc-700 bg-zinc-50/60 dark:bg-zinc-900/40'
-              }`}
+                  ? 'border-violet-500/35 bg-violet-50/50 dark:bg-violet-950/25 shadow-sm'
+                  : 'border-dashed border-zinc-300 dark:border-zinc-700 bg-zinc-50/60 dark:bg-zinc-900/40 hover:border-violet-400/70'
+              } ${isHighlighted ? 'derivation-step-highlight' : ''}`}
             >
               <button
                 type="button"
-                onClick={() => setRevealedCount(visible && idx === revealedCount - 1 && idx > 0 ? idx : idx + 1)}
-                className="w-full px-3 py-2 text-left text-[11px] font-semibold text-zinc-700 dark:text-zinc-200 hover:text-violet-600 dark:hover:text-violet-300 flex items-center justify-between gap-2 cursor-pointer"
+                aria-expanded={visible}
+                onClick={() => {
+                  const collapsing = visible && idx === revealedCount - 1 && idx > 0;
+                  setRevealedCount(collapsing ? idx : idx + 1);
+                  if (!collapsing) flashStep(idx);
+                }}
+                className="w-full px-3 py-2 text-left text-[11px] font-semibold text-zinc-700 dark:text-zinc-200 hover:text-violet-600 dark:hover:text-violet-300 flex items-center justify-between gap-2 cursor-pointer transition-colors"
               >
                 <span className="truncate">
                   {visible
@@ -123,18 +151,18 @@ export function SimpleFormattedText({
                       : `Reveal Step ${idx + 1}: ${step.header}`}
                 </span>
                 <ChevronDown
-                  className={`h-3.5 w-3.5 shrink-0 transition-transform duration-200 ${
+                  className={`h-3.5 w-3.5 shrink-0 transition-transform duration-300 ease-out ${
                     visible ? 'rotate-180 text-violet-500' : 'text-zinc-400'
                   }`}
                 />
               </button>
               <div
-                className={`grid transition-all duration-300 ease-out ${
+                className={`grid transition-all duration-350 ease-out ${
                   visible ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
                 }`}
               >
                 <div className="overflow-hidden">
-                  <div className="px-3 pb-2.5 pt-0.5">
+                  <div className={`px-3 pb-2.5 pt-0.5 ${visible ? 'derivation-eq-reveal' : ''}`}>
                     <RichMathText text={step.body} compact />
                   </div>
                 </div>
@@ -209,8 +237,31 @@ export function FormulaDerivationToggle({
   const [panelTab, setPanelTab] = useState<'guide' | 'ai'>('guide');
   const [revealedGuideStep, setRevealedGuideStep] = useState(1);
   const [openAiStepIndices, setOpenAiStepIndices] = useState<Set<number>>(() => new Set([0]));
+  const [highlightedAiIdx, setHighlightedAiIdx] = useState<number | null>(null);
+  const [highlightedGuideIdx, setHighlightedGuideIdx] = useState<number | null>(null);
+  const aiHighlightTimerRef = useRef<number | null>(null);
+  const guideHighlightTimerRef = useRef<number | null>(null);
   const [copiedLatex, setCopiedLatex] = useState(false);
   const [copiedProof, setCopiedProof] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (aiHighlightTimerRef.current) window.clearTimeout(aiHighlightTimerRef.current);
+      if (guideHighlightTimerRef.current) window.clearTimeout(guideHighlightTimerRef.current);
+    };
+  }, []);
+
+  const flashAiStep = (idx: number) => {
+    setHighlightedAiIdx(idx);
+    if (aiHighlightTimerRef.current) window.clearTimeout(aiHighlightTimerRef.current);
+    aiHighlightTimerRef.current = window.setTimeout(() => setHighlightedAiIdx(null), 950);
+  };
+
+  const flashGuideStep = (idx: number) => {
+    setHighlightedGuideIdx(idx);
+    if (guideHighlightTimerRef.current) window.clearTimeout(guideHighlightTimerRef.current);
+    guideHighlightTimerRef.current = window.setTimeout(() => setHighlightedGuideIdx(null), 950);
+  };
 
   const latexFormula = useMemo(() => {
     const parts = entry.formula.split(/,\s{2,}/);
@@ -261,18 +312,21 @@ export function FormulaDerivationToggle({
   };
 
   const toggleAiStep = (idx: number) => {
+    const opening = !openAiStepIndices.has(idx);
     setOpenAiStepIndices((prev) => {
       const next = new Set(prev);
       if (next.has(idx)) next.delete(idx);
       else next.add(idx);
       return next;
     });
+    if (opening) flashAiStep(idx);
   };
 
   const revealNextAiStep = () => {
     const nextHidden = aiSteps.findIndex((_, idx) => !openAiStepIndices.has(idx));
     if (nextHidden >= 0) {
       setOpenAiStepIndices((prev) => new Set(prev).add(nextHidden));
+      flashAiStep(nextHidden);
     }
   };
 
@@ -392,45 +446,50 @@ export function FormulaDerivationToggle({
       >
         <div className="overflow-hidden">
           {open && panelTab === 'guide' && (
-            <div className="rounded-xl border border-emerald-500/25 bg-emerald-50/40 dark:bg-emerald-950/15 p-3 space-y-2">
+            <div className="derivation-panel-enter rounded-xl border border-emerald-500/25 bg-emerald-50/40 dark:bg-emerald-950/15 p-3 space-y-2">
               <div className="h-1 w-full rounded-full bg-emerald-100 dark:bg-emerald-950/70 overflow-hidden">
                 <div
-                  className="h-full rounded-full bg-emerald-500 transition-all duration-300 ease-out"
+                  className="h-full rounded-full bg-emerald-500 transition-all duration-500 ease-out"
                   style={{ width: `${Math.round((revealedGuideStep / guideSteps.length) * 100)}%` }}
                 />
               </div>
               {guideSteps.map((step, idx) => {
                 const visible = idx < revealedGuideStep;
+                const isHighlighted = highlightedGuideIdx === idx;
+                const staggerClass = `step-stagger-${Math.min(idx, 7)}`;
                 return (
                   <div
                     key={idx}
-                    className={`rounded-lg border transition-colors ${
+                    className={`derivation-step-enter ${staggerClass} rounded-lg border transition-all duration-300 ${
                       visible
-                        ? 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950'
-                        : 'border-dashed border-emerald-400/50 bg-transparent'
-                    }`}
+                        ? 'border-emerald-500/35 bg-white dark:bg-zinc-950 shadow-sm'
+                        : 'border-dashed border-emerald-400/50 bg-transparent hover:border-emerald-500/70'
+                    } ${isHighlighted ? 'derivation-step-highlight-emerald' : ''}`}
                   >
                     <button
                       type="button"
-                      onClick={() =>
-                        setRevealedGuideStep(visible && idx === revealedGuideStep - 1 && idx > 0 ? idx : idx + 1)
-                      }
-                      className="w-full px-2.5 py-2 text-left text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2 cursor-pointer"
+                      aria-expanded={visible}
+                      onClick={() => {
+                        const collapsing = visible && idx === revealedGuideStep - 1 && idx > 0;
+                        setRevealedGuideStep(collapsing ? idx : idx + 1);
+                        if (!collapsing) flashGuideStep(idx);
+                      }}
+                      className="w-full px-2.5 py-2 text-left text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2 cursor-pointer transition-colors"
                     >
                       <span>{step.label}</span>
                       <ChevronDown
-                        className={`h-3.5 w-3.5 shrink-0 transition-transform duration-200 ${
+                        className={`h-3.5 w-3.5 shrink-0 transition-transform duration-300 ease-out ${
                           visible ? 'rotate-180' : ''
                         }`}
                       />
                     </button>
                     <div
-                      className={`grid transition-all duration-300 ease-out ${
+                      className={`grid transition-all duration-350 ease-out ${
                         visible ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
                       }`}
                     >
                       <div className="overflow-hidden">
-                        <div className="px-2.5 pb-2.5">
+                        <div className={`px-2.5 pb-2.5 ${visible ? 'derivation-eq-reveal' : ''}`}>
                           <RichMathText text={step.content} compact />
                         </div>
                       </div>
@@ -467,7 +526,7 @@ export function FormulaDerivationToggle({
           )}
 
           {open && panelTab === 'ai' && (
-            <div className="rounded-xl border border-violet-500/30 bg-violet-50/45 dark:bg-violet-950/20 p-3 space-y-2.5">
+            <div className="derivation-panel-enter rounded-xl border border-violet-500/30 bg-violet-50/45 dark:bg-violet-950/20 p-3 space-y-2.5">
               {aiDerivationLoading && !aiDerivation && (
                 <div className="flex items-center justify-between gap-2 py-1 text-[11px] text-zinc-600 dark:text-zinc-300">
                   <span className="inline-flex items-center gap-2">
@@ -539,7 +598,7 @@ export function FormulaDerivationToggle({
 
                   <div className="h-1.5 w-full rounded-full bg-violet-100 dark:bg-violet-950/70 overflow-hidden">
                     <div
-                      className="h-full rounded-full bg-violet-600 transition-all duration-300 ease-out"
+                      className="h-full rounded-full bg-violet-600 transition-all duration-500 ease-out"
                       style={{ width: `${aiProgressPct}%` }}
                     />
                   </div>
@@ -553,56 +612,72 @@ export function FormulaDerivationToggle({
                   <div className="space-y-1.5">
                     {aiSteps.map((step, idx) => {
                       const isOpen = openAiStepIndices.has(idx);
+                      const isHighlighted = highlightedAiIdx === idx;
+                      const staggerClass = `step-stagger-${Math.min(idx, 7)}`;
                       return (
                         <div
                           key={`${entry.id}_step_${idx}`}
-                          className={`rounded-xl border transition-all duration-200 ${
+                          className={`derivation-step-enter ${staggerClass} rounded-xl border transition-all duration-300 ${
                             isOpen
-                              ? 'border-violet-500/35 bg-white dark:bg-zinc-950 shadow-sm'
-                              : 'border-dashed border-violet-300/70 dark:border-violet-800/70 bg-white/50 dark:bg-zinc-950/40'
-                          }`}
+                              ? 'border-violet-500/45 bg-white dark:bg-zinc-950 shadow-sm'
+                              : 'border-dashed border-violet-300/70 dark:border-violet-800/70 bg-white/50 dark:bg-zinc-950/40 hover:border-violet-500/70 hover:bg-white/80 dark:hover:bg-zinc-950/70'
+                          } ${isHighlighted ? 'derivation-step-highlight' : ''}`}
                         >
                           <button
                             type="button"
                             onClick={() => toggleAiStep(idx)}
                             aria-expanded={isOpen}
-                            className="w-full px-3 py-2 text-left flex items-center justify-between gap-2 cursor-pointer"
+                            className="w-full px-3 py-2 text-left flex items-center justify-between gap-2 cursor-pointer transition-colors"
                           >
                             <span className="flex items-center gap-2 min-w-0">
                               <span
-                                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md font-mono text-[10px] font-bold transition-colors ${
+                                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md font-mono text-[10px] font-bold transition-all duration-300 ${
                                   isOpen
-                                    ? 'bg-violet-600 text-white'
+                                    ? 'bg-violet-600 text-white scale-105 shadow-sm'
                                     : 'bg-violet-100 dark:bg-violet-950 text-violet-700 dark:text-violet-300'
                                 }`}
                               >
                                 {step.stepNumber || idx + 1}
                               </span>
-                              <span className="text-[11px] font-semibold text-zinc-800 dark:text-zinc-100 truncate">
+                              <span
+                                className={`text-[11px] font-semibold truncate transition-colors ${
+                                  isOpen
+                                    ? 'text-violet-900 dark:text-violet-100'
+                                    : 'text-zinc-800 dark:text-zinc-200'
+                                }`}
+                              >
                                 {step.title}
                               </span>
                             </span>
                             <ChevronDown
-                              className={`h-3.5 w-3.5 shrink-0 text-violet-500 transition-transform duration-200 ${
+                              className={`h-3.5 w-3.5 shrink-0 text-violet-500 transition-transform duration-300 ease-out ${
                                 isOpen ? 'rotate-180' : ''
                               }`}
                             />
                           </button>
 
                           <div
-                            className={`grid transition-all duration-300 ease-out ${
+                            className={`grid transition-all duration-350 ease-out ${
                               isOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
                             }`}
                           >
                             <div className="overflow-hidden">
-                              <div className="px-3 pb-3 pt-0.5 space-y-2 border-t border-zinc-100 dark:border-zinc-900">
+                              <div className="px-3 pb-3 pt-1.5 space-y-2 border-t border-zinc-100 dark:border-zinc-900">
                                 {step.equationLatex && (
-                                  <div className="rounded-lg bg-zinc-950 border border-zinc-800 px-2.5 py-2 overflow-x-auto text-center [&_span]:text-emerald-300 [&_.katex-display]:my-0 [&_.katex-display]:bg-transparent [&_.katex-display]:border-0 [&_.katex-display]:p-0">
+                                  <div
+                                    className={`rounded-lg bg-zinc-950 border border-violet-500/25 px-2.5 py-2 overflow-x-auto text-center [&_span]:text-emerald-300 [&_.katex-display]:my-0 [&_.katex-display]:bg-transparent [&_.katex-display]:border-0 [&_.katex-display]:p-0 ${
+                                      isOpen ? 'derivation-eq-reveal' : ''
+                                    }`}
+                                  >
                                     <RichMathText text={`$$${step.equationLatex}$$`} compact />
                                   </div>
                                 )}
                                 {step.explanation && (
-                                  <div className="text-[11px] text-zinc-600 dark:text-zinc-300 leading-relaxed">
+                                  <div
+                                    className={`text-[11px] text-zinc-600 dark:text-zinc-300 leading-relaxed ${
+                                      isOpen ? 'derivation-eq-reveal' : ''
+                                    }`}
+                                  >
                                     <RichMathText text={step.explanation} compact />
                                   </div>
                                 )}
@@ -674,6 +749,8 @@ interface FormulaAiSolverDrawerProps {
   lang: AppLanguage;
   isOffline: boolean;
   defaultSubject?: string;
+  initialQuestion?: string;
+  initialQuestionTick?: number;
 }
 
 const SOLVER_EXAMPLES_EN = [
@@ -694,6 +771,8 @@ export function FormulaAiSolverDrawer({
   lang,
   isOffline,
   defaultSubject = 'Physics',
+  initialQuestion = '',
+  initialQuestionTick = 0,
 }: FormulaAiSolverDrawerProps) {
   const bn = lang === 'bn';
   const [subject, setSubject] = useState(defaultSubject);
@@ -704,6 +783,14 @@ export function FormulaAiSolverDrawer({
   const [loading, setLoading] = useState(false);
   const [autoSolveVoice, setAutoSolveVoice] = useState(true);
   const abortRef = useRef<AbortController | null>(null);
+  const lastPrefillTickRef = useRef(0);
+
+  useEffect(() => {
+    if (open && initialQuestionTick > 0 && initialQuestionTick !== lastPrefillTickRef.current) {
+      lastPrefillTickRef.current = initialQuestionTick;
+      if (initialQuestion.trim()) setQuestion(initialQuestion.trim());
+    }
+  }, [open, initialQuestion, initialQuestionTick]);
 
   useEffect(() => {
     if (defaultSubject && defaultSubject !== 'All') {
@@ -952,6 +1039,818 @@ export function FormulaAiSolverDrawer({
             )}
           </div>
           <SimpleFormattedText text={answer} interactiveSteps lang={lang} />
+        </div>
+      )}
+    </section>
+  );
+}
+
+export interface SavedGeneratedFormula extends GeneratedFormulaPayload {
+  id: string;
+  query: string;
+  language: AppLanguage;
+  createdAt: number;
+}
+
+const GENERATED_FORMULAS_STORAGE_KEY = 'hsc_os_ai_generated_formulas_v1';
+
+const GENERATOR_IDEAS_EN = [
+  "Bernoulli's equation",
+  'Energy stored in a stretched spring',
+  'Henderson-Hasselbalch buffer pH',
+  'Time period of a simple pendulum',
+];
+
+const GENERATOR_IDEAS_BN = [
+  'বার্নুলির সমীকরণ',
+  'স্প্রিংয়ে সঞ্চিত বিভব শক্তি',
+  'হেন্ডারসন-হ্যাসেলবাল্ক বাফার pH',
+  'সরল দোলকের পর্যায়কাল',
+];
+
+const TOPIC_EQUATION_PACKS: Record<string, Array<{ en: string; bn: string }>> = {
+  All: [
+    { en: 'Projectile Range & Max Height', bn: 'প্রাসের পাল্লা ও সর্বোচ্চ উচ্চতা' },
+    { en: 'Carnot Engine Efficiency', bn: 'কার্নো ইঞ্জিনের দক্ষতা' },
+    { en: 'Henderson-Hasselbalch Buffer pH', bn: 'বাফার দ্রবণের pH সমীকরণ' },
+    { en: 'Quadratic Roots Formula', bn: 'দ্বিঘাত সমীকরণের মূল সূত্র' },
+    { en: 'Ohmic Power & Joule Heating', bn: 'জুলের তাপীয় ক্রিয়া সূত্র' },
+  ],
+  Physics: [
+    { en: 'Projectile Motion Equations', bn: 'প্রাসের গতির সমীকরণ' },
+    { en: 'Escape Velocity of Earth', bn: 'পৃথিবীর মুক্তিবেগ' },
+    { en: 'Simple Pendulum Time Period', bn: 'সরল দোলকের পর্যায়কাল' },
+    { en: 'Doppler Shift Formula', bn: 'ডপলার ক্রিয়া সূত্র' },
+    { en: 'Wheatstone Bridge Condition', bn: 'হুইটস্টোন ব্রিজ সাম্যাবস্থা' },
+    { en: 'Einstein Photoelectric Equation', bn: 'আইনস্টাইনের আলোক-তড়িৎ সমীকরণ' },
+  ],
+  Chemistry: [
+    { en: 'Ideal Gas Law & Molar Mass', bn: 'আদর্শ গ্যাস ও মোলার ভর' },
+    { en: 'Henderson-Hasselbalch Buffer pH', bn: 'বাফার pH সমীকরণ' },
+    { en: 'Nernst Electrode Potential', bn: 'নার্নস্ট সমীকরণ' },
+    { en: 'First-Order Half-Life', bn: 'প্রথম ক্রম বিক্রিয়ার অর্ধায়ু' },
+    { en: 'Faraday First Law of Electrolysis', bn: 'ফ্যারাডের তড়িৎ বিশ্লেষণ সূত্র' },
+    { en: 'Molarity Titration Dilution', bn: 'টাইট্রেশন লঘুকরণ সূত্র' },
+  ],
+  'Higher Math': [
+    { en: 'Quadratic Discriminant & Roots', bn: 'দ্বিঘাত সমীকরণের নিশ্চায়ক ও মূল' },
+    { en: 'Integration by Parts', bn: 'আংশিক যোগজীকরণ সূত্র' },
+    { en: 'Perpendicular Distance from Point to Line', bn: 'বিন্দু থেকে সরলরেখার লম্ব দূরত্ব' },
+    { en: 'De Moivre Theorem', bn: 'ডি ময়ভারের উপপাদ্য' },
+    { en: 'Bayes Conditional Probability', bn: 'বেয়েসের শর্তাধীন সম্ভাবনা' },
+    { en: 'Ellipse Eccentricity & Foci', bn: 'উপবৃত্তের উৎকেন্দ্রিকতা ও উপকেন্দ্র' },
+  ],
+  Biology: [
+    { en: 'Hardy-Weinberg Equilibrium', bn: 'হার্ডি-ওয়াইনবার্গ সমতা সূত্র' },
+    { en: 'BMI Body Mass Index', bn: 'বিএমআই (BMI) নির্ণয় সূত্র' },
+    { en: 'Cardiac Output Formula', bn: 'কার্ডিয়াক আউটপুট সূত্র' },
+  ],
+  ICT: [
+    { en: "De Morgan's Boolean Laws", bn: 'ডি মরগানের বুলিয়ান উপপাদ্য' },
+    { en: '2s Complement Range Formula', bn: '২-এর পরিপূরক রেঞ্জ সূত্র' },
+    { en: 'Binary to Decimal Positional Value', bn: 'বাইনারি থেকে দশমিক রূপান্তর' },
+  ],
+  Commerce: [
+    { en: 'Compound Interest & Future Value', bn: 'চক্রবৃদ্ধি সুদ ও ভবিষ্যৎ মূল্য' },
+    { en: 'Break-Even Point Units', bn: 'সমচ্ছেদ বিন্দু (Break-Even Point)' },
+    { en: 'Straight-Line Depreciation', bn: 'সরলরৈখিক অবচয় সূত্র' },
+  ],
+  Humanities: [
+    { en: 'Price Elasticity of Demand', bn: 'চাহিদার স্থিতিস্থাপকতা সূত্র' },
+    { en: 'Keynesian GDP Expenditure Equation', bn: 'জিডিপি ব্যয় পদ্ধতি সমীকরণ' },
+    { en: 'Investment Multiplier', bn: 'বিনিয়োগ গুণক সূত্র' },
+  ],
+};
+
+interface FormulaAiGeneratorDrawerProps {
+  open: boolean;
+  onClose: () => void;
+  lang: AppLanguage;
+  isOffline: boolean;
+  defaultSubject?: string;
+  externalPrompt?: string;
+  externalTriggerTick?: number;
+  onSolveWithFormula?: (formulaPrompt: string) => void;
+}
+
+export function FormulaAiGeneratorDrawer({
+  open,
+  onClose,
+  lang,
+  isOffline,
+  defaultSubject = 'All',
+  externalPrompt = '',
+  externalTriggerTick = 0,
+  onSolveWithFormula,
+}: FormulaAiGeneratorDrawerProps) {
+  const bn = lang === 'bn';
+  const [prompt, setPrompt] = useState('');
+  const [subject, setSubject] = useState(
+    defaultSubject && defaultSubject !== 'All' ? defaultSubject : 'All'
+  );
+  const [autoGenerateVoice, setAutoGenerateVoice] = useState(true);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [copiedId, setCopiedId] = useState('');
+  const [showDerivation, setShowDerivation] = useState(false);
+  const [openSteps, setOpenSteps] = useState<Set<number>>(() => new Set([0]));
+  const [highlightedGenIdx, setHighlightedGenIdx] = useState<number | null>(null);
+  const genHighlightTimerRef = useRef<number | null>(null);
+  const [savedList, setSavedList] = useState<SavedGeneratedFormula[]>(() => {
+    try {
+      const raw = localStorage.getItem(GENERATED_FORMULAS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as SavedGeneratedFormula[];
+        if (Array.isArray(parsed)) return parsed.slice(0, 30);
+      }
+    } catch {
+      // ignore storage restrictions
+    }
+    return [];
+  });
+  const [activeFormula, setActiveFormula] = useState<SavedGeneratedFormula | null>(null);
+  const [genVoiceTriggerTick, setGenVoiceTriggerTick] = useState(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const lastTriggerTickRef = useRef(0);
+
+  useEffect(() => {
+    if (defaultSubject && defaultSubject !== 'All') {
+      setSubject(defaultSubject);
+    }
+  }, [defaultSubject]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      if (genHighlightTimerRef.current) window.clearTimeout(genHighlightTimerRef.current);
+    };
+  }, []);
+
+  const persistSaved = (next: SavedGeneratedFormula[]) => {
+    setSavedList(next);
+    try {
+      localStorage.setItem(GENERATED_FORMULAS_STORAGE_KEY, JSON.stringify(next.slice(0, 30)));
+    } catch {
+      // ignore quota errors
+    }
+  };
+
+  const stopRequest = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setLoading(false);
+  };
+
+  const handleGenerate = async (overridePrompt?: string) => {
+    const q = (overridePrompt ?? prompt).trim();
+    if (q.length < 2) {
+      setError(
+        bn
+          ? 'যেকোনো সূত্রের নাম, অধ্যায় বা ধারণা লিখুন বা মাইকে বলুন।'
+          : 'Speak or type a formula name, topic, or rough idea first.'
+      );
+      return;
+    }
+    if (isOffline) {
+      setError(
+        bn
+          ? 'অফলাইন অবস্থায় নতুন সূত্র তৈরি করা যায় না — নিচে আপনার সংরক্ষিত AI সূত্রগুলো দেখতে পারবেন।'
+          : 'You are offline. Reconnect to generate a new formula, or browse your saved AI formulas below.'
+      );
+      return;
+    }
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setLoading(true);
+    setError('');
+    setShowDerivation(false);
+    setOpenSteps(new Set([0]));
+
+    try {
+      const res = await askFormulaAiAssist(
+        {
+          title: q,
+          formula: '',
+          subject: subject === 'All' ? 'Auto-detect' : subject,
+          question: q,
+          mode: 'generate',
+          language: lang,
+        },
+        controller.signal
+      );
+
+      if (abortRef.current !== controller) return;
+
+      if (!res.generatedFormula) {
+        setError(
+          bn
+            ? 'সূত্রটি পরিষ্কারভাবে তৈরি করা যায়নি। আরেকটু স্পষ্ট করে বলুন।'
+            : 'Could not structure a formula for that query. Try a slightly clearer topic.'
+        );
+        return;
+      }
+
+      const record: SavedGeneratedFormula = {
+        ...res.generatedFormula,
+        id: `gen_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        query: q,
+        language: lang,
+        createdAt: Date.now(),
+      };
+      setActiveFormula(record);
+      const deduped = savedList.filter(
+        (item) => item.title.toLowerCase() !== record.title.toLowerCase()
+      );
+      persistSaved([record, ...deduped].slice(0, 30));
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      const msg = err instanceof Error ? err.message : '';
+      setError(
+        msg.toLowerCase().includes('sign in')
+          ? bn
+            ? 'AI সূত্র তৈরি করতে আগে আপনার অ্যাকাউন্টে সাইন ইন করুন।'
+            : 'Sign in with your student account to generate custom formulas.'
+          : bn
+            ? 'AI জেনারেটর এখন একটু ব্যস্ত — কিছুক্ষণ পর আবার চেষ্টা করুন।'
+            : 'AI formula generator is briefly busy. Please try again in a moment.'
+      );
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setLoading(false);
+      }
+    }
+  };
+
+  // Trigger automatically when invoked from Voice Search or Empty Search state
+  useEffect(() => {
+    if (!open || !externalTriggerTick || externalTriggerTick === lastTriggerTickRef.current) {
+      return;
+    }
+    lastTriggerTickRef.current = externalTriggerTick;
+    const trimmed = externalPrompt.trim();
+    if (trimmed) {
+      setPrompt(trimmed);
+      void handleGenerate(trimmed);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, externalPrompt, externalTriggerTick]);
+
+  if (!open) return null;
+
+  const copyLatex = async (id: string, latex: string) => {
+    try {
+      await navigator.clipboard.writeText(latex);
+      setCopiedId(id);
+      window.setTimeout(() => setCopiedId(''), 1600);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const flashGenStep = (idx: number) => {
+    setHighlightedGenIdx(idx);
+    if (genHighlightTimerRef.current) window.clearTimeout(genHighlightTimerRef.current);
+    genHighlightTimerRef.current = window.setTimeout(() => setHighlightedGenIdx(null), 950);
+  };
+
+  const toggleStep = (idx: number) => {
+    const opening = !openSteps.has(idx);
+    setOpenSteps((prev) => {
+      const next = new Set(prev);
+      if (next.has(idx)) next.delete(idx);
+      else next.add(idx);
+      return next;
+    });
+    if (opening) flashGenStep(idx);
+  };
+
+  const ideas = bn ? GENERATOR_IDEAS_BN : GENERATOR_IDEAS_EN;
+
+  return (
+    <section className="rounded-2xl border border-emerald-500/35 bg-emerald-50/40 dark:bg-emerald-950/15 p-4 space-y-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-600 text-white">
+            <Sparkles className="h-3.5 w-3.5" />
+          </span>
+          <div>
+            <h3 className="font-display text-xs sm:text-sm font-bold text-zinc-950 dark:text-zinc-50">
+              {bn
+                ? 'AI সূত্র জেনারেটর (নাম, টপিক বা ধারণা বলুন)'
+                : 'AI Formula Generator (Name, Topic, or Idea)'}
+            </h3>
+            <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+              {bn
+                ? 'মাইকে বলুন বা লিখুন — AI তাৎক্ষণিক KaTeX সূত্র, চলক, উদাহরণ ও প্রমাণ তৈরি করবে এবং অফলাইনে সংরক্ষণ করবে।'
+                : 'Speak or describe any formula, chapter topic, or idea to build a full KaTeX formula card saved offline.'}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            stopRequest();
+            onClose();
+          }}
+          aria-label={bn ? 'জেনারেটর বন্ধ করুন' : 'Close generator'}
+          className="h-7 w-7 rounded-lg flex items-center justify-center text-zinc-500 hover:bg-zinc-200/70 dark:hover:bg-zinc-800 cursor-pointer"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <select
+          value={subject}
+          onChange={(e) => setSubject(e.target.value)}
+          aria-label={bn ? 'বিষয়' : 'Subject'}
+          className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3 py-2 text-xs font-medium text-zinc-800 dark:text-zinc-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+        >
+          {[
+            { v: 'All', en: 'Auto Subject', bn: 'অটো বিষয়' },
+            { v: 'Physics', en: 'Physics', bn: 'পদার্থবিজ্ঞান' },
+            { v: 'Chemistry', en: 'Chemistry', bn: 'রসায়ন' },
+            { v: 'Higher Math', en: 'Higher Math', bn: 'উচ্চতর গণিত' },
+            { v: 'Biology', en: 'Biology', bn: 'জীববিজ্ঞান' },
+            { v: 'ICT', en: 'ICT', bn: 'ICT' },
+            { v: 'Commerce', en: 'Accounting & Finance', bn: 'ব্যবসায় শিক্ষা' },
+            { v: 'Humanities', en: 'Economics', bn: 'অর্থনীতি' },
+          ].map((opt) => (
+            <option key={opt.v} value={opt.v}>
+              {bn ? opt.bn : opt.en}
+            </option>
+          ))}
+        </select>
+
+        <div className="relative flex-1 min-w-[210px] flex items-center">
+          <input
+            type="text"
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !loading) {
+                void handleGenerate();
+              }
+            }}
+            placeholder={
+              bn
+                ? 'সূত্রের নাম, টপিক বা আইডিয়া লিখুন বা মাইকে বলুন...'
+                : 'Say or type a formula name, topic, or idea...'
+            }
+            className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 pl-3 pr-20 py-2 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+          />
+          <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
+            {prompt && (
+              <button
+                type="button"
+                onClick={() => setPrompt('')}
+                aria-label={bn ? 'মুছুন' : 'Clear'}
+                className="h-6 w-6 rounded-md flex items-center justify-center text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+            <VoiceSearchButton
+              appLang={lang}
+              showLangChip
+              normalizeMath
+              triggerTick={genVoiceTriggerTick}
+              onTranscript={(txt) => setPrompt(txt)}
+              onFinalTranscript={(txt) => {
+                setPrompt(txt);
+                if (autoGenerateVoice && txt.trim().length >= 3 && !isOffline) {
+                  void handleGenerate(txt);
+                }
+              }}
+            />
+          </div>
+        </div>
+
+        {loading ? (
+          <button
+            type="button"
+            onClick={stopRequest}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-rose-400 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-600 dark:text-rose-300 cursor-pointer whitespace-nowrap"
+          >
+            <Square className="h-3 w-3 fill-current" />
+            <span>{bn ? 'থামান' : 'Stop'}</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => void handleGenerate()}
+            disabled={isOffline}
+            className="btn-press inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 px-3.5 py-2 text-xs font-semibold text-white cursor-pointer whitespace-nowrap"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>{bn ? 'সূত্র তৈরি করুন' : 'Generate Formula'}</span>
+          </button>
+        )}
+      </div>
+
+      {/* Topic-based Equation Generator quick chips + Voice Name Recognition CTA */}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setGenVoiceTriggerTick((t) => t + 1)}
+              className="inline-flex items-center gap-1 rounded-lg border border-rose-400/50 bg-rose-500/10 hover:bg-rose-500/20 px-2.5 py-1 text-[11px] font-semibold text-rose-700 dark:text-rose-300 transition-colors cursor-pointer"
+            >
+              <span>{bn ? '🎤 সূত্রের নাম বলুন' : '🎤 Speak Formula Name'}</span>
+            </button>
+            {(TOPIC_EQUATION_PACKS[subject] || TOPIC_EQUATION_PACKS.All).map((topic) => {
+              const label = bn ? topic.bn : topic.en;
+              return (
+                <button
+                  key={topic.en}
+                  type="button"
+                  onClick={() => {
+                    setPrompt(label);
+                    void handleGenerate(label);
+                  }}
+                  className="rounded-lg border border-emerald-500/25 bg-white/90 dark:bg-zinc-950/90 px-2.5 py-1 text-[11px] font-medium text-zinc-700 dark:text-zinc-200 hover:border-emerald-500 hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors cursor-pointer"
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+          <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400 cursor-pointer select-none whitespace-nowrap">
+            <input
+              type="checkbox"
+              checked={autoGenerateVoice}
+              onChange={(e) => setAutoGenerateVoice(e.target.checked)}
+              className="h-3.5 w-3.5 rounded accent-emerald-600"
+            />
+            <span>{bn ? 'মাইকে বললেই তৈরি হবে' : 'Auto-generate on voice'}</span>
+          </label>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+            {bn ? 'উদাহরণ:' : 'Ideas:'}
+          </span>
+          {ideas.map((idea) => (
+            <button
+              key={idea}
+              type="button"
+              onClick={() => {
+                setPrompt(idea);
+                void handleGenerate(idea);
+              }}
+              className="rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white/70 dark:bg-zinc-950/70 px-2 py-0.5 text-[10px] text-zinc-500 dark:text-zinc-400 hover:border-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300 transition-colors cursor-pointer"
+            >
+              {idea}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {loading && (
+        <div className="flex items-center gap-2 rounded-xl border border-emerald-500/20 bg-white/80 dark:bg-zinc-950/60 px-3.5 py-3 text-xs text-zinc-600 dark:text-zinc-300">
+          <Loader2 className="h-4 w-4 animate-spin text-emerald-600 shrink-0" />
+          <span>
+            {bn
+              ? 'আপনার বলা টপিক থেকে পূর্ণাঙ্গ KaTeX সূত্র, চলক ও প্রমাণ তৈরি হচ্ছে...'
+              : 'Generating your complete KaTeX formula card, variables, and derivation...'}
+          </span>
+        </div>
+      )}
+
+      {error && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300/70 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 px-3.5 py-2 text-xs text-amber-800 dark:text-amber-200">
+          <span>{error}</span>
+          {!isOffline && prompt.trim().length >= 2 && (
+            <button
+              type="button"
+              onClick={() => void handleGenerate()}
+              className="font-semibold underline hover:opacity-80 cursor-pointer"
+            >
+              {bn ? 'আবার চেষ্টা' : 'Retry'}
+            </button>
+          )}
+        </div>
+      )}
+
+      {activeFormula && (
+        <article className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-4 space-y-3.5">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                {activeFormula.subject} · {activeFormula.chapter} · {bn ? 'SI একক' : 'SI Unit'}:{' '}
+                {activeFormula.siUnit || '—'}
+              </p>
+              <h4 className="font-display text-base font-bold text-zinc-950 dark:text-zinc-50 mt-0.5">
+                {bn && activeFormula.banglaTitle ? activeFormula.banglaTitle : activeFormula.title}
+              </h4>
+              {activeFormula.banglaTitle && !bn && (
+                <p className="text-[11px] text-zinc-500">{activeFormula.banglaTitle}</p>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => void copyLatex(activeFormula.id, activeFormula.formulaLatex)}
+                className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 dark:border-zinc-700 px-2.5 py-1.5 text-[11px] font-semibold text-zinc-700 dark:text-zinc-200 hover:border-emerald-400 whitespace-nowrap cursor-pointer"
+              >
+                {copiedId === activeFormula.id ? (
+                  <>
+                    <Check className="h-3 w-3 text-emerald-600" />
+                    <span>{bn ? 'কপি হয়েছে' : 'Copied'}</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" />
+                    <span>{bn ? 'LaTeX কপি' : 'Copy LaTeX'}</span>
+                  </>
+                )}
+              </button>
+              {onSolveWithFormula && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSolveWithFormula(
+                      `Using ${activeFormula.title} (${activeFormula.formulaPlain}), solve a quick HSC example problem.`
+                    )
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer"
+                >
+                  <span>{bn ? 'অঙ্ক সমাধান' : 'Solve Example'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-zinc-950 text-emerald-300 px-4 py-3.5 overflow-x-auto text-center">
+            <RichMathText text={`$$${activeFormula.formulaLatex}$$`} compact className="text-emerald-300" />
+          </div>
+
+          <p className="text-xs text-zinc-700 dark:text-zinc-300 leading-relaxed">
+            {activeFormula.coreIdea}
+          </p>
+
+          {activeFormula.variables.length > 0 && (
+            <div className="rounded-lg border border-zinc-200 dark:border-zinc-800 divide-y divide-zinc-200 dark:divide-zinc-800 text-xs">
+              {activeFormula.variables.map((v, idx) => (
+                <div key={idx} className="flex items-center justify-between gap-3 px-3 py-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="font-mono font-semibold text-zinc-950 dark:text-zinc-100 shrink-0">
+                      <RichMathText text={`$${v.symbol}$`} compact />
+                    </span>
+                    <span className="text-zinc-600 dark:text-zinc-300 truncate">{v.meaning}</span>
+                  </div>
+                  <span className="font-mono text-[11px] text-zinc-500 shrink-0">
+                    {v.unit || '—'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {activeFormula.exampleQuestion && (
+            <div className="rounded-lg bg-zinc-50 dark:bg-zinc-900/60 p-3 space-y-1.5 text-xs">
+              <p className="font-semibold text-zinc-900 dark:text-zinc-100">
+                {bn ? 'সংক্ষিপ্ত উদাহরণ' : 'Quick Worked Example'}
+              </p>
+              <p className="text-zinc-600 dark:text-zinc-300">{activeFormula.exampleQuestion}</p>
+              {activeFormula.exampleSolutionLatex && (
+                <div className="overflow-x-auto pt-1 text-zinc-900 dark:text-zinc-100">
+                  <RichMathText text={`$$${activeFormula.exampleSolutionLatex}$$`} compact />
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeFormula.boardTip && (
+            <p className="rounded-lg bg-amber-50 dark:bg-amber-950/25 border border-amber-200/80 dark:border-amber-900/60 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200">
+              <span className="font-semibold">{bn ? 'বোর্ড টিপ: ' : 'Board Tip: '}</span>
+              {activeFormula.boardTip}
+            </p>
+          )}
+
+          {activeFormula.derivationSteps.length > 0 && (
+            <div className="space-y-2 border-t border-zinc-200 dark:border-zinc-800 pt-2.5">
+              <button
+                type="button"
+                aria-expanded={showDerivation}
+                onClick={() => setShowDerivation((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+              >
+                <ChevronDown
+                  className={`h-3.5 w-3.5 transition-transform duration-300 ease-out ${
+                    showDerivation ? 'rotate-180' : ''
+                  }`}
+                />
+                <span>
+                  {showDerivation
+                    ? bn
+                      ? 'প্রমাণ লুকান'
+                      : 'Hide Derivation Steps'
+                    : bn
+                      ? `ধাপে ধাপে প্রমাণ দেখুন (${activeFormula.derivationSteps.length} ধাপ)`
+                      : `View Step-by-Step Derivation (${activeFormula.derivationSteps.length} steps)`}
+                </span>
+              </button>
+
+              <div
+                className={`grid transition-all duration-350 ease-out ${
+                  showDerivation ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
+                }`}
+              >
+                <div className="overflow-hidden">
+                  <div className="space-y-2 pt-1">
+                    <div className="h-1 w-full rounded-full bg-emerald-100 dark:bg-emerald-950/70 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-emerald-500 transition-all duration-500 ease-out"
+                        style={{
+                          width: `${Math.round(
+                            (Math.min(openSteps.size, activeFormula.derivationSteps.length) /
+                              activeFormula.derivationSteps.length) *
+                              100
+                          )}%`,
+                        }}
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      {activeFormula.derivationSteps.map((step, idx) => {
+                        const isOpen = openSteps.has(idx);
+                        const isHighlighted = highlightedGenIdx === idx;
+                        const staggerClass = `step-stagger-${Math.min(idx, 7)}`;
+                        return (
+                          <div
+                            key={`${activeFormula.id}_gen_step_${idx}`}
+                            className={`rounded-xl border transition-all duration-300 ${
+                              showDerivation ? `derivation-step-enter ${staggerClass}` : ''
+                            } ${
+                              isOpen
+                                ? 'border-emerald-500/45 bg-white dark:bg-zinc-950 shadow-sm'
+                                : 'border-dashed border-emerald-300/70 dark:border-emerald-800/70 bg-emerald-50/30 dark:bg-zinc-900/40 hover:border-emerald-500/70'
+                            } ${isHighlighted ? 'derivation-step-highlight-emerald' : ''}`}
+                          >
+                            <button
+                              type="button"
+                              aria-expanded={isOpen}
+                              onClick={() => toggleStep(idx)}
+                              className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left text-xs font-semibold cursor-pointer transition-colors"
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md font-mono text-[10px] font-bold transition-all duration-300 ${
+                                    isOpen
+                                      ? 'bg-emerald-600 text-white scale-105 shadow-sm'
+                                      : 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
+                                  }`}
+                                >
+                                  {step.stepNumber || idx + 1}
+                                </span>
+                                <span className="truncate text-zinc-900 dark:text-zinc-100">
+                                  {step.title}
+                                </span>
+                              </span>
+                              <ChevronDown
+                                className={`h-3.5 w-3.5 shrink-0 text-emerald-600 transition-transform duration-300 ease-out ${
+                                  isOpen ? 'rotate-180' : ''
+                                }`}
+                              />
+                            </button>
+
+                            <div
+                              className={`grid transition-all duration-350 ease-out ${
+                                isOpen ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
+                              }`}
+                            >
+                              <div className="overflow-hidden">
+                                <div className="p-3 pt-1.5 space-y-2 border-t border-zinc-100 dark:border-zinc-900 text-xs">
+                                  {step.equationLatex && (
+                                    <div
+                                      className={`rounded-lg bg-zinc-950 border border-emerald-500/25 px-3 py-2 overflow-x-auto text-center [&_span]:text-emerald-300 [&_.katex-display]:my-0 [&_.katex-display]:bg-transparent [&_.katex-display]:border-0 [&_.katex-display]:p-0 ${
+                                        isOpen ? 'derivation-eq-reveal' : ''
+                                      }`}
+                                    >
+                                      <RichMathText text={`$$${step.equationLatex}$$`} compact />
+                                    </div>
+                                  )}
+                                  <p
+                                    className={`text-zinc-600 dark:text-zinc-300 leading-relaxed ${
+                                      isOpen ? 'derivation-eq-reveal' : ''
+                                    }`}
+                                  >
+                                    {step.explanation}
+                                  </p>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-0.5">
+                      <div className="flex items-center gap-3">
+                        {openSteps.size < activeFormula.derivationSteps.length ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextIdx = activeFormula.derivationSteps.findIndex(
+                                  (_, i) => !openSteps.has(i)
+                                );
+                                if (nextIdx >= 0) {
+                                  setOpenSteps((prev) => new Set(prev).add(nextIdx));
+                                  flashGenStep(nextIdx);
+                                }
+                              }}
+                              className="font-semibold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
+                            >
+                              {bn ? 'পরবর্তী ধাপ খুলুন' : 'Next step'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setOpenSteps(
+                                  new Set(activeFormula.derivationSteps.map((_, i) => i))
+                                )
+                              }
+                              className="font-semibold text-zinc-600 dark:text-zinc-300 hover:underline cursor-pointer"
+                            >
+                              {bn ? 'সব ধাপ দেখুন' : 'Expand all'}
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setOpenSteps(new Set([0]))}
+                            className="font-semibold text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 hover:underline cursor-pointer"
+                          >
+                            {bn ? 'ধাপগুলো গুছিয়ে রাখুন' : 'Collapse steps'}
+                          </button>
+                        )}
+                      </div>
+                      <span className="font-mono text-[10px] text-zinc-400 tabular-nums">
+                        {openSteps.size}/{activeFormula.derivationSteps.length}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </article>
+      )}
+
+      {/* Offline Saved AI Formulas History */}
+      {savedList.length > 0 && (
+        <div className="space-y-2 border-t border-emerald-500/20 pt-2.5">
+          <div className="flex items-center justify-between text-[11px] text-zinc-600 dark:text-zinc-400">
+            <span className="inline-flex items-center gap-1 font-semibold">
+              <Bookmark className="h-3 w-3 text-emerald-600" />
+              {bn
+                ? `আপনার তৈরি ও সংরক্ষিত AI সূত্র (${savedList.length})`
+                : `Saved AI Formulas on this device (${savedList.length})`}
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {savedList.slice(0, 8).map((item) => {
+              const isSelected = activeFormula?.id === item.id;
+              return (
+                <div
+                  key={item.id}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] transition-colors ${
+                    isSelected
+                      ? 'border-emerald-500 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200'
+                      : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 text-zinc-700 dark:text-zinc-300'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveFormula(item);
+                      setShowDerivation(false);
+                    }}
+                    className="font-medium max-w-[160px] truncate cursor-pointer"
+                  >
+                    {bn && item.banglaTitle ? item.banglaTitle : item.title}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = savedList.filter((x) => x.id !== item.id);
+                      persistSaved(next);
+                      if (activeFormula?.id === item.id) setActiveFormula(null);
+                    }}
+                    aria-label={bn ? 'মুছে ফেলুন' : 'Delete saved formula'}
+                    className="text-zinc-400 hover:text-rose-500 cursor-pointer"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
     </section>

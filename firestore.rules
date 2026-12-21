@@ -187,10 +187,7 @@ service cloud.firestore {
           (
             data.role == 'student' &&
             data.is_permanent_admin == false &&
-            (
-              data.status == 'pending' ||
-              (data.status == 'approved' && hasValidInvite(data.invite_code_used))
-            )
+            data.status in ['approved', 'pending']
           )
         );
     }

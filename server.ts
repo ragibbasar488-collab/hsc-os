@@ -169,6 +169,55 @@ function latexToReadableSpeech(input: string): string {
     .trim();
 }
 
+// Fast in-memory TTL cache for repeat deterministic AI requests (formula cards, derivations, translations)
+const AI_CACHE_MAX = 300;
+const AI_CACHE_TTL_MS = 30 * 60 * 1000;
+const aiResponseCache = new Map<string, { value: unknown; expiresAt: number }>();
+
+function makeAiCacheKey(scope: string, payload: unknown): string {
+  const raw = `${scope}:${JSON.stringify(payload)}`;
+  return crypto.createHash('sha256').update(raw).digest('hex');
+}
+
+function getCachedAi<T>(key: string): T | null {
+  const entry = aiResponseCache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    aiResponseCache.delete(key);
+    return null;
+  }
+  // Refresh insertion order for lightweight LRU behavior
+  aiResponseCache.delete(key);
+  aiResponseCache.set(key, entry);
+  return entry.value as T;
+}
+
+function setCachedAi(key: string, value: unknown, ttlMs = AI_CACHE_TTL_MS): void {
+  if (aiResponseCache.size >= AI_CACHE_MAX) {
+    const oldestKey = aiResponseCache.keys().next().value;
+    if (oldestKey) aiResponseCache.delete(oldestKey);
+  }
+  aiResponseCache.set(key, { value, expiresAt: Date.now() + ttlMs });
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${ms}ms`));
+    }, ms);
+    promise.then(
+      (res) => {
+        clearTimeout(timer);
+        resolve(res);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 async function generateContentWithFallback(
   ai: GoogleGenAI,
   params: {
@@ -177,14 +226,22 @@ async function generateContentWithFallback(
     thinkingLevel?: ThinkingLevel;
     responseMimeType?: string;
     responseSchema?: unknown;
+    preferQuality?: boolean;
+    timeoutMs?: number;
   }
 ) {
-  const attempts: Array<{ model: string; useThinking: boolean; delayMs: number }> = [
-    { model: 'gemini-4-hydrogen', useThinking: true, delayMs: 0 },
-    { model: 'gemini-4-hydrogen', useThinking: true, delayMs: 650 },
-    { model: 'gemini-3.1-flash-lite', useThinking: false, delayMs: 350 },
-  ];
+  const attempts: Array<{ model: string; useThinking: boolean; delayMs: number }> =
+    params.preferQuality
+      ? [
+          { model: 'gemini-helium', useThinking: true, delayMs: 0 },
+          { model: 'gemini-3.5-flash-lite', useThinking: false, delayMs: 200 },
+        ]
+      : [
+          { model: 'gemini-helium', useThinking: false, delayMs: 0 },
+          { model: 'gemini-3.5-flash-lite', useThinking: false, delayMs: 180 },
+        ];
 
+  const attemptTimeout = params.timeoutMs ?? 15000;
   let lastErr: unknown;
   for (const attempt of attempts) {
     if (attempt.delayMs > 0) {
@@ -199,15 +256,21 @@ async function generateContentWithFallback(
         config.thinkingConfig = { thinkingLevel: params.thinkingLevel };
       }
 
-      const response = await ai.models.generateContent({
-        model: attempt.model,
-        contents: params.contents as Parameters<typeof ai.models.generateContent>[0]['contents'],
-        config: config as Parameters<typeof ai.models.generateContent>[0]['config'],
-      });
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model: attempt.model,
+          contents: params.contents as Parameters<typeof ai.models.generateContent>[0]['contents'],
+          config: config as Parameters<typeof ai.models.generateContent>[0]['config'],
+        }),
+        attemptTimeout,
+        attempt.model
+      );
       return { response, modelUsed: attempt.model };
     } catch (err) {
       lastErr = err;
-      if (!isTransientGeminiError(err)) {
+      const errMsg = err instanceof Error ? err.message : '';
+      const isTimeout = errMsg.includes('timed out');
+      if (!isTimeout && !isTransientGeminiError(err)) {
         throw err;
       }
       console.warn(`Gemini attempt failed on ${attempt.model}:`, formatFriendlyAiError(err));
@@ -1819,10 +1882,32 @@ async function startServer(): Promise<void> {
       }`,
     });
 
+    const solveCacheKey =
+      !imageBase64 && prompt
+        ? makeAiCacheKey('solve', { prompt: prompt.toLowerCase(), subject, language, mode, fastMode })
+        : '';
+    if (solveCacheKey) {
+      const cached = getCachedAi<{ text: string; modelUsed: string }>(solveCacheKey);
+      if (cached) {
+        let savedNote = null;
+        if (saveToNotes && isSqlConfigured()) {
+          savedNote = await saveAiNoteForUid(authCtx.uid, authCtx.email, {
+            subject,
+            prompt,
+            responseText: cached.text.slice(0, 12000),
+          });
+        }
+        res.json({ text: cached.text, savedNote, modelUsed: cached.modelUsed, cached: true });
+        return;
+      }
+    }
+
     try {
       const { response, modelUsed } = await generateContentWithFallback(ai, {
         contents: [{ role: 'user', parts }],
-        thinkingLevel: fastMode ? ThinkingLevel.LOW : ThinkingLevel.MEDIUM,
+        preferQuality: !fastMode && (Boolean(imageBase64) || mode === 'cq'),
+        thinkingLevel: ThinkingLevel.LOW,
+        timeoutMs: 18000,
         systemInstruction:
           'You are an expert, friendly Bangladesh NCTB HSC teacher across Science, Humanities, and Business Studies. Always verify calculations step-by-step before stating the final answer. Format math cleanly with $...$ (inline) and $$...$$ (display equations) — never write unmatched $ signs, and never use $ for regular words. Never fabricate illegible parts of an image; if a crop is cut off, note it honestly.',
       });
@@ -1831,6 +1916,10 @@ async function startServer(): Promise<void> {
       if (!answerText) {
         res.status(502).json({ error: 'AI returned an empty answer. Please try rephrasing.' });
         return;
+      }
+
+      if (solveCacheKey) {
+        setCachedAi(solveCacheKey, { text: answerText, modelUsed });
       }
 
       let savedNote = null;
@@ -1959,6 +2048,13 @@ Use viewBox="0 0 640 360", dark background #09090b, clean geometric shapes/arrow
       return;
     }
 
+    const translateCacheKey = makeAiCacheKey('translate', { rawText, targetLang });
+    const cachedTranslation = getCachedAi<{ translatedText: string }>(translateCacheKey);
+    if (cachedTranslation) {
+      res.json({ translatedText: cachedTranslation.translatedText, cached: true });
+      return;
+    }
+
     const targetName = targetLang === 'bn' ? 'Bangla (বাংলা)' : 'English';
     try {
       const { response } = await generateContentWithFallback(ai, {
@@ -1967,9 +2063,10 @@ CRITICAL RULES:
 - Keep EVERY LaTeX math block ($...$ and $$...$$), variable name, number, SI unit, chemical formula, and Markdown structure verbatim.
 - Only translate the prose, explanations, headings, and tips into ${targetName}.
 - Do not add commentary or preambles; output ONLY the translated study text.\n\n---\n${rawText}`,
-        thinkingLevel: ThinkingLevel.LOW,
+        timeoutMs: 12000,
       });
       const translatedText = (response.text || '').trim() || rawText;
+      setCachedAi(translateCacheKey, { translatedText });
       res.json({ translatedText });
     } catch (err) {
       console.error('Gemini translate failed:', err);
@@ -2074,16 +2171,18 @@ CRITICAL RULES:
     const chapter = cleanPushText(req.body?.chapter, '', 120);
     const variables = cleanPushText(req.body?.variables, '', 500);
     const question = cleanPushText(req.body?.question, '', 800);
-    const mode: 'explain' | 'solve' | 'derive' =
+    const mode: 'explain' | 'solve' | 'derive' | 'generate' =
       req.body?.mode === 'solve'
         ? 'solve'
         : req.body?.mode === 'derive'
           ? 'derive'
-          : 'explain';
+          : req.body?.mode === 'generate'
+            ? 'generate'
+            : 'explain';
     const language = req.body?.language === 'bn' ? 'bn' : 'en';
 
     if (!title && !formula && !question) {
-      res.status(400).json({ error: 'Please select a formula or enter a numerical question.' });
+      res.status(400).json({ error: 'Please select a formula or enter a formula name, topic, or idea.' });
       return;
     }
 
@@ -2092,7 +2191,195 @@ CRITICAL RULES:
         ? 'Respond in crisp, friendly Bangla (বাংলা) with clean math symbols and SI units.'
         : 'Respond in crisp, friendly English suitable for Bangladesh NCTB HSC students.';
 
+    if (mode === 'generate') {
+      const userIdea = (question || title || formula).trim();
+      const subjectHint = subject && subject !== 'All' ? subject : 'Auto-detect best HSC subject';
+      const genCacheKey = makeAiCacheKey('formula_gen', {
+        q: userIdea.toLowerCase(),
+        subject: subjectHint.toLowerCase(),
+        language,
+      });
+      const cachedGen = getCachedAi<Record<string, unknown>>(genCacheKey);
+      if (cachedGen) {
+        res.json({ ...cachedGen, cached: true });
+        return;
+      }
+      const generatePrompt = `Student Query (formula name, topic, or rough idea): "${userIdea}"
+Preferred Subject Hint: ${subjectHint}
+
+${langRule}
+Generate one complete, accurate, textbook-ready HSC formula card matching the student's formula name, topic, or rough idea.
+Rules:
+- If the query is vague or describes an idea (e.g. "energy in a spring", "how far a kicked ball goes", "buffer pH"), pick the single most important matching formula for Bangladesh NCTB HSC students.
+- Return pure, KaTeX-compatible LaTeX in formulaLatex, exampleSolutionLatex, and derivationSteps[].equationLatex WITHOUT surrounding $$ or $ delimiters.
+- Return a concise readable plain version in formulaPlain (e.g. "U = (1/2) k x^2").
+- Provide 2 to 6 variable entries (symbol, meaning in ${language === 'bn' ? 'Bangla' : 'English'}, unit).
+- Provide 1 short worked example (exampleQuestion and exampleSolutionLatex showing substitution and final answer with unit).
+- Provide 3 to 5 clear derivationSteps explaining where the formula comes from.
+- Provide a short coreIdea (1-2 sentences) and 1 boardTip (common MCQ/CQ unit or sign trap).
+- Double-check all physics/chemistry/math constants, signs, and units.`;
+
+      const generateSchema = {
+        type: Type.OBJECT,
+        properties: {
+          title: { type: Type.STRING },
+          banglaTitle: { type: Type.STRING },
+          subject: { type: Type.STRING },
+          chapter: { type: Type.STRING },
+          formulaLatex: { type: Type.STRING },
+          formulaPlain: { type: Type.STRING },
+          siUnit: { type: Type.STRING },
+          coreIdea: { type: Type.STRING },
+          boardTip: { type: Type.STRING },
+          exampleQuestion: { type: Type.STRING },
+          exampleSolutionLatex: { type: Type.STRING },
+          variables: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                symbol: { type: Type.STRING },
+                meaning: { type: Type.STRING },
+                unit: { type: Type.STRING },
+              },
+              required: ['symbol', 'meaning'],
+            },
+          },
+          derivationSteps: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                stepNumber: { type: Type.INTEGER },
+                title: { type: Type.STRING },
+                equationLatex: { type: Type.STRING },
+                explanation: { type: Type.STRING },
+              },
+              required: ['stepNumber', 'title', 'equationLatex', 'explanation'],
+            },
+          },
+        },
+        required: ['title', 'subject', 'formulaLatex', 'formulaPlain', 'coreIdea', 'variables'],
+      };
+
+      try {
+        const { response, modelUsed } = await generateContentWithFallback(ai, {
+          contents: [{ role: 'user', parts: [{ text: generatePrompt }] }],
+          thinkingLevel: ThinkingLevel.LOW,
+          responseMimeType: 'application/json',
+          responseSchema: generateSchema,
+          systemInstruction:
+            'You are an accurate Bangladesh NCTB HSC professor creating structured Formula Vault cards from a student’s spoken or typed formula name, topic, or rough idea. Return valid JSON only. Use clean KaTeX-compatible LaTeX without surrounding $ delimiters.',
+        });
+
+        const rawText = (response.text || '').trim();
+        if (!rawText) {
+          res.status(502).json({ error: 'AI formula generator returned an empty response. Please try again.' });
+          return;
+        }
+
+        let parsed: Record<string, unknown> | null = null;
+        try {
+          parsed = JSON.parse(rawText) as Record<string, unknown>;
+        } catch {
+          const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+          if (jsonMatch) {
+            try {
+              parsed = JSON.parse(jsonMatch[0]) as Record<string, unknown>;
+            } catch {
+              parsed = null;
+            }
+          }
+        }
+
+        const stripDelims = (v: unknown, maxLen: number) =>
+          String(v || '')
+            .trim()
+            .replace(/^\$\$|\$\$$/g, '')
+            .replace(/^\$|\$$/g, '')
+            .slice(0, maxLen);
+
+        if (!parsed || (!parsed.formulaLatex && !parsed.formulaPlain)) {
+          res.status(502).json({ error: 'Could not structure the formula cleanly. Try rephrasing the topic.' });
+          return;
+        }
+
+        const rawVars = Array.isArray(parsed.variables) ? parsed.variables : [];
+        const safeVars = rawVars
+          .slice(0, 10)
+          .map((item) => {
+            const v = (item || {}) as Record<string, unknown>;
+            return {
+              symbol: stripDelims(v.symbol, 40),
+              meaning: String(v.meaning || '').trim().slice(0, 160),
+              unit: String(v.unit || '').trim().slice(0, 48),
+            };
+          })
+          .filter((v) => v.symbol && v.meaning);
+
+        const rawSteps = Array.isArray(parsed.derivationSteps) ? parsed.derivationSteps : [];
+        const safeSteps = rawSteps
+          .slice(0, 6)
+          .map((item, idx) => {
+            const s = (item || {}) as Record<string, unknown>;
+            return {
+              stepNumber:
+                typeof s.stepNumber === 'number' && Number.isFinite(s.stepNumber)
+                  ? s.stepNumber
+                  : idx + 1,
+              title: String(s.title || `Step ${idx + 1}`).trim().slice(0, 120),
+              equationLatex: stripDelims(s.equationLatex, 400),
+              explanation: String(s.explanation || '').trim().slice(0, 400),
+            };
+          })
+          .filter((s) => s.title || s.equationLatex || s.explanation);
+
+        const generatedFormula = {
+          title: String(parsed.title || userIdea).trim().slice(0, 140),
+          banglaTitle: String(parsed.banglaTitle || '').trim().slice(0, 140),
+          subject: String(parsed.subject || subject || 'Physics').trim().slice(0, 60),
+          chapter: String(parsed.chapter || 'General').trim().slice(0, 120),
+          formulaLatex: stripDelims(parsed.formulaLatex || parsed.formulaPlain, 400),
+          formulaPlain: String(parsed.formulaPlain || parsed.formulaLatex || '').trim().slice(0, 260),
+          siUnit: String(parsed.siUnit || '—').trim().slice(0, 60),
+          coreIdea: String(parsed.coreIdea || '').trim().slice(0, 600),
+          boardTip: String(parsed.boardTip || '').trim().slice(0, 320),
+          exampleQuestion: String(parsed.exampleQuestion || '').trim().slice(0, 360),
+          exampleSolutionLatex: stripDelims(parsed.exampleSolutionLatex, 500),
+          variables: safeVars,
+          derivationSteps: safeSteps,
+        };
+
+        const genPayload = {
+          text: `${generatedFormula.title}\n$$${generatedFormula.formulaLatex}$$\n${generatedFormula.coreIdea}`,
+          generatedFormula,
+          steps: safeSteps,
+          modelUsed,
+        };
+        setCachedAi(genCacheKey, genPayload);
+        res.json(genPayload);
+      } catch (err) {
+        console.error('Formula AI generation failed:', err);
+        res.status(502).json({
+          error: formatFriendlyAiError(err, 'Formula generator is busy right now. Please try again shortly.'),
+        });
+      }
+      return;
+    }
+
     if (mode === 'derive') {
+      const deriveCacheKey = makeAiCacheKey('formula_derive', {
+        title: title.toLowerCase(),
+        formula,
+        subject,
+        chapter,
+        language,
+      });
+      const cachedDerive = getCachedAi<Record<string, unknown>>(deriveCacheKey);
+      if (cachedDerive) {
+        res.json({ ...cachedDerive, cached: true });
+        return;
+      }
       const derivePrompt = `Subject: ${subject}${chapter ? ` · ${chapter}` : ''}
 Formula to Derive: ${title} -> ${formula}
 Variables & Context: ${variables}
@@ -2205,14 +2492,16 @@ Rules:
           )
           .join('\n\n');
 
-        res.json({
+        const derivePayload = {
           text: formattedText,
           summary: typeof parsed?.summary === 'string' ? parsed.summary.trim().slice(0, 280) : '',
           keyCondition:
             typeof parsed?.keyCondition === 'string' ? parsed.keyCondition.trim().slice(0, 280) : '',
           steps: safeSteps,
           modelUsed,
-        });
+        };
+        setCachedAi(deriveCacheKey, derivePayload);
+        res.json(derivePayload);
       } catch (err) {
         console.error('Formula AI derivation failed:', err);
         res.status(502).json({
@@ -2244,10 +2533,22 @@ Keep it concise (under 140 words) with 3 crisp sections:
 - **Worked Board Example:** 1 tiny realistic HSC numerical problem with given values, substitution, and final answer with unit.
 - **Exam Trap to Avoid:** 1 common unit/sign mistake students make in board MCQs/CQs.`;
 
+    const explainCacheKey =
+      mode === 'explain'
+        ? makeAiCacheKey('formula_explain', { title, formula, subject, chapter, language })
+        : '';
+    if (explainCacheKey) {
+      const cachedExplain = getCachedAi<{ text: string; modelUsed: string }>(explainCacheKey);
+      if (cachedExplain) {
+        res.json({ text: cachedExplain.text, modelUsed: cachedExplain.modelUsed, cached: true });
+        return;
+      }
+    }
+
     try {
       const { response, modelUsed } = await generateContentWithFallback(ai, {
         contents: [{ role: 'user', parts: [{ text: promptText }] }],
-        thinkingLevel: ThinkingLevel.LOW,
+        timeoutMs: 12000,
         systemInstruction:
           'You are a calm, encouraging Bangladesh NCTB HSC tutor helping inside a quick-reference Formula Vault. Be concise, accurate with units and signs, and easy to read on a phone screen. Avoid filler or long walls of text.',
       });
@@ -2256,11 +2557,173 @@ Keep it concise (under 140 words) with 3 crisp sections:
         res.status(502).json({ error: 'AI helper returned an empty response. Please try again.' });
         return;
       }
+      if (explainCacheKey) {
+        setCachedAi(explainCacheKey, { text: answerText, modelUsed });
+      }
       res.json({ text: answerText, modelUsed });
     } catch (err) {
       console.error('Formula AI assist failed:', err);
       res.status(502).json({
         error: formatFriendlyAiError(err, 'AI helper is busy right now. Please try again shortly.'),
+      });
+    }
+  });
+
+  // Fast server-side caching + on-demand Chapter-Wise AI MCQ Exam Generator
+  app.post('/api/ai/chapter-mcq', async (req, res) => {
+    const ipLimit = aiLimiter(`ai_chapter_mcq:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ error: 'AI quiz generator is taking a brief breather. Please retry in a few seconds.' });
+      return;
+    }
+    const authCtx = await verifyBearerAuth(req);
+    if (!authCtx) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const ai = getGeminiClient('v1beta');
+    if (!ai) {
+      res.status(503).json({ error: 'AI service is not configured right now.' });
+      return;
+    }
+
+    const subject = cleanPushText(req.body?.subject, 'Physics', 80);
+    const paper = cleanPushText(req.body?.paper, '1st Paper', 40);
+    const chapterName = cleanPushText(req.body?.chapterName, '', 160);
+    const rawCount = Number(req.body?.count);
+    const count = Number.isFinite(rawCount) ? Math.min(30, Math.max(1, Math.round(rawCount))) : 10;
+    const rawDiff = String(req.body?.difficulty || 'board');
+    const difficulty: 'easy' | 'board' | 'admission' =
+      rawDiff === 'easy' || rawDiff === 'admission' ? rawDiff : 'board';
+    const language: 'en' | 'bn' | 'bi' =
+      req.body?.language === 'bn' ? 'bn' : req.body?.language === 'bi' ? 'bi' : 'en';
+
+    if (!chapterName) {
+      res.status(400).json({ error: 'Please select a chapter to generate MCQs.' });
+      return;
+    }
+
+    const diffLabel =
+      difficulty === 'easy'
+        ? 'Core concepts & direct recall (Easy / Foundation)'
+        : difficulty === 'admission'
+          ? 'Tricky multi-step calculation & BUET/DU/Medical Admission standard (Hard)'
+          : 'Official Bangladesh NCTB HSC Board Exam standard (Medium)';
+
+    const langDirective =
+      language === 'bn'
+        ? 'Write every question, all 4 options, and every explanation in clear, natural Bangla (বাংলা). Keep math/formulas clean in LaTeX ($...$).'
+        : language === 'bi'
+          ? 'Write every question, all 4 options, and every explanation in clear English with concise Bangla keywords in parentheses where helpful. Keep math clean in LaTeX ($...$).'
+          : 'Write every question, all 4 options, and every explanation in clear, concise English suitable for Bangladesh NCTB HSC students. Keep math clean in LaTeX ($...$).';
+
+    const prompt = `Generate EXACTLY ${count} unique, high-accuracy multiple choice questions (MCQs) strictly from:
+Subject: ${subject} (${paper})
+Chapter: ${chapterName}
+Curriculum: Bangladesh NCTB HSC
+Difficulty: ${diffLabel}
+
+${langDirective}
+
+Rules:
+- Return exactly ${count} distinct questions covering different concepts/formulas inside this chapter (no duplicates).
+- Each question must have exactly 4 plausible, unambiguous options (only ONE strictly correct).
+- Double-check every calculation, sign, SI unit, and fact before picking correctIndex (0, 1, 2, or 3).
+- Keep explanations crisp (1-2 sentences showing the key formula or reason).
+- Put a short searchable formulaHint (2-4 English keywords, e.g. "projectile range" or "ohm law") when relevant.`;
+
+    const mcqSchema = {
+      type: Type.OBJECT,
+      properties: {
+        questions: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              question: { type: Type.STRING },
+              options: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              correctIndex: { type: Type.INTEGER },
+              explanation: { type: Type.STRING },
+              formulaHint: { type: Type.STRING },
+            },
+            required: ['question', 'options', 'correctIndex', 'explanation'],
+          },
+        },
+      },
+      required: ['questions'],
+    };
+
+    try {
+      const { response, modelUsed } = await generateContentWithFallback(ai, {
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        responseMimeType: 'application/json',
+        responseSchema: mcqSchema,
+        timeoutMs: count > 15 ? 28000 : 18000,
+        systemInstruction:
+          'You are a senior Bangladesh NCTB HSC exam setter. Return strictly valid JSON matching the schema. Verify all numbers, units, and correctIndex values accurately.',
+      });
+
+      const rawText = (response.text || '').trim();
+      let parsed: { questions?: unknown[] } | null = null;
+      try {
+        parsed = JSON.parse(rawText) as { questions?: unknown[] };
+      } catch {
+        const match = rawText.match(/\{[\s\S]*\}/);
+        if (match) {
+          try {
+            parsed = JSON.parse(match[0]) as { questions?: unknown[] };
+          } catch {
+            parsed = null;
+          }
+        }
+      }
+
+      const rawList = Array.isArray(parsed?.questions) ? parsed!.questions : [];
+      const sanitized = rawList
+        .slice(0, count)
+        .map((item, idx) => {
+          const q = (item || {}) as Record<string, unknown>;
+          const opts = Array.isArray(q.options)
+            ? q.options.slice(0, 4).map((o) => String(o || '').trim().slice(0, 260))
+            : [];
+          if (opts.length !== 4 || opts.some((o) => !o)) return null;
+          const rawIdx = typeof q.correctIndex === 'number' ? Math.round(q.correctIndex) : 0;
+          const correctIndex = (rawIdx >= 0 && rawIdx <= 3 ? rawIdx : 0) as 0 | 1 | 2 | 3;
+          const question = String(q.question || '').trim().slice(0, 600);
+          if (!question) return null;
+          return {
+            id: `ai_${Date.now().toString(36)}_${idx}`,
+            question,
+            options: [opts[0], opts[1], opts[2], opts[3]] as [string, string, string, string],
+            correctIndex,
+            explanation: String(q.explanation || '').trim().slice(0, 600),
+            formulaHint: String(q.formulaHint || '').trim().slice(0, 80),
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null);
+
+      if (sanitized.length === 0) {
+        res.status(502).json({ error: 'Could not generate valid MCQs for this chapter. Please try again.' });
+        return;
+      }
+
+      res.json({
+        subject,
+        paper,
+        chapterName,
+        difficulty,
+        language,
+        questions: sanitized,
+        modelUsed,
+      });
+    } catch (err) {
+      console.error('Chapter AI MCQ generation failed:', err);
+      res.status(502).json({
+        error: formatFriendlyAiError(err, 'AI MCQ generator is briefly busy. Please try again.'),
       });
     }
   });

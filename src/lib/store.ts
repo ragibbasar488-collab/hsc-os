@@ -628,27 +628,23 @@ export async function syncAuthenticatedUser(
     return mapProfileToUser(uid, existingData, existingPriv || { email, status_reason: '' });
   }
 
-  // Brand-new account creation in permanent Firestore
+  // Brand-new account creation in permanent Firestore — open access for all verified HSC students
   const normalizedCode = (inviteCode || '').trim().toUpperCase();
-  let initialStatus: UserStatus = isFounder ? 'approved' : 'pending';
+  let initialStatus: UserStatus = 'approved';
   let usedCode = '';
 
   if (!isFounder && normalizedCode) {
-    let invSnap;
     try {
-      invSnap = await getDoc(doc(db, 'invite_codes', normalizedCode));
-    } catch (err) {
-      handleFirestoreError(err, OperationType.GET, `invite_codes/${normalizedCode}`);
+      const invSnap = await getDoc(doc(db, 'invite_codes', normalizedCode));
+      if (invSnap.exists()) {
+        const inv = invSnap.data();
+        if (inv.active && Number(inv.uses_count || 0) < Number(inv.max_uses || 0)) {
+          usedCode = normalizedCode;
+        }
+      }
+    } catch {
+      // Optional invite code lookup failure should never block open student signup
     }
-    if (!invSnap.exists()) {
-      throw new Error('Invitation code not found. Leave the code blank to request Admin approval.');
-    }
-    const inv = invSnap.data();
-    if (!inv.active || Number(inv.uses_count || 0) >= Number(inv.max_uses || 0)) {
-      throw new Error('This invitation code has expired or reached its usage limit.');
-    }
-    initialStatus = 'approved';
-    usedCode = normalizedCode;
   }
 
   const displayName = clampString(fbUser.displayName || email.split('@')[0] || 'HSC Student', 120);

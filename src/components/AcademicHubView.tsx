@@ -33,6 +33,11 @@ import {
 } from '../lib/store';
 import type { CurriculumModule, MockTestScore, StudyStreak, User } from '../types';
 import { BoardCountdownStreakWidget } from './BoardCountdownStreakWidget';
+import {
+  ChapterPracticeCenter,
+  type ChapterLaunchRequest,
+} from './ChapterPracticeCenter';
+import { DailyReviewQueueCard } from './DailyReviewQueueCard';
 import { HscProMockTest } from './HscProMockTest';
 import { MilestoneBadgesPanel } from './MilestoneBadgesPanel';
 import { OfflineQuizPanel } from './OfflineQuizPanel';
@@ -101,6 +106,7 @@ export function AcademicHubView({
     const item = readLastStudyActivity();
     return item && item.tab !== 'hub' ? item : null;
   });
+  const [chapterLaunchRequest, setChapterLaunchRequest] = useState<ChapterLaunchRequest | null>(null);
 
   const [newSubject, setNewSubject] = useState(STREAM_SUBJECTS[track][0]);
   const [newChapter, setNewChapter] = useState('');
@@ -638,6 +644,32 @@ export function AcademicHubView({
           )}
         </div>
       </section>
+
+      <DailyReviewQueueCard
+        currentUser={currentUser}
+        appLang={appLang}
+        onStartMistakeReview={(questionIds) =>
+          setChapterLaunchRequest({
+            mode: 'mistakes',
+            questionIds,
+            tick: Date.now(),
+          })
+        }
+        onOpenChapterPractice={() =>
+          setChapterLaunchRequest({
+            mode: 'focus_tab',
+            tab: 'practice',
+            tick: Date.now(),
+          })
+        }
+        onOpenFormulas={onNavigateTab ? () => onNavigateTab('formulas') : undefined}
+      />
+
+      <ChapterPracticeCenter
+        currentUser={currentUser}
+        appLang={appLang}
+        launchRequest={chapterLaunchRequest}
+      />
 
       <BoardCountdownStreakWidget
         currentUser={currentUser}

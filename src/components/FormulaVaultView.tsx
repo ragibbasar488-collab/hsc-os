@@ -59,6 +59,7 @@ import {
 import { cacheFormulaVaultOffline } from '../lib/pushClient';
 import type { User } from '../types';
 import {
+  FormulaAiGeneratorDrawer,
   FormulaAiSolverDrawer,
   FormulaDerivationToggle,
   FormulaRevisionDrillModal,
@@ -260,6 +261,8 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
 
   // Gentle On-Demand Formula AI Intuition (cached locally, AbortController-safe)
   const [showAiSolver, setShowAiSolver] = useState(false);
+  const [solverPrefill, setSolverPrefill] = useState('');
+  const [solverPrefillTick, setSolverPrefillTick] = useState(0);
   const [showRevisionDrill, setShowRevisionDrill] = useState(false);
   const [openAiFormulaIds, setOpenAiFormulaIds] = useState<Set<string>>(() => new Set());
   const [aiExplainCache, setAiExplainCache] = useState<Record<string, string>>(() => {
@@ -299,6 +302,17 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
   const [voiceTriggerTick, setVoiceTriggerTick] = useState(0);
   const [lastVoiceNotice, setLastVoiceNotice] = useState('');
   const voiceNoticeTimerRef = useRef<number | null>(null);
+
+  // AI Formula Generator (speak or type any formula name, topic, or rough idea)
+  const [showAiGenerator, setShowAiGenerator] = useState(false);
+  const [aiGeneratorPrompt, setAiGeneratorPrompt] = useState('');
+  const [aiGeneratorTriggerTick, setAiGeneratorTriggerTick] = useState(0);
+
+  const openAiGeneratorWith = useCallback((text: string) => {
+    setAiGeneratorPrompt(text.trim());
+    setShowAiGenerator(true);
+    setAiGeneratorTriggerTick((t) => t + 1);
+  }, []);
 
   // Consume deep-link handoff from quiz mistake links ("Review Related Formula").
   useEffect(() => {
@@ -1717,9 +1731,10 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
                     } else if (!isOffline && spoken.trim().length > 2) {
                       showVoiceNotice(
                         bn
-                          ? `“${spoken}”-এর সরাসরি মিল নেই — AI স্মার্ট ম্যাচ চলছে...`
-                          : `No exact hit for “${spoken}” — running AI Concept Match...`
+                          ? `“${spoken}”-এর সরাসরি মিল নেই — AI নিজেই নতুন সূত্র তৈরি করছে...`
+                          : `No exact hit for “${spoken}” — generating a custom formula with AI...`
                       );
+                      openAiGeneratorWith(spoken);
                       void runSemanticFormulaFinder(undefined, spoken);
                     } else {
                       showVoiceNotice(
@@ -1732,6 +1747,19 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
                 />
               </div>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setShowAiGenerator((v) => !v)}
+              className={`btn-press inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                showAiGenerator
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-emerald-600/12 border border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600/20'
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>{bn ? 'AI সূত্র তৈরি' : 'Generate Formula'}</span>
+            </button>
 
             <button
               type="button"
@@ -1809,25 +1837,57 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
             </button>
           </div>
 
+          <FormulaAiGeneratorDrawer
+            open={showAiGenerator}
+            onClose={() => setShowAiGenerator(false)}
+            lang={lang}
+            isOffline={isOffline}
+            defaultSubject={subjectFilter !== 'All' ? subjectFilter : 'All'}
+            externalPrompt={aiGeneratorPrompt}
+            externalTriggerTick={aiGeneratorTriggerTick}
+            onSolveWithFormula={(formulaPrompt: string) => {
+              setSolverPrefill(
+                bn
+                  ? `${formulaPrompt} ব্যবহার করে একটি বোর্ড স্ট্যান্ডার্ড অঙ্ক সমাধান করো।`
+                  : `Solve a short HSC board-style numerical example using ${formulaPrompt}.`
+              );
+              setSolverPrefillTick((t) => t + 1);
+              setShowAiSolver(true);
+            }}
+          />
+
           <FormulaAiSolverDrawer
             open={showAiSolver}
             onClose={() => setShowAiSolver(false)}
             lang={lang}
             isOffline={isOffline}
             defaultSubject={subjectFilter !== 'All' ? subjectFilter : 'Physics'}
+            initialQuestion={solverPrefill}
+            initialQuestionTick={solverPrefillTick}
           />
 
           {lastVoiceNotice && (
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-950/25 px-3.5 py-1.5 text-[11px] font-medium text-emerald-800 dark:text-emerald-200">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-950/25 px-3.5 py-1.5 text-[11px] font-medium text-emerald-800 dark:text-emerald-200">
               <span>{lastVoiceNotice}</span>
-              <button
-                type="button"
-                onClick={() => setLastVoiceNotice('')}
+              <div className="flex items-center gap-2 shrink-0">
+                {queryText.trim().length > 1 && !showAiGenerator && !isOffline && (
+                  <button
+                    type="button"
+                    onClick={() => openAiGeneratorWith(queryText)}
+                    className="font-semibold underline hover:opacity-80 cursor-pointer whitespace-nowrap"
+                  >
+                    {bn ? 'AI দিয়ে নতুন সূত্র তৈরি করুন' : 'Generate with AI'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setLastVoiceNotice('')}
                 aria-label={bn ? 'বন্ধ করুন' : 'Dismiss'}
                 className="text-emerald-700/70 hover:text-emerald-900 dark:text-emerald-300 cursor-pointer"
               >
-                <X className="h-3 w-3" />
-              </button>
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
             </div>
           )}
 
@@ -1923,10 +1983,27 @@ export function FormulaVaultView({ currentUser, appLang, onChangeLang }: Formula
           </div>
 
           {filteredFormulas.length === 0 ? (
-            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-8 text-center text-xs text-zinc-500">
-              {bn
-                ? 'এই ফিল্টারে কোনো সূত্র পাওয়া যায়নি। সার্চ বক্স খালি করুন বা অন্য বিভাগ নির্বাচন করুন।'
-                : 'No formulas match your filter. Try clearing the search box or switching stream filter.'}
+            <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-8 text-center space-y-3">
+              <p className="text-xs text-zinc-500">
+                {bn
+                  ? 'এই ফিল্টারে কোনো সূত্র পাওয়া যায়নি। সার্চ বক্স খালি করুন বা AI দিয়ে সাথে সাথে তৈরি করুন।'
+                  : 'No local formulas match your search yet. You can generate this formula directly with AI.'}
+              </p>
+              {queryText.trim().length > 1 && (
+                <button
+                  type="button"
+                  disabled={isOffline}
+                  onClick={() => openAiGeneratorWith(queryText)}
+                  className="btn-press inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>
+                    {bn
+                      ? `AI দিয়ে “${queryText.trim().slice(0, 32)}” সূত্র তৈরি করুন`
+                      : `Generate Formula for “${queryText.trim().slice(0, 32)}”`}
+                  </span>
+                </button>
+              )}
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

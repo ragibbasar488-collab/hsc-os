@@ -914,8 +914,8 @@ export function AuthGate({
             </h2>
             <p className="text-sm text-zinc-600 dark:text-zinc-400 mt-1">
               {mode === 'login'
-                ? 'Sign in with Google to access your student account, messages, and study resources.'
-                : 'Enter an invitation code for instant admission or request Platform Admin approval.'}
+                ? 'Sign in with Google to access your student account, AI tools, and study resources.'
+                : 'Open access for all Bangladesh HSC students — sign in with Google to start immediately.'}
             </p>
           </div>
 
@@ -951,48 +951,31 @@ export function AuthGate({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-zinc-100 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800">
-                <button
-                  type="button"
-                  onClick={() => setJoinMethod('invite')}
-                  className={`rounded-lg py-1.5 text-xs font-medium transition-colors ${
-                    joinMethod === 'invite'
-                      ? 'bg-white dark:bg-zinc-950 text-zinc-950 dark:text-zinc-50 shadow-sm'
-                      : 'text-zinc-500'
-                  }`}
-                >
-                  Invitation Code
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setJoinMethod('approval')}
-                  className={`rounded-lg py-1.5 text-xs font-medium transition-colors ${
-                    joinMethod === 'approval'
-                      ? 'bg-white dark:bg-zinc-950 text-zinc-950 dark:text-zinc-50 shadow-sm'
-                      : 'text-zinc-500'
-                  }`}
-                >
-                  Admin Approval
-                </button>
+              <div className="rounded-xl border border-emerald-500/25 bg-emerald-50/70 dark:bg-emerald-950/20 px-3.5 py-2.5 flex items-start gap-2 text-xs text-emerald-800 dark:text-emerald-200">
+                <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                <span>
+                  No invitation code needed! Your verified Google account gets instant access right away.
+                </span>
               </div>
 
-              {joinMethod === 'invite' ? (
-                <div className="relative">
-                  <KeyRound className="h-4 w-4 text-zinc-400 absolute left-3.5 top-3" />
+              <details className="group rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50/60 dark:bg-zinc-900/40 px-3 py-2">
+                <summary className="cursor-pointer list-none text-[11px] font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 flex items-center gap-1.5">
+                  <KeyRound className="h-3.5 w-3.5" />
+                  <span>Have an optional referral / invite code?</span>
+                </summary>
+                <div className="mt-2">
                   <input
                     type="text"
                     value={inviteCode}
-                    onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
-                    placeholder="Enter invitation code (e.g. HSC2027JOIN)"
-                    className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 pl-10 pr-3.5 py-2.5 text-sm font-mono uppercase focus:border-violet-500 focus:outline-none"
+                    onChange={(e) => {
+                      setJoinMethod('invite');
+                      setInviteCode(e.target.value.toUpperCase());
+                    }}
+                    placeholder="Optional code (e.g. HSC2027JOIN)"
+                    className="w-full rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-3.5 py-2 text-xs font-mono uppercase focus:border-violet-500 focus:outline-none"
                   />
                 </div>
-              ) : (
-                <p className="text-xs text-zinc-500 dark:text-zinc-400 flex items-start gap-2 rounded-xl border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 p-3">
-                  <CheckCircle2 className="h-4 w-4 text-violet-500 shrink-0 mt-0.5" />
-                  <span>Your Google account will be placed in the Platform Admin approval queue after signing in.</span>
-                </p>
-              )}
+              </details>
             </div>
           )}
 

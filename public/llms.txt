@@ -28,5 +28,10 @@
 - [HSC MCQ Hub](https://hsc-os.ai.studio/hsc/mcq) | [HSC CQ Guide](https://hsc-os.ai.studio/hsc/cq) | [HSC Board Questions Structure](https://hsc-os.ai.studio/hsc/board-questions)
 - [HSC Notes Hub](https://hsc-os.ai.studio/hsc/notes) | [HSC Practical Guides](https://hsc-os.ai.studio/hsc/practical) | [HSC Model Tests](https://hsc-os.ai.studio/hsc/model-tests) | [HSC Resources](https://hsc-os.ai.studio/hsc/resources)
 
+## Key Interactive Study Capabilities
+- **Open Access**: Instant free access for Bangladesh HSC students via Google Sign-In (no invitation code required).
+- **Custom Chapter-Wise AI MCQ Exams**: Select any subject, 1st/2nd paper, numbered NCTB chapter, MCQ count (5–30), difficulty, and auto-defaulted timer for instant scored exams with PDF report cards.
+- **Voice-Powered AI Formula Vault**: Search or speak any formula name or topic in Bangla or English to generate structured KaTeX formula cards, variables, worked examples, and animated step-by-step derivations.
+
 ## Excluded Authenticated Routes
 Private student dashboards, messaging rooms, profiles, admin moderation consoles, login/signup pages, and `/api/*` endpoints require authentication and are marked `noindex`.
