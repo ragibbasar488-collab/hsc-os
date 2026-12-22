@@ -10,6 +10,7 @@ import {
   ImagePlus,
   Languages,
   Layers,
+  MessageSquare,
   Mic,
   MicOff,
   PenTool,
@@ -28,6 +29,7 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'reac
 import { DecisionGraderPanel } from './DecisionGraderPanel';
 import { DocumentAnalyzerPanel } from './DocumentAnalyzerPanel';
 import { LiveTranslatePanel } from './LiveTranslatePanel';
+import { PersonalAiTutorChat } from './PersonalAiTutorChat';
 import { resolveWsUrl } from '../lib/runtimeOrigin';
 import {
   containsBanglaScript,
@@ -39,11 +41,11 @@ import {
 import { createFlashcardDeck } from '../lib/store';
 import {
   addStudyLogSql,
-  askAiSolver,
   fetchStudySummary,
   generateAiDiagram,
   generateAiTts,
   getFreshIdToken,
+  solveAiStream,
   type AiSolverMode,
   type SqlAiNote,
   type SqlStudyLog,
@@ -57,7 +59,7 @@ interface AiStudioViewProps {
   onChangeLang?: (lang: AppLanguage) => void;
 }
 
-type StudioTab = 'tutor' | 'solver' | 'docs' | 'translate' | 'decide' | 'diagram' | 'soundscape';
+type StudioTab = 'chat' | 'tutor' | 'solver' | 'docs' | 'translate' | 'decide' | 'diagram' | 'soundscape';
 
 const HSC_SUBJECTS = [
   'Physics 1st & 2nd Paper',
@@ -262,7 +264,7 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
     onChangeLang?.(next);
   };
 
-  const [activeTab, setActiveTab] = useState<StudioTab>('solver');
+  const [activeTab, setActiveTab] = useState<StudioTab>('chat');
 
   // Shared Cloud SQL History
   const [aiNotes, setAiNotes] = useState<SqlAiNote[]>([]);
@@ -325,6 +327,7 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
   const solveVersionsRef = useRef<{ en?: string; bn?: string; raw?: string }>({});
   const translationSeqRef = useRef(0);
   const prevAppLangRef = useRef<AppLanguage>(lang);
+  const solveAbortRef = useRef<AbortController | null>(null);
 
   // Tab 3: Diagram & Whiteboard
   const [diagramSubject, setDiagramSubject] = useState('Physics Optics / Mechanics');
@@ -500,6 +503,7 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
 
   useEffect(() => {
     return () => {
+      solveAbortRef.current?.abort();
       stopLiveSession();
       stopSoundscape();
       stopBrowserSpeech();
@@ -837,7 +841,17 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
     reader.readAsDataURL(file);
   };
 
+  const handleStopSolving = () => {
+    solveAbortRef.current?.abort();
+    solveAbortRef.current = null;
+    setSolving(false);
+  };
+
   const handleSolveQuestion = async (overrideMode?: AiSolverMode) => {
+    solveAbortRef.current?.abort();
+    const controller = new AbortController();
+    solveAbortRef.current = controller;
+
     const modeToUse = overrideMode || solveMode;
     translationSeqRef.current += 1;
     setTranslatingResult(false);
@@ -845,35 +859,64 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
     setTtsAudioUrl('');
     setTtsNotice('');
     setFlashcardSavedMsg('');
+    setSolvedModelUsed('');
+    setSolveResult('');
+    solveVersionsRef.current = {};
     stopBrowserSpeech();
     setSolving(true);
+
+    let accumulated = '';
     try {
-      const res = await askAiSolver({
-        prompt: solvePrompt,
-        subject: solveSubject,
-        language: solveLang,
-        mode: modeToUse,
-        fastMode,
-        imageBase64: solveImage?.base64,
-        imageMimeType: solveImage?.mimeType,
-        saveToNotes: saveToNotes && sqlConfigured,
-      });
-      solveVersionsRef.current = {
-        raw: res.text,
-        ...(solveLang === 'en' ? { en: res.text } : solveLang === 'bn' ? { bn: res.text } : {}),
-      };
-      setSolveResult(res.text);
+      const res = await solveAiStream(
+        {
+          prompt: solvePrompt,
+          subject: solveSubject,
+          language: solveLang,
+          mode: modeToUse,
+          fastMode,
+          imageBase64: solveImage?.base64,
+          imageMimeType: solveImage?.mimeType,
+          saveToNotes: saveToNotes && sqlConfigured,
+        },
+        (delta) => {
+          accumulated += delta;
+          setSolveResult(accumulated);
+        },
+        controller.signal
+      );
+
+      if (controller.signal.aborted) return;
+      const finalText = accumulated.trim();
+      if (finalText) {
+        solveVersionsRef.current = {
+          raw: finalText,
+          ...(solveLang === 'en' ? { en: finalText } : solveLang === 'bn' ? { bn: finalText } : {}),
+        };
+      }
       setSolvedModelUsed(res.modelUsed || '');
       if (res.savedNote) {
         setAiNotes((prev) => [res.savedNote!, ...prev].slice(0, 20));
       }
     } catch (err) {
+      if (controller.signal.aborted) {
+        const partial = accumulated.trim();
+        if (partial) {
+          solveVersionsRef.current = {
+            raw: partial,
+            ...(solveLang === 'en' ? { en: partial } : solveLang === 'bn' ? { bn: partial } : {}),
+          };
+        }
+        return;
+      }
       setSolveError(
         err instanceof Error
           ? err.message
           : t('AI solver request failed.', 'AI সমাধান অনুরোধ ব্যর্থ হয়েছে।')
       );
     } finally {
+      if (solveAbortRef.current === controller) {
+        solveAbortRef.current = null;
+      }
       setSolving(false);
     }
   };
@@ -1228,6 +1271,11 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
       <div className="flex flex-wrap gap-2 border-b border-zinc-200 dark:border-zinc-800 pb-3">
         {[
           {
+            id: 'chat' as StudioTab,
+            label: t('Personal AI Chat', 'পার্সোনাল AI চ্যাট'),
+            icon: MessageSquare,
+          },
+          {
             id: 'solver' as StudioTab,
             label: t('STEM & Photo Solver', 'STEM ও ফটো সলভার'),
             icon: Sparkles,
@@ -1279,6 +1327,7 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
         })}
       </div>
 
+      {activeTab === 'chat' && <PersonalAiTutorChat currentUser={currentUser} lang={lang} />}
       {activeTab === 'translate' && <LiveTranslatePanel lang={lang} />}
       {activeTab === 'docs' && <DocumentAnalyzerPanel lang={lang} />}
       {activeTab === 'decide' && <DecisionGraderPanel lang={lang} />}
@@ -1706,25 +1755,45 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
                 </div>
               )}
 
-              <button
-                type="button"
-                disabled={solving || (!solvePrompt.trim() && !solveImage)}
-                onClick={() => void handleSolveQuestion()}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 py-2.5 text-xs font-semibold text-white"
-              >
-                <Sparkles className="h-4 w-4" />
-                {solving
-                  ? t('Solving step by step...', 'ধাপে ধাপে সমাধান করা হচ্ছে...')
-                  : t('Solve with AI HSC Tutor', 'AI HSC টিউটর দিয়ে সমাধান করুন')}
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={solving || (!solvePrompt.trim() && !solveImage)}
+                  onClick={() => void handleSolveQuestion()}
+                  className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 py-2.5 text-xs font-semibold text-white transition-colors"
+                >
+                  <Sparkles className={`h-4 w-4 ${solving ? 'animate-pulse' : ''}`} />
+                  {solving
+                    ? solveResult
+                      ? t('Streaming solution live...', 'সমাধান লাইভ আসছে...')
+                      : t('Thinking...', 'চিন্তা করছি...')
+                    : t('Solve with AI HSC Tutor', 'AI HSC টিউটর দিয়ে সমাধান করুন')}
+                </button>
+                {solving && (
+                  <button
+                    type="button"
+                    onClick={handleStopSolving}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 px-3.5 py-2.5 text-xs font-semibold text-white transition-colors"
+                  >
+                    <Square className="h-3.5 w-3.5 fill-current" />
+                    {t('Stop', 'থামান')}
+                  </button>
+                )}
+              </div>
             </div>
 
-            {solveResult && (
+            {(solveResult || solving) && (
               <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 p-5 space-y-3 bg-zinc-50/70 dark:bg-zinc-900/40">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 dark:border-zinc-800 pb-3">
                   <div>
-                    <h3 className="font-display text-sm font-bold">
-                      {t('Worked Solution', 'বিস্তারিত সমাধান')}
+                    <h3 className="font-display text-sm font-bold flex items-center gap-2">
+                      <span>{t('Worked Solution', 'বিস্তারিত সমাধান')}</span>
+                      {solving && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-violet-600 dark:text-violet-400">
+                          <span className="h-1.5 w-1.5 rounded-full bg-violet-500 animate-pulse" />
+                          {t('Live', 'লাইভ')}
+                        </span>
+                      )}
                     </h3>
                     <p className="text-[11px] text-zinc-500">
                       {translateSubjectLabel(solveSubject, lang)}
@@ -1737,7 +1806,7 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
-                      disabled={translatingResult}
+                      disabled={translatingResult || solving || !solveResult.trim()}
                       onClick={() => {
                         const nextTarget: AppLanguage = lang === 'bn' ? 'en' : 'bn';
                         setLanguage(nextTarget);
@@ -1758,22 +1827,23 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
                         {t('Stop Voice', 'ভয়েস বন্ধ')}
                       </button>
                     ) : (
-                      <button
-                        type="button"
-                        disabled={ttsLoading}
-                        onClick={() => void handleReadAloud()}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-1.5 text-xs font-semibold hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50"
-                      >
-                        <Volume2 className="h-3.5 w-3.5 text-violet-500" />
-                        {ttsLoading
-                          ? t('Generating Audio...', 'অডিও তৈরি হচ্ছে...')
-                          : t('Read Aloud', 'শুনুন')}
-                      </button>
+                    <button
+                      type="button"
+                      disabled={ttsLoading || solving || !solveResult.trim()}
+                      onClick={() => void handleReadAloud()}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-1.5 text-xs font-semibold hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50"
+                    >
+                      <Volume2 className="h-3.5 w-3.5 text-violet-500" />
+                      {ttsLoading
+                        ? t('Generating Audio...', 'অডিও তৈরি হচ্ছে...')
+                        : t('Read Aloud', 'শুনুন')}
+                    </button>
                     )}
                     <button
                       type="button"
+                      disabled={!solveResult.trim()}
                       onClick={() => void handleCopyAnswer()}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-1.5 text-xs font-semibold hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-1.5 text-xs font-semibold hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50"
                     >
                       {copiedAnswer ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
                       {copiedAnswer ? t('Copied', 'কপি হয়েছে') : t('Copy', 'কপি')}
@@ -1789,7 +1859,7 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
                     </button>
                     <button
                       type="button"
-                      disabled={savingFlashcard}
+                      disabled={savingFlashcard || solving || !solveResult.trim()}
                       onClick={() => void handleSaveAsFlashcardDeck()}
                       className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 dark:border-zinc-800 px-3 py-1.5 text-xs font-semibold hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50"
                     >
@@ -1815,7 +1885,27 @@ export function AiStudioView({ currentUser, appLang, onChangeLang }: AiStudioVie
                   <audio controls autoPlay src={ttsAudioUrl} className="w-full h-9" />
                 )}
 
-                <RichMathText text={solveResult} />
+                {solveResult ? (
+                  <div>
+                    <RichMathText text={solveResult} />
+                    {solving && (
+                      <span
+                        aria-hidden="true"
+                        className="inline-block ml-1 h-4 w-1.5 align-middle rounded-sm bg-violet-500 animate-pulse"
+                      />
+                    )}
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2 py-4 text-xs text-zinc-500 dark:text-zinc-400">
+                    <span className="h-2 w-2 rounded-full bg-violet-500 animate-pulse" />
+                    <span>
+                      {t(
+                        'Preparing step-by-step board solution…',
+                        'ধাপে ধাপে বোর্ড সমাধান তৈরি হচ্ছে…'
+                      )}
+                    </span>
+                  </div>
+                )}
               </div>
             )}
           </div>

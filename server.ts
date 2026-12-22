@@ -2728,7 +2728,7 @@ Rules:
     }
   });
 
-  // Word-by-word SSE streaming AI Solver (near-instant first token via gemini-helium)
+  // Word-by-word SSE streaming AI Solver (supports text + question photos, all modes, cache, and Cloud SQL note save)
   app.post('/api/ai/solve-stream', async (req, res) => {
     const ipLimit = aiLimiter(`ai_solve_stream:${clientIp(req)}`);
     if (!ipLimit.allowed) {
@@ -2747,32 +2747,54 @@ Rules:
       return;
     }
 
-    const prompt = String(req.body?.prompt || '').trim().slice(0, 3500);
+    const prompt = String(req.body?.prompt || '').trim().slice(0, 4000);
     const subject = cleanPushText(req.body?.subject, 'Physics', 80);
     const language: 'en' | 'bn' | 'bi' =
       req.body?.language === 'bn' ? 'bn' : req.body?.language === 'bi' ? 'bi' : 'en';
-    const mode = ['cq', 'mcq', 'similar', 'essay', 'formula'].includes(String(req.body?.mode))
-      ? String(req.body?.mode)
+    const rawMode = String(req.body?.mode || 'formula');
+    const mode = ['cq', 'mcq', 'similar', 'essay', 'formula'].includes(rawMode)
+      ? rawMode
       : 'formula';
+    const fastMode = Boolean(req.body?.fastMode);
+    const saveToNotes = Boolean(req.body?.saveToNotes);
+    const imageBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64.trim() : '';
+    const imageMimeType = typeof req.body?.imageMimeType === 'string' ? req.body.imageMimeType.trim() : '';
 
-    if (!prompt) {
-      res.status(400).json({ error: 'Please enter a question to solve.' });
+    if (!prompt && !imageBase64) {
+      res.status(400).json({ error: 'Enter a question or upload an image problem.' });
+      return;
+    }
+
+    const allowedImageMimes = new Set(['image/jpeg', 'image/png', 'image/webp']);
+    if (imageBase64 && (!allowedImageMimes.has(imageMimeType) || imageBase64.length > 3_500_000)) {
+      res.status(400).json({ error: 'Image must be JPEG, PNG, or WebP under 2.5 MB.' });
       return;
     }
 
     const langDirective =
       language === 'bn'
-        ? 'Respond in crisp, friendly Bangla (বাংলা) with clean LaTeX math ($...$ / $$...$$).'
+        ? 'Respond in clear, friendly Bangla (বাংলা) with standard English/math notation inside LaTeX ($...$ or $$...$$).'
         : language === 'bi'
-          ? 'Respond in clear English with concise Bangla (বাংলা) board tip.'
-          : 'Respond in crisp, friendly English suitable for Bangladesh NCTB HSC students with clean LaTeX math ($...$ / $$...$$).';
+          ? 'Respond bilingually: clear step-by-step explanation in English + crisp Bangla (বাংলা) summary & board tip.'
+          : 'Respond in clear, concise English suitable for Bangladesh NCTB HSC board exams with clean LaTeX math ($...$ / $$...$$).';
 
     const modeRule =
       mode === 'mcq'
-        ? 'Give the fastest MCQ shortcut formula, plug in numbers, state the final answer with unit, and add a 1-line check.'
-        : mode === 'cq'
-          ? 'Write a clean NCTB CQ-style solution: 1. Given, 2. Formula, 3. Step-by-step derivation, 4. Final Answer with SI unit, 5. Quick Board Tip.'
-          : 'Solve clearly in 3-5 short lines: Given & unit conversions, substitution into the right formula, final answer with unit, and 1 short exam tip.';
+        ? 'Mode: Admission & Board MCQ Shortcut. Give the fastest shortcut formula, plug in numbers cleanly, state the exact final answer with unit, and add a 1-line mental-check tip.'
+        : mode === 'similar'
+          ? 'Mode: Practice Board Question Generator. Based on the student problem/photo, create 2 new Bangladesh HSC Board-style practice questions (1 CQ গ/ঘ style + 1 tricky MCQ) WITH complete worked solutions.'
+          : mode === 'essay'
+            ? 'Mode: Bangla / English Writing & Grammar Coach. Evaluate, correct mistakes, upgrade vocabulary/structure, and provide a board-exam full-mark model answer.'
+            : mode === 'cq'
+              ? 'Mode: Full Step-by-Step Board Solution (CQ সৃজনশীল style). Use clear headings: 1. Given / প্রদত্ত তথ্য, 2. Formula / সূত্র, 3. Step-by-Step Derivation, 4. Final Answer / নির্ণেয় উত্তর, 5. Quick Board Tip.'
+              : 'Solve clearly in 3-5 short lines: Given & unit conversions, substitution into the right formula, final answer with unit, and 1 short exam tip.';
+
+    const promptText = `Subject: ${subject}\n${langDirective}\n${modeRule}\n\nStudent Question:\n${
+      prompt || 'Read and solve the HSC problem shown in this image accurately, step by step.'
+    }`;
+
+    const systemInstruction =
+      'You are an expert, friendly Bangladesh NCTB HSC teacher across Science, Humanities, and Business Studies. Always verify calculations step-by-step before stating the final answer. Format math cleanly with $...$ (inline) and $$...$$ (display equations) — never write unmatched $ signs, and never use $ for regular words. Never fabricate illegible parts of an image; if a crop is cut off, note it honestly.';
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -2790,35 +2812,120 @@ Rules:
       res.write(`data: ${JSON.stringify(payload)}\n\n`);
     };
 
-    try {
-      const stream = await ai.interactions.create({
-        model: 'gemini-helium',
-        input: `Subject: ${subject}\n${langDirective}\n${modeRule}\n\nQuestion:\n${prompt}`,
-        system_instruction:
-          'You are a calm, accurate Bangladesh NCTB HSC tutor. Double-check every sign, constant, and SI unit. Keep formatting clean and scannable on mobile.',
-        generation_config: { thinking_level: 'minimal' },
-        stream: true,
-        store: false,
-      });
+    const solveCacheKey =
+      !imageBase64 && prompt
+        ? makeAiCacheKey('solve', { prompt: prompt.toLowerCase(), subject, language, mode, fastMode })
+        : '';
 
-      let totalChars = 0;
-      for await (const event of stream) {
-        if (closed) break;
-        if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
-          totalChars += event.delta.text.length;
-          writeEvent({ delta: event.delta.text });
+    if (solveCacheKey) {
+      const cached = getCachedAi<{ text: string; modelUsed: string }>(solveCacheKey);
+      if (cached) {
+        writeEvent({ delta: cached.text });
+        let savedNote = null;
+        if (saveToNotes && isSqlConfigured()) {
+          savedNote = await saveAiNoteForUid(authCtx.uid, authCtx.email, {
+            subject,
+            prompt,
+            responseText: cached.text.slice(0, 12000),
+          }).catch(() => null);
+        }
+        writeEvent({ done: true, modelUsed: cached.modelUsed, cached: true, savedNote });
+        if (!res.writableEnded) res.end();
+        return;
+      }
+    }
+
+    let fullText = '';
+    let modelUsed = 'gemini-helium';
+
+    try {
+      const interactionInput = imageBase64
+        ? [
+            {
+              type: 'image' as const,
+              data: imageBase64,
+              mime_type: imageMimeType,
+            },
+            {
+              type: 'text' as const,
+              text: promptText,
+            },
+          ]
+        : promptText;
+
+      try {
+        const stream = await ai.interactions.create({
+          model: 'gemini-helium',
+          input: interactionInput,
+          system_instruction: systemInstruction,
+          generation_config: {
+            thinking_level: fastMode || mode === 'formula' || mode === 'mcq' ? 'minimal' : 'low',
+          },
+          stream: true,
+          store: false,
+        });
+
+        for await (const event of stream) {
+          if (closed) break;
+          if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
+            fullText += event.delta.text;
+            writeEvent({ delta: event.delta.text });
+          }
+        }
+      } catch (primaryErr) {
+        if (closed || fullText.length > 0) {
+          throw primaryErr;
+        }
+        console.warn('Primary solve-stream failed before first token, falling back:', primaryErr);
+        modelUsed = 'gemini-3.5-flash-lite';
+        const fallbackParts: Array<
+          { text: string } | { inlineData: { data: string; mimeType: string } }
+        > = imageBase64
+          ? [{ inlineData: { data: imageBase64, mimeType: imageMimeType } }, { text: promptText }]
+          : [{ text: promptText }];
+        const fallbackStream = await ai.models.generateContentStream({
+          model: modelUsed,
+          contents: [{ role: 'user', parts: fallbackParts }],
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
+        });
+        for await (const chunk of fallbackStream) {
+          if (closed) break;
+          const chunkText = chunk.text || '';
+          if (chunkText) {
+            fullText += chunkText;
+            writeEvent({ delta: chunkText });
+          }
         }
       }
 
-      if (totalChars === 0 && !closed) {
+      if (closed) return;
+      const trimmed = fullText.trim();
+      if (!trimmed) {
         writeEvent({ error: 'AI returned an empty answer. Please try again.' });
-      } else {
-        writeEvent({ done: true, modelUsed: 'gemini-helium' });
+        return;
       }
+
+      if (solveCacheKey) {
+        setCachedAi(solveCacheKey, { text: trimmed, modelUsed });
+      }
+
+      let savedNote = null;
+      if (saveToNotes && isSqlConfigured()) {
+        savedNote = await saveAiNoteForUid(authCtx.uid, authCtx.email, {
+          subject,
+          prompt: prompt || '[Image Question]',
+          responseText: trimmed.slice(0, 12000),
+        }).catch(() => null);
+      }
+
+      writeEvent({ done: true, modelUsed, savedNote });
     } catch (err) {
       console.error('Streaming AI solve failed:', err);
       writeEvent({
-        error: formatFriendlyAiError(err, 'Streaming helper is busy right now. Please try again.'),
+        error: formatFriendlyAiError(err, 'Streaming solver is busy right now. Please try again.'),
       });
     } finally {
       if (!res.writableEnded) {
@@ -3181,6 +3288,164 @@ Write a crisp, full-mark upgraded version preserving the student's core ideas.`;
       console.error('Writing check stream failed:', err);
       writeEvent({
         error: formatFriendlyAiError(err, 'Writing checker is briefly busy. Please try again.'),
+      });
+    } finally {
+      if (!res.writableEnded) {
+        res.end();
+      }
+    }
+  });
+
+  // Multi-turn streaming Personal HSC AI Chat (supports text + photo uploads; per-user history kept privately on device)
+  app.post('/api/ai/chat-stream', async (req, res) => {
+    const ipLimit = aiLimiter(`ai_chat:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ error: 'Chat is taking a brief breather. Please retry in a moment.' });
+      return;
+    }
+    const authCtx = await verifyBearerAuth(req);
+    if (!authCtx) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const ai = getGeminiClient('v1beta');
+    if (!ai) {
+      res.status(503).json({ error: 'AI service is not configured right now.' });
+      return;
+    }
+
+    const message = String(req.body?.message || '').trim().slice(0, 4000);
+    const imageBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64.trim() : '';
+    const imageMimeType = typeof req.body?.imageMimeType === 'string' ? req.body.imageMimeType.trim() : '';
+
+    if (!message && !imageBase64) {
+      res.status(400).json({ error: 'Please enter a message or attach a photo.' });
+      return;
+    }
+
+    const allowedImageMimes = new Set(['image/jpeg', 'image/png', 'image/webp']);
+    if (imageBase64 && (!allowedImageMimes.has(imageMimeType) || imageBase64.length > 3_500_000)) {
+      res.status(400).json({ error: 'Image must be JPEG, PNG, or WebP under 2.5 MB.' });
+      return;
+    }
+
+    const subject = cleanPushText(req.body?.subject, 'General HSC', 100);
+    const chatLang: 'en' | 'bn' | 'bi' =
+      req.body?.language === 'bn' ? 'bn' : req.body?.language === 'bi' ? 'bi' : 'en';
+
+    const rawHistory: unknown[] = Array.isArray(req.body?.history) ? req.body.history : [];
+    const historyTurns: string[] = rawHistory
+      .slice(-10)
+      .map((item: unknown): string | null => {
+        if (!item || typeof item !== 'object') return null;
+        const rec = item as { role?: unknown; text?: unknown };
+        const role = rec.role === 'assistant' ? 'Tutor' : rec.role === 'user' ? 'Student' : null;
+        const text = String(rec.text || '').trim().slice(0, 1600);
+        if (!role || !text) return null;
+        return `${role}: ${text}`;
+      })
+      .filter((line): line is string => Boolean(line));
+
+    const langInstruction =
+      chatLang === 'bn'
+        ? 'Reply strictly in crisp, clear Bangladesh NCTB Bangla (বাংলা), keeping scientific formulas/symbols in standard LaTeX ($...$ or $$...$$).'
+        : chatLang === 'bi'
+          ? 'Reply in friendly bilingual Banglish/Bangla+English mix matching how the student wrote their message, keeping formulas in LaTeX ($...$ or $$...$$).'
+          : 'Reply in crisp, clear English tailored to Bangladesh NCTB HSC students, keeping math/science formulas in standard LaTeX ($...$ or $$...$$).';
+
+    const studentPrompt =
+      message || 'Read the question/diagram in this attached photo carefully and solve it step by step.';
+
+    const inputPrompt =
+      historyTurns.length > 0
+        ? `Subject Focus: ${subject}\n\nRecent conversation (for context):\n${historyTurns.join('\n')}\n\nStudent: ${studentPrompt}\nTutor:`
+        : `Subject Focus: ${subject}\n\nStudent: ${studentPrompt}`;
+
+    const systemInstruction = `You are a fast, friendly, accurate personal AI tutor inside HSC Ultimate OS for Bangladesh NCTB HSC students. Answer directly and concisely like a modern chat assistant. Use clean Markdown headings/bullets and LaTeX for formulas when helpful. Never fabricate illegible text in a photo. ${langInstruction}`;
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    let closed = false;
+    req.on('close', () => {
+      closed = true;
+    });
+
+    const writeEvent = (payload: Record<string, unknown>) => {
+      if (closed || res.writableEnded) return;
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    let fullText = '';
+    let modelUsed = 'gemini-helium';
+
+    try {
+      const interactionInput = imageBase64
+        ? [
+            { type: 'image' as const, data: imageBase64, mime_type: imageMimeType },
+            { type: 'text' as const, text: inputPrompt },
+          ]
+        : inputPrompt;
+
+      try {
+        const stream = await ai.interactions.create({
+          model: 'gemini-helium',
+          input: interactionInput,
+          system_instruction: systemInstruction,
+          generation_config: { thinking_level: 'minimal' },
+          stream: true,
+          store: false,
+        });
+
+        for await (const event of stream) {
+          if (closed) break;
+          if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
+            fullText += event.delta.text;
+            writeEvent({ delta: event.delta.text });
+          }
+        }
+      } catch (primaryErr) {
+        if (closed || fullText.length > 0) {
+          throw primaryErr;
+        }
+        console.warn('Primary chat-stream failed before first token, falling back:', primaryErr);
+        modelUsed = 'gemini-3.5-flash-lite';
+        const fallbackParts: Array<
+          { text: string } | { inlineData: { data: string; mimeType: string } }
+        > = imageBase64
+          ? [{ inlineData: { data: imageBase64, mimeType: imageMimeType } }, { text: inputPrompt }]
+          : [{ text: inputPrompt }];
+        const fallbackStream = await ai.models.generateContentStream({
+          model: modelUsed,
+          contents: [{ role: 'user', parts: fallbackParts }],
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
+        });
+        for await (const chunk of fallbackStream) {
+          if (closed) break;
+          const chunkText = chunk.text || '';
+          if (chunkText) {
+            fullText += chunkText;
+            writeEvent({ delta: chunkText });
+          }
+        }
+      }
+
+      if (!fullText.trim() && !closed) {
+        writeEvent({ error: 'The tutor returned an empty reply. Please try again.' });
+      } else {
+        writeEvent({ done: true, modelUsed });
+      }
+    } catch (err) {
+      console.error('Personal AI chat stream failed:', err);
+      writeEvent({
+        error: formatFriendlyAiError(err, 'AI chat is briefly busy. Please try again.'),
       });
     } finally {
       if (!res.writableEnded) {
@@ -3645,6 +3910,191 @@ Each question must have exactly 4 plausible options and correctIndex (0..3). Ret
     } finally {
       if (uploadedFileName) {
         await ai.files.delete({ name: uploadedFileName }).catch(() => {});
+      }
+    }
+  });
+
+  // Word-by-word SSE streaming Document Analyzer (PDF, DOCX, XLSX, PPTX up to 20 MB)
+  app.post('/api/ai/analyze-doc-stream', async (req, res) => {
+    const ipLimit = aiLimiter(`ai_doc_stream:${clientIp(req)}`);
+    if (!ipLimit.allowed) {
+      res.setHeader('Retry-After', String(ipLimit.retryAfterSec));
+      res.status(429).json({ error: 'AI rate limit reached. Please wait a moment.' });
+      return;
+    }
+    const authCtx = await verifyBearerAuth(req);
+    if (!authCtx) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const ai = getGeminiClient('v1beta');
+    if (!ai) {
+      res.status(503).json({ error: 'GEMINI_API_KEY is not configured on the server.' });
+      return;
+    }
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        docUpload.single('file')(req, res, (err) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+    } catch (uploadErr) {
+      const msg =
+        uploadErr instanceof multer.MulterError && uploadErr.code === 'LIMIT_FILE_SIZE'
+          ? 'File exceeds the 20 MB upload limit.'
+          : uploadErr instanceof Error
+            ? uploadErr.message
+            : 'Invalid multipart upload.';
+      res.status(400).json({ error: msg });
+      return;
+    }
+
+    const file = req.file;
+    if (!file || !file.buffer || file.buffer.length === 0) {
+      res.status(400).json({ error: 'Please upload a PDF, DOCX, XLSX, or PPTX file.' });
+      return;
+    }
+
+    const originalName = cleanPushText(file.originalname, 'document.pdf', 140);
+    const ext = path.extname(originalName).toLowerCase();
+    const resolvedMime =
+      ALLOWED_DOC_MIMES.has(file.mimetype) ? file.mimetype : EXT_TO_MIME[ext] || '';
+
+    if (!ALLOWED_DOC_MIMES.has(resolvedMime) || !(ext in EXT_TO_MIME)) {
+      res.status(400).json({
+        error: 'Unsupported document type. Upload only .pdf, .docx, .xlsx, or .pptx files.',
+      });
+      return;
+    }
+
+    const rawMode = String(req.body?.mode || 'summary');
+    const mode = (['summary', 'extract', 'qa'] as const).includes(
+      rawMode as 'summary' | 'extract' | 'qa'
+    )
+      ? (rawMode as 'summary' | 'extract' | 'qa')
+      : 'summary';
+    const language = req.body?.language === 'bn' ? 'bn' : 'en';
+    const question = String(req.body?.question || '').trim().slice(0, 2000);
+
+    if (mode === 'qa' && !question) {
+      res.status(400).json({ error: 'Enter a question to ask about your uploaded document.' });
+      return;
+    }
+
+    const langLine =
+      language === 'bn'
+        ? 'Write your response in clear, academic Bangla (বাংলা) with equations formatted in LaTeX ($...$ / $$...$$).'
+        : 'Write your response in clear, well-structured English with equations formatted in LaTeX ($...$ / $$...$$).';
+
+    const taskLine =
+      mode === 'extract'
+        ? 'Extract all key tables, formulas, numerical datasets, definitions, and structured revision points from this document cleanly.'
+        : mode === 'qa'
+          ? `Answer the student's specific question strictly grounded in this document:\n${question}`
+          : 'Provide an executive HSC study summary: 1) Core Topic Overview, 2) Key Points & Formulas, 3) Important Exam Takeaways, 4) Quick Self-Check Questions.';
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    let closed = false;
+    req.on('close', () => {
+      closed = true;
+    });
+
+    const writeEvent = (payload: Record<string, unknown>) => {
+      if (closed || res.writableEnded) return;
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    let uploadedFileName: string | null = null;
+    try {
+      let filePart:
+        | { inlineData: { data: string; mimeType: string } }
+        | { fileData: { fileUri: string; mimeType: string } };
+
+      if (file.buffer.length <= 12 * 1024 * 1024) {
+        filePart = {
+          inlineData: {
+            mimeType: resolvedMime,
+            data: file.buffer.toString('base64'),
+          },
+        };
+      } else {
+        const uploaded = await ai.files.upload({
+          file: new Blob([new Uint8Array(file.buffer)], { type: resolvedMime }),
+          config: { mimeType: resolvedMime, displayName: originalName },
+        });
+        if (!uploaded.uri) {
+          throw new Error('File upload service did not return a valid file URI.');
+        }
+        uploadedFileName = uploaded.name || null;
+        filePart = {
+          fileData: {
+            fileUri: uploaded.uri,
+            mimeType: uploaded.mimeType || resolvedMime,
+          },
+        };
+      }
+
+      const stream = await ai.models.generateContentStream({
+        model: 'gemini-4-hydrogen',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              filePart,
+              {
+                text: `File Name: ${originalName}\n${langLine}\n\n${taskLine}${
+                  mode !== 'qa' && question ? `\n\nAdditional Focus Request: ${question}` : ''
+                }`,
+              },
+            ],
+          },
+        ],
+        config: {
+          systemInstruction:
+            'You are an academic document analyst for HSC students. Stay strictly grounded in the uploaded file content; do not invent facts not supported by the file. Use clean markdown headings, bullet lists, and valid LaTeX ($...$ / $$...$$) where needed.',
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+
+      let totalChars = 0;
+      for await (const chunk of stream) {
+        if (closed) break;
+        const delta = chunk.text || '';
+        if (delta) {
+          totalChars += delta.length;
+          writeEvent({ delta });
+        }
+      }
+
+      if (totalChars === 0 && !closed) {
+        writeEvent({ error: 'The document analyzer returned an empty response.' });
+      } else {
+        writeEvent({
+          done: true,
+          fileName: originalName,
+          mimeType: resolvedMime,
+          sizeBytes: file.buffer.length,
+          modelUsed: 'gemini-4-hydrogen',
+        });
+      }
+    } catch (err) {
+      console.error('Gemini analyze-doc-stream failed:', err);
+      writeEvent({
+        error: formatFriendlyAiError(err, 'Could not analyze the uploaded document. Please try again.'),
+      });
+    } finally {
+      if (uploadedFileName) {
+        await ai.files.delete({ name: uploadedFileName }).catch(() => {});
+      }
+      if (!res.writableEnded) {
+        res.end();
       }
     }
   });

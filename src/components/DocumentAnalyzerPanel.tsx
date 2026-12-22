@@ -1,7 +1,7 @@
-import { FileSpreadsheet, FileText, Loader2, Sparkles, Upload } from 'lucide-react';
-import { useRef, useState, type ChangeEvent } from 'react';
+import { FileSpreadsheet, FileText, Loader2, Sparkles, Square, Upload } from 'lucide-react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { tLabel, type AppLanguage } from '../lib/i18n';
-import { analyzeDocumentWithAi, type DocAnalysisMode } from '../lib/studyApi';
+import { streamAnalyzeDocument, type DocAnalysisMode } from '../lib/studyApi';
 import { RichMathText } from './RichMathText';
 
 interface DocumentAnalyzerPanelProps {
@@ -14,6 +14,7 @@ const ACCEPTED_DOC_ATTR =
 export function DocumentAnalyzerPanel({ lang }: DocumentAnalyzerPanelProps) {
   const t = (en: string, bnText: string) => tLabel(lang, en, bnText);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [mode, setMode] = useState<DocAnalysisMode>('summary');
@@ -25,6 +26,12 @@ export function DocumentAnalyzerPanel({ lang }: DocumentAnalyzerPanelProps) {
     fileName: string;
     sizeBytes: number;
   } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   const handleFilePicked = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -51,6 +58,12 @@ export function DocumentAnalyzerPanel({ lang }: DocumentAnalyzerPanelProps) {
     setSelectedFile(file);
   };
 
+  const handleStopAnalysis = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setAnalyzing(false);
+  };
+
   const handleRunAnalysis = async () => {
     if (!selectedFile) {
       setError(
@@ -71,27 +84,62 @@ export function DocumentAnalyzerPanel({ lang }: DocumentAnalyzerPanelProps) {
       return;
     }
 
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setAnalyzing(true);
     setError('');
+    setResult({
+      answer: '',
+      fileName: selectedFile.name,
+      sizeBytes: selectedFile.size,
+    });
+
+    let accumulated = '';
     try {
-      const res = await analyzeDocumentWithAi({
-        file: selectedFile,
-        mode,
-        language: lang,
-        question: question.trim() || undefined,
-      });
-      setResult({
-        answer: res.answer,
-        fileName: res.fileName,
-        sizeBytes: res.sizeBytes,
-      });
+      const meta = await streamAnalyzeDocument(
+        {
+          file: selectedFile,
+          mode,
+          language: lang,
+          question: question.trim() || undefined,
+        },
+        (delta) => {
+          accumulated += delta;
+          setResult({
+            answer: accumulated,
+            fileName: selectedFile.name,
+            sizeBytes: selectedFile.size,
+          });
+        },
+        controller.signal
+      );
+      if (meta.fileName || typeof meta.sizeBytes === 'number') {
+        setResult((prev) =>
+          prev
+            ? {
+                ...prev,
+                fileName: meta.fileName || prev.fileName,
+                sizeBytes: typeof meta.sizeBytes === 'number' ? meta.sizeBytes : prev.sizeBytes,
+              }
+            : prev
+        );
+      }
     } catch (err) {
+      if (controller.signal.aborted) return;
+      if (!accumulated.trim()) {
+        setResult(null);
+      }
       setError(
         err instanceof Error
           ? err.message
           : t('Document analysis failed.', 'ডকুমেন্ট বিশ্লেষণ ব্যর্থ হয়েছে।')
       );
     } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
       setAnalyzing(false);
     }
   };
@@ -209,17 +257,31 @@ export function DocumentAnalyzerPanel({ lang }: DocumentAnalyzerPanelProps) {
           </div>
         )}
 
-        <button
-          type="button"
-          disabled={analyzing || !selectedFile}
-          onClick={() => void handleRunAnalysis()}
-          className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 px-4 py-2.5 text-xs font-semibold text-white transition-colors"
-        >
-          {analyzing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-          {analyzing
-            ? t('Analyzing Document...', 'ফাইল বিশ্লেষণ চলছে...')
-            : t('Analyze Uploaded File', 'ফাইল বিশ্লেষণ করুন')}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={analyzing || !selectedFile}
+            onClick={() => void handleRunAnalysis()}
+            className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 px-4 py-2.5 text-xs font-semibold text-white transition-colors"
+          >
+            {analyzing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
+            {analyzing
+              ? result?.answer
+                ? t('Streaming Insights...', 'ফলাফল লাইভ আসছে...')
+                : t('Reading Document...', 'ফাইল পড়া হচ্ছে...')
+              : t('Analyze Uploaded File', 'ফাইল বিশ্লেষণ করুন')}
+          </button>
+          {analyzing && (
+            <button
+              type="button"
+              onClick={handleStopAnalysis}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 px-3.5 py-2.5 text-xs font-semibold text-white transition-colors"
+            >
+              <Square className="h-3.5 w-3.5 fill-current" />
+              {t('Stop', 'থামান')}
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="lg:col-span-7 rounded-2xl border border-zinc-200 dark:border-zinc-800 p-5 min-h-[380px] flex flex-col">
@@ -229,6 +291,12 @@ export function DocumentAnalyzerPanel({ lang }: DocumentAnalyzerPanelProps) {
             <h4 className="font-display text-sm font-bold truncate">
               {result ? result.fileName : t('Document Insights Output', 'ফাইল বিশ্লেষণের ফলাফল')}
             </h4>
+            {analyzing && (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-violet-600 dark:text-violet-400 shrink-0">
+                <span className="h-1.5 w-1.5 rounded-full bg-violet-500 animate-pulse" />
+                {t('Live', 'লাইভ')}
+              </span>
+            )}
           </div>
           {result && (
             <span className="text-[11px] font-mono text-zinc-500 shrink-0">
@@ -245,8 +313,21 @@ export function DocumentAnalyzerPanel({ lang }: DocumentAnalyzerPanelProps) {
                 'যেকোনো PDF, DOCX, XLSX বা PPTX ফাইল আপলোড করে সারসংক্ষেপ, ডেটা ও সূত্র বা প্রশ্নোত্তর দেখুন।'
               )}
             </div>
+          ) : result.answer ? (
+            <div>
+              <RichMathText text={result.answer} />
+              {analyzing && (
+                <span
+                  aria-hidden="true"
+                  className="inline-block ml-1 h-4 w-1.5 align-middle rounded-sm bg-violet-500 animate-pulse"
+                />
+              )}
+            </div>
           ) : (
-            <RichMathText text={result.answer} />
+            <div className="flex items-center gap-2 py-6 text-xs text-zinc-500 dark:text-zinc-400">
+              <span className="h-2 w-2 rounded-full bg-violet-500 animate-pulse" />
+              <span>{t('Scanning uploaded file…', 'ফাইল স্ক্যান করা হচ্ছে…')}</span>
+            </div>
           )}
         </div>
       </div>

@@ -32,7 +32,9 @@ import {
   subscribeToStudyStreaks,
 } from '../lib/store';
 import type { CurriculumModule, MockTestScore, StudyStreak, User } from '../types';
+import { AdmissionMockLab } from './AdmissionMockLab';
 import { BoardCountdownStreakWidget } from './BoardCountdownStreakWidget';
+import { ChapterMasteryHeatmap } from './ChapterMasteryHeatmap';
 import {
   ChapterPracticeCenter,
   type ChapterLaunchRequest,
@@ -692,6 +694,22 @@ export function AcademicHubView({
         onOpenFormulas={onNavigateTab ? () => onNavigateTab('formulas') : undefined}
       />
 
+      <ChapterMasteryHeatmap
+        currentUser={currentUser}
+        appLang={appLang}
+        onPracticeChapter={(chapterId) => {
+          setChapterLaunchRequest({
+            mode: 'chapter',
+            chapterId,
+            tick: Date.now(),
+          });
+          document
+            .getElementById('hsc-chapter-practice')
+            ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }}
+        onOpenFormulas={onNavigateTab ? () => onNavigateTab('formulas') : undefined}
+      />
+
       <div id="hsc-chapter-practice">
         <ChapterPracticeCenter
           currentUser={currentUser}
@@ -699,6 +717,8 @@ export function AcademicHubView({
           launchRequest={chapterLaunchRequest}
         />
       </div>
+
+      <AdmissionMockLab currentUser={currentUser} appLang={appLang} />
 
       <CreativeCqWritingLab
         appLang={appLang}

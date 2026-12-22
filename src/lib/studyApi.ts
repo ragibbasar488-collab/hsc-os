@@ -456,23 +456,18 @@ export function generateChapterAiMcqs(
   });
 }
 
-async function consumeSseStream(
-  url: string,
-  body: Record<string, unknown>,
-  onDelta: (delta: string) => void,
-  signal?: AbortSignal
-): Promise<{ modelUsed?: string }> {
-  const token = await getFreshIdToken();
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify(body),
-    signal,
-  });
+interface SseStreamResult {
+  modelUsed?: string;
+  savedNote?: SqlAiNote | null;
+  cached?: boolean;
+  fileName?: string;
+  sizeBytes?: number;
+}
 
+async function readSseStreamResponse(
+  res: Response,
+  onDelta: (delta: string) => void
+): Promise<SseStreamResult> {
   if (!res.ok) {
     const errData = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(errData.error || `Request failed (${res.status})`);
@@ -485,7 +480,7 @@ async function consumeSseStream(
 
   const decoder = new TextDecoder();
   let buffer = '';
-  let modelUsed: string | undefined;
+  const meta: SseStreamResult = {};
 
   while (true) {
     const { done, value } = await reader.read();
@@ -498,7 +493,16 @@ async function consumeSseStream(
       if (!line.startsWith('data:')) continue;
       const jsonText = line.slice(5).trim();
       if (!jsonText) continue;
-      let parsed: { delta?: string; done?: boolean; error?: string; modelUsed?: string };
+      let parsed: {
+        delta?: string;
+        done?: boolean;
+        error?: string;
+        modelUsed?: string;
+        savedNote?: SqlAiNote | null;
+        cached?: boolean;
+        fileName?: string;
+        sizeBytes?: number;
+      };
       try {
         parsed = JSON.parse(jsonText) as typeof parsed;
       } catch {
@@ -510,12 +514,33 @@ async function consumeSseStream(
       if (parsed.delta) {
         onDelta(parsed.delta);
       }
-      if (parsed.modelUsed) {
-        modelUsed = parsed.modelUsed;
-      }
+      if (parsed.modelUsed) meta.modelUsed = parsed.modelUsed;
+      if (parsed.savedNote !== undefined) meta.savedNote = parsed.savedNote;
+      if (parsed.cached !== undefined) meta.cached = parsed.cached;
+      if (parsed.fileName) meta.fileName = parsed.fileName;
+      if (typeof parsed.sizeBytes === 'number') meta.sizeBytes = parsed.sizeBytes;
     }
   }
-  return { modelUsed };
+  return meta;
+}
+
+async function consumeSseStream(
+  url: string,
+  body: Record<string, unknown>,
+  onDelta: (delta: string) => void,
+  signal?: AbortSignal
+): Promise<SseStreamResult> {
+  const token = await getFreshIdToken();
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(body),
+    signal,
+  });
+  return readSseStreamResponse(res, onDelta);
 }
 
 export function solveAiStream(
@@ -524,11 +549,44 @@ export function solveAiStream(
     subject: string;
     language: 'en' | 'bn' | 'bi';
     mode?: 'cq' | 'mcq' | 'similar' | 'essay' | 'formula';
+    fastMode?: boolean;
+    imageBase64?: string;
+    imageMimeType?: string;
+    saveToNotes?: boolean;
   },
   onDelta: (delta: string) => void,
   signal?: AbortSignal
-): Promise<{ modelUsed?: string }> {
+): Promise<SseStreamResult> {
   return consumeSseStream('/api/ai/solve-stream', payload, onDelta, signal);
+}
+
+export async function streamAnalyzeDocument(
+  payload: {
+    file: File;
+    mode: DocAnalysisMode;
+    language: 'en' | 'bn';
+    question?: string;
+  },
+  onDelta: (delta: string) => void,
+  signal?: AbortSignal
+): Promise<SseStreamResult> {
+  const token = await getFreshIdToken();
+  const form = new FormData();
+  form.append('file', payload.file);
+  form.append('mode', payload.mode);
+  form.append('language', payload.language);
+  if (payload.question) {
+    form.append('question', payload.question);
+  }
+  const res = await fetch('/api/ai/analyze-doc-stream', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+    body: form,
+    signal,
+  });
+  return readSseStreamResponse(res, onDelta);
 }
 
 export interface CreativeCqQuestion {
@@ -617,6 +675,31 @@ export function streamWritingCheck(
 ): Promise<{ modelUsed?: string }> {
   return consumeSseStream('/api/ai/writing-check-stream', payload, onDelta, signal);
 }
+
+export interface PersonalChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  createdAt: string;
+  modelUsed?: string;
+  imagePreview?: string;
+}
+
+export function streamPersonalAiChat(
+  payload: {
+    message: string;
+    history: Array<{ role: 'user' | 'assistant'; text: string }>;
+    subject: string;
+    language: 'en' | 'bn' | 'bi';
+    imageBase64?: string;
+    imageMimeType?: string;
+  },
+  onDelta: (delta: string) => void,
+  signal?: AbortSignal
+): Promise<SseStreamResult> {
+  return consumeSseStream('/api/ai/chat-stream', payload, onDelta, signal);
+}
+
 
 
 
